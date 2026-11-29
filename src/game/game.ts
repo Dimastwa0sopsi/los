@@ -35,6 +35,8 @@ import { checkText, checkChat } from './moderation';
 import { eyeSees, recognitionEye, clearPoliceContact, policePedCanAct, policePatrolCanObserve, policePatrolCanDetain, POLICE_EYE, PED_EYE, type Eye } from './police';
 import { Radio } from './radio';
 import { hamsterSpot, isHamsterSpot, makeHamster } from './hamster';
+import {makeSpawnCat} from './spawnCatModel';
+import {spawnCatBench,CAT_TALK_DISTANCE} from './spawnCatGuide';
 import { petHamsterSolo, HAMSTER_PET_MS, HAMSTER_RUN_MS } from './hamsterReward';
 import {parseHamsterWorld,hamsterWorldPose,type HamsterWorld} from './hamsterOnlineWorld';
 import {applyHamsterPetVisual,remoteHamsterPetActive} from './hamsterPetVisual';
@@ -84,7 +86,7 @@ export type Panel =
   | { type: 'shop'; kind: ShopKind; title: string; items: string[] } | { type: 'kiosk'; id: number } | { type: 'market'; sellUid?: string }
   | { type: 'cityhall' } | { type: 'tuning'; uid: string } | { type: 'trunk'; uid: string } | { type: 'clothes' } | { type: 'barber' } | { type: 'hospital' } | { type: 'police'; title: string }
   | { type: 'property'; b: number; unit: number } | { type: 'garage'; id: number } | { type: 'vadmin'; village: string } | { type: 'factory' } | { type: 'bank' }
-  | { type: 'pc'; mode: 'office' | 'home' } | { type: 'officehr' } | { type: 'livestock' } | { type: 'dealer'; scooter?: boolean } | { type: 'trucker' } | { type: 'emotes'; dance?: boolean } | { type: 'passport' } | { type: 'trade' } | { type: 'tradeInvite' } | { type: 'plant'; key: string; basement: boolean } | { type: 'quest' } | { type: 'editor'; fresh: boolean } | { type: 'listing'; uid: string; slot: number } | { type: 'info'; title: string; text: string } | { type: 'map'; mode: 'waypoint' | 'taxi' | 'autopilot' } | { type: 'phone'; tab?: string } | { type: 'onlineJoin' } | { type: 'inventory' } | { type: 'promo' } | { type: 'settings' } | { type: 'help'; tab?: string } | { type: 'farm' } | { type: 'radio'; listenOnly?: boolean } | { type: 'bar'; name?: string; casino?: boolean } | { type: 'ozgim' } | { type: 'casino'; name?: string } | { type: 'roulette'; name?: string } | { type: 'svc'; kind: SvcKind } | { type: 'ads' };
+  | { type: 'catGuide' } | { type: 'pc'; mode: 'office' | 'home' } | { type: 'officehr' } | { type: 'livestock' } | { type: 'dealer'; scooter?: boolean } | { type: 'trucker' } | { type: 'emotes'; dance?: boolean } | { type: 'passport' } | { type: 'trade' } | { type: 'tradeInvite' } | { type: 'plant'; key: string; basement: boolean } | { type: 'quest' } | { type: 'editor'; fresh: boolean } | { type: 'listing'; uid: string; slot: number } | { type: 'info'; title: string; text: string } | { type: 'map'; mode: 'waypoint' | 'taxi' | 'autopilot' } | { type: 'phone'; tab?: string } | { type: 'onlineJoin' } | { type: 'inventory' } | { type: 'promo' } | { type: 'settings' } | { type: 'help'; tab?: string } | { type: 'farm' } | { type: 'radio'; listenOnly?: boolean } | { type: 'bar'; name?: string; casino?: boolean } | { type: 'ozgim' } | { type: 'casino'; name?: string } | { type: 'roulette'; name?: string } | { type: 'svc'; kind: SvcKind } | { type: 'ads' };
 /** городские услуги: мойка, шиномонтаж, доставка, парковка, автомат, ломбард, садок, стоянка, запчасти */
 export type SvcKind = 'wash' | 'tire' | 'food' | 'park' | 'slot' | 'pawn' | 'fish' | 'impound' | 'parts' | 'charge';
 interface Prompt { text: string; keys: string[]; act: () => void; r?: () => void; l?: () => void }
@@ -343,6 +345,7 @@ export class Game {
   private gainAmt = 0; private gainT = 0; private lastMoney = -1;
   private trafficGoal = 20; private resizeObs: (() => void) | null = null;
   private tmpV = new THREE.Vector3();
+  private spawnCat: THREE.Group | null = null;
   private hamster: ReturnType<typeof makeHamster> | null = null;
   private hamsterAction: { start:number; x:number; z:number; dx:number; dz:number } | null = null;
   private hamsterWaiting = false;
@@ -386,6 +389,9 @@ export class Game {
     this.ads.onExpire = () => this.toast('⏳ Аренда щита закончилась — место снова свободно');
     if (this.disposed) return;
     this.scene.add(this.W.root);
+    const catBench=spawnCatBench(this.L.playerSpawn);
+    this.spawnCat=makeSpawnCat();this.spawnCat.position.set(catBench.x,.49,catBench.z);this.spawnCat.rotation.y=catBench.r;
+    this.W.root.add(this.spawnCat);
     const hamsterLocation = hamsterSpot(this.L, this.col);
     this.hamster = makeHamster();
     if (hamsterLocation) this.hamster.group.position.set(hamsterLocation.x, 0, hamsterLocation.z);
@@ -2792,6 +2798,8 @@ export class Game {
     if (this.rideOn) return { text: `E — сойти (${this.rideOn.name})`, keys: ['E'], act: () => this.leaveRide() };
     const ownCamp=parseCamp(this.state.camp);
     if(ownCamp && Math.hypot(px-ownCamp.x,pz-ownCamp.z)<3 && Math.abs(this.py-ownCamp.y)<2)return {text:'Y / E — собрать мини-лагерь ⛺',keys:['E'],act:()=>this.packCamp()};
+    if(this.spawnCat?.visible && Math.abs(this.py)<2 && Math.hypot(px-this.spawnCat.position.x,pz-this.spawnCat.position.z)<CAT_TALK_DISTANCE)
+      return {text:'E — поговорить с котиком Мурчиком 🐱',keys:['E'],act:()=>this.openPanel({type:'catGuide'})};
     const trunkCar = this.nearbyTrunkVehicle();
     if (trunkCar) {
       const anim = this.testTrunks.get(trunkCar);

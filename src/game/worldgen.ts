@@ -2,6 +2,7 @@
 import { N, CELL, ROAD_W, SIDEWALK, CITY_SIZE, RNG, WORLD_SEED, assertBlock, inGrid, segDist, clamp } from './config';
 import { KIOSK_TYPES, VILLAGE_NAMES } from './data';
 import { SOSNOVKA_DZ, inOldSosnovka } from './sosnovka';
+import {spawnCatBench} from './spawnCatGuide';
 
 export type RoadKind = 'city' | 'avenue' | 'highway' | 'village' | 'dirt' | 'industrial';
 export const AVENUE_J = 9; // главное шоссе — улица z = 9 * CELL
@@ -2135,6 +2136,10 @@ export function generateLayout(): WorldLayout {
     addProp({t:'tree',x,z,h:.9},{w:.5,d:.5,h:3});
     addProp({t:'bench',x:x+5,z:z-2,r:0},{w:1.8,d:.6,h:.5});
   }
+  // A small bench for the cat guide near the central spawn. Add it last so
+  // existing building IDs, random generation and saved objects stay intact.
+  const catBench=spawnCatBench(spawn);
+  addProp({t:'bench',x:catBench.x,z:catBench.z,r:catBench.r},{w:1.8,d:.6,h:.5});
   void beachRoad; void wh; void clamp;
   return {
     nodes, edges, adj, buildings, props, colliders, kiosks, villages, blocks, parks, bigParks, parkRides, billboards, pools, staticVehicles, garages, parked: [...parked, ...parkedLot], scooterDocks, livestock, bazaarSlots, vendors, lots, parkades, depot, truckDests,
