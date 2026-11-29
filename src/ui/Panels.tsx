@@ -17,6 +17,7 @@ import { validVehicleSideText } from '../game/vehicleSideText';
 import { TRUNK_CAPACITY, trunkCount } from '../game/trunk';
 import { dealerVehicles, dealerCategories, filterDealerVehicles, type DealerCategory } from '../game/dealerFilter';
 import { DOCUMENT_PRICES } from '../game/documents';
+import {CAT_GUIDE_TOPICS} from '../game/spawnCatGuide';
 
 const $ = (n: number) => '$' + Math.round(n).toLocaleString('ru');
 
@@ -73,12 +74,25 @@ function CasinoPanel({ g, close, name }: { g: Game; close: () => void; name?: st
   );
 }
 
+function CatGuide({close}:{close:()=>void}) {
+  const [topic,setTopic]=useState(0);
+  return <Modal title="🐱 Котик Мурчик" onClose={close}>
+    <p className="mb-2 opacity-80">Мяу! О чём тебе рассказать?</p>
+    <div className="btns" style={{flexWrap:'wrap',gap:6}}>
+      {CAT_GUIDE_TOPICS.map((item,i)=><button key={item.id} type="button" className={`ui-btn sm ${topic===i?'main':''}`}
+        aria-pressed={topic===i} onClick={()=>setTopic(i)}>{item.label}</button>)}
+    </div>
+    <div className="ui-card mt-3" aria-live="polite"><b>{CAT_GUIDE_TOPICS[topic].label}</b><p className="mt-2">{CAT_GUIDE_TOPICS[topic].text}</p></div>
+  </Modal>;
+}
+
 export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: () => void }) {
   const [, force] = useState(0);
   const r = () => force((x) => x + 1);
   const s = g.getState();
   const wrap = (fn: () => void) => () => { fn(); r(); };
   switch (panel.type) {
+    case 'catGuide': return <CatGuide close={close} />;
     case 'context': return <Modal title="Выберите действие" onClose={close}>
       <div className="lg-list">{panel.choices.map((choice, i) => <button key={i} className="lg-btn" onClick={() => { close(); choice.run(); }}>{choice.label}</button>)}</div>
     </Modal>;
