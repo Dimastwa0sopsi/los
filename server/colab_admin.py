@@ -1,28 +1,8 @@
-# ════════════════════════════════════════════════════════════════════════════
-#  ЛОС-ГОРОД — АДМИН-ПАНЕЛЬ 2.0 (одна ячейка Colab)
-#
-#  Что изменилось против прошлой версии:
-#   • восемь разделов: Игроки · Деньги · Инвентарь · Транспорт · Чат и СМИ ·
-#     Модерация · Сервер · Логи (вкладки больше не свалка из 100 кнопок);
-#   • ВЫБОР ИГРОКА НЕ СБРАСЫВАЕТСЯ. Раньше после каждого действия список
-#     перерисовывался и выбор улетал на первого игрока — теперь выбранный ник
-#     живёт отдельно от виджета (server/admin_lib.py, проверка check:admin);
-#   • выбор виден на всех вкладках: карточка игрока закреплена сверху;
-#   • нет SystemExit: если сервер недоступен, панель всё равно открывается,
-#     объясняет причину, показывает «Переподключиться» и сама ждёт сервер;
-#   • поиск по кнопкам внутри раздела, быстрые суммы (выдать/забрать/установить
-#     любую сумму), история последних действий, проверка туннеля.
-#
-#  Секретный токен админки берётся из cfg.json серверной ячейки.
-#  Адрес сервера берётся из MyDrive/los-gorod/cfg.json (LAST_URL) или вводится
-#  в поле сверху — в любой момент, без перезапуска ячейки.
-# ════════════════════════════════════════════════════════════════════════════
 import datetime, html, json, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 CFG_F = '/content/drive/MyDrive/los-gorod/cfg.json'
 APP_SERVER = '/content/drive/MyDrive/los-gorod/app/server'
-# Для старых отдельно запущенных серверов оставлена совместимость; новый
-# сервер создаёт личный токен в cfg.json и не использует общий пароль.
+
 try:
     with open(CFG_F, encoding='utf-8') as _cfg_file:
         ADMIN_TOKEN = str(json.load(_cfg_file).get('ADMIN_TOKEN') or 'losgorod-admin')
@@ -76,8 +56,6 @@ PlayerList, History = lib.PlayerList, lib.History
 TABS, diagnose, fmt_money, fmt_uptime = lib.TABS, lib.diagnose, lib.fmt_money, lib.fmt_uptime
 group_actions, short = lib.group_actions, lib.short
 
-
-# ── адрес сервера ───────────────────────────────────────────────────────────
 def norm_base(url):
     u = str(url or '').strip().rstrip('/')
     u = u.replace('wss://', 'https://').replace('ws://', 'http://')
@@ -263,8 +241,6 @@ def draw_status():
         bits.append(pill('🤐 ГЛОБАЛЬНЫЙ МУТ', '#7f1d1d', '#fff'))
     status.value = ''.join(bits)
 
-
-# ── список игроков: выбор не сбрасывается ───────────────────────────────────
 def draw_list():
     rows = PL.rows(search.value, filt.value, sort.value)
     vals = [v for _l, v in rows]
@@ -545,8 +521,6 @@ def show_tunnel():
     show_rows([info, f"Публикация: {r.get('site') or '—'}"])
     reload_players(deep=True)
 
-
-# ── вкладки ─────────────────────────────────────────────────────────────────
 def tab_players():
     quick = flow([
         plain('+1 000 $', lambda: run('money_add_1k', '+1 000 $', name=PL.selected), 'success'),
