@@ -1,0 +1,51 @@
+'use strict';
+// Client coordination experiment only; no live game or network integration.
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const Database=require('better-sqlite3'),{buildSync}=require('esbuild');
+const {createAccountStore}=require('../server/account-store.cjs');
+const {createProtectedSaveLab}=require('../server/protected-save-lab.cjs');
+const {createHamsterAtomicLab}=require('../server/hamster-atomic-lab.cjs');
+const {PET_MS,RUN_MS,HIDE_MS}=require('../server/hamster-world.cjs');
+(async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hamster-barrier-'));let db;
+ try{
+  for(const name of ['economyBarrier','economyJournal'])buildSync({entryPoints:[path.join(__dirname,'../src/game',name+'.ts')],bundle:true,platform:'node',format:'cjs',outfile:path.join(dir,name+'.cjs'),logLevel:'silent'});
+  const {EconomyBarrier}=require(path.join(dir,'economyBarrier.cjs')),{EconomyJournal}=require(path.join(dir,'economyJournal.cjs'));
+  const entries=new Map(),storage={getItem:k=>entries.get(k)??null,setItem:(k,v)=>entries.set(k,v),removeItem:k=>entries.delete(k)};
+  const file=path.join(dir,'db');db=new Database(file);let accounts=createAccountStore(db);
+  assert((await accounts.register('alice','password-for-testing')).ok);
+  const initial={money:500,inventory:{water:2}};assert(accounts.save('alice',initial,0).ok);
+  let now=1000,clock=()=>now,lab=createHamsterAtomicLab(db,accounts,{x:10,z:5},clock);
+  let journal=new EconomyJournal(storage,'wss://example.test/','alice'),barrier=new EconomyBarrier();
+  const first={requestId:'hamster-integrate-000001',revision:1,action:'hamster',payload:{}};
+  assert(barrier.begin(first,true,initial));assert(journal.write(first));
+  const result=lab.pet('alice',1,first.requestId,{x:10,z:5});assert(result.ok && result.reward===1000);
+  const accepted=barrier.accept(result,initial);assert(accepted.ok);assert.equal(accepted.state.money,1500);
+  assert(barrier.installed(first.requestId,accepted.state,accepted.revision));assert(journal.clear(first.requestId));
+  const savedState=accepted.state;now+=PET_MS+RUN_MS+HIDE_MS;
+  const second={requestId:'hamster-integrate-000002',revision:2,action:'hamster',payload:{}};
+  barrier=new EconomyBarrier();assert(barrier.begin(second,true,savedState));assert(journal.write(second));
+  const unpaid=lab.pet('alice',2,second.requestId,{x:10,z:5});assert(unpaid.ok && unpaid.reward===0 && unpaid.revision===3);
+  assert.equal(createProtectedSaveLab(db,accounts).save('alice',savedState,2,'delayed-hamster-save-0001').error,'conflict');
+  db.close();db=new Database(file);accounts=createAccountStore(db);lab=createHamsterAtomicLab(db,accounts,{x:10,z:5},clock);
+  journal=new EconomyJournal(storage,'wss://example.test/','alice');const pending=journal.read();assert(pending.ok && pending.request);
+  barrier=new EconomyBarrier();assert(barrier.begin(pending.request,true,savedState));
+  const recovered=lab.recover('alice',2,second.requestId);assert.equal(recovered.outcome,'committed');assert.equal(recovered.reward,0);
+  const state=barrier.acceptRecovery(recovered,savedState);assert(state.ok && state.revision===3);assert.deepEqual(state.state,savedState);
+  assert(barrier.installed(second.requestId,state.state,state.revision));assert(journal.clear(second.requestId));
+  now+=PET_MS+RUN_MS+HIDE_MS;
+  const direct={requestId:'hamster-integrate-direct001',revision:3,action:'hamster',payload:{}};
+  barrier=new EconomyBarrier();assert(barrier.begin(direct,true,state.state));assert(journal.write(direct));
+  const free=lab.pet('alice',3,direct.requestId,{x:10,z:5});assert.equal(free.reward,0);
+  const applied=barrier.accept(free,state.state);assert(applied.ok && applied.revision===4);
+  assert(barrier.installed(direct.requestId,applied.state,applied.revision));assert(journal.clear(direct.requestId));
+  const third={requestId:'hamster-integrate-000003',revision:4,action:'hamster',payload:{}};
+  barrier=new EconomyBarrier();assert(barrier.begin(third,true,applied.state));assert(journal.write(third));
+  const cancelled=lab.recover('alice',4,third.requestId);assert.equal(cancelled.outcome,'cancelled');
+  const restored=barrier.acceptRecovery(cancelled,applied.state);assert(restored.ok && restored.outcome==='cancelled');
+  assert(barrier.installed(third.requestId,restored.state,restored.revision));assert(journal.clear(third.requestId));
+  assert.equal(lab.pet('alice',4,third.requestId,{x:10,z:5}).error,'cancelled');
+  assert.equal(journal.write({...third,requestId:'hamster-integrate-000004',payload:{x:10,z:5}}),false,'позиция не должна храниться в запросе клиента');
+  console.log('✓ эксперимент: выплата, поглаживание без награды, журнал, потеря ответа, перезапуск и отмена');
+ }finally{if(db)db.close();fs.rmSync(dir,{recursive:true,force:true});}
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -769,6 +769,18 @@ export function mat(key: string): THREE.Material {
   } else if (key === 'lamp') {
     m = L({ color: 0xf5f5f0, emissive: new THREE.Color(0xffe2a0), emissiveIntensity: 0 });
     (m as THREE.MeshLambertMaterial).userData.night = true;
+  } else if (key === 'pc:desktop') {
+    // Локальный файл в public: относительный путь работает и на GitHub Pages.
+    // Холст хранит исходное соотношение сторон; при ошибке остаётся тёмный экран.
+    const [c, g] = canvas(878, 513);
+    g.fillStyle = '#102748'; g.fillRect(0, 0, c.width, c.height);
+    const texture = toTex(c, false); texCache.set(key, texture);
+    if (typeof Image !== 'undefined') {
+      const image = new Image();
+      image.onload = () => { g.drawImage(image, 0, 0, c.width, c.height); texture.needsUpdate = true; };
+      image.src = './media/monitor-desktop.png';
+    }
+    m = new THREE.MeshBasicMaterial({map:texture});
   } else if (key.startsWith('meme:')) {
     const index=Number(key.slice(5));
     if (!Number.isInteger(index) || index < 0 || index >= MEME_PICTURES.length) m=L({color:0x555555});

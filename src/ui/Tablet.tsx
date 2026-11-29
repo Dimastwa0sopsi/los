@@ -435,7 +435,7 @@ function Biz({ g }: P) {
   return (
     <div className="tb-list">
       {s.kiosks.map((k) => { const kt = KIOSK_TYPES[g.L.kiosks[k.id].type]; return <div className="tb-card" key={k.id}>🏪 <div className="grow"><b>{kt.name}</b><small>{$(kt.income)} в минуту</small></div><b className="price">{$(k.acc)}</b></div>; })}
-      {!s.kiosks.length && <p className="tb-empty">Бизнесов нет. Ларьки стоят в парках — подойдите и нажмите E.</p>}
+      {!s.kiosks.length && <p className="tb-empty">Бизнесов нет. Ларьки стоят в парках и на набережной.</p>}
       {s.kiosks.length > 0 && <button className="ui-btn main" onClick={() => g.collectKiosks()}>Забрать весь доход</button>}
     </div>
   );
@@ -717,7 +717,7 @@ function Estate({ g, go }: P) {
           const kt = KIOSK_TYPES[g.L.kiosks[k.id].type];
           return <div className="tb-card" key={k.id}>🏪<div className="grow"><b>{kt.name}</b><small>{$(kt.income)}/мин · в кассе {$(k.acc)} · {k.closed ? 'закрыт' : 'открыт'}</small></div>
             <button className="ui-btn sm" onClick={() => { k.closed = !k.closed; k.last = Date.now(); g.saveGame(); g.toast(k.closed ? 'Бизнес закрыт' : 'Бизнес открыт'); }}>{k.closed ? 'Открыть' : 'Закрыть'}</button>
-            <button className="ui-btn sm danger" onClick={() => g.sellBizCmd(String(i + 1))}>Продать</button></div>;
+            <small>Передача игроку пока недоступна</small></div>;
         }) : <p className="tb-empty">Бизнеса нет. Ларьки — у парков и на набережной.</p>)}
         {tab === 'garage' && (s.garages.length ? s.garages.map((id) => {
           const gr = g.L.garages[id];

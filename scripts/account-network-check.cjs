@@ -44,24 +44,9 @@ async function auth(name, mode, password, backup) { const c = client(); assert.e
     a.ws.close();other.ws.close();
     a=await auth('Tester','login','primary-password');first=await a.next('login_success');assert(first.hamsterWorld.event,'повторный вход получает текущее событие');assert.equal(first.accountState,null);assert.equal(first.player.money,20000);
   }
-  // Реальный WebSocket: публичный каталог показывает только активные лоты,
-  // не раскрывает полный объект автомобиля и не позволяет делать ставки.
-  const DatabaseAuction = require('better-sqlite3');
-  const adb = new DatabaseAuction(db);
-  const addLot = adb.prepare("INSERT INTO auction_lots(seller,kind,asset_key,asset_json,start_price,step,ends_at,status) VALUES (?,?,?,?,?,?,?,'active')");
-  const secret = JSON.stringify({item:{type:'lada', uid:'car', secret:'PRIVATE'}});
-  addLot.run('seller','vehicle','car',secret,50000,1000,Date.now()+600000);
-  addLot.run('seller','vehicle','old',secret,50000,1000,Date.now()-1);
-  adb.close();
-  a.send({type:'auction_list'});
-  const catalog = await a.next('auction_list');
-  assert.equal(catalog.trading,false); assert.equal(catalog.lots.length,1);
-  assert.equal(catalog.lots[0].vehicleType,'lada');
-  assert(!JSON.stringify(catalog).includes('PRIVATE')); assert(!('asset_json' in catalog.lots[0]));
-  a.send({type:'auction_bid',id:catalog.lots[0].id,bid:50000});
   let dupe = await auth('tester', 'register', 'another-password'); assert.match((await dupe.next('error')).text, /занят/); dupe.ws.close();
   let bad = await auth('Tester', 'login', 'wrong-password'); assert.match((await bad.next('error')).text, /Неверный/); bad.ws.close();
-  const state = { money: 987654, health: 61, food: 42, properties:['1:2'], kiosks:[{id:3,last:0,acc:7}], vehicles:[{uid:'saved-car',type:'lada',color:'#aabbcc',pos:{x:510,z:490,a:1,y:2},tuning:{plate:'А123ВС 77',plateFront:true,plateBack:false},trunk:{water:3}}], pos:{x:510,z:490,a:1}, inventory:{bread:3} };
+  const state = { money: 987654, health: 61, food: 42, documents:{passport:true,driver:true,weapon:true}, properties:['1:2'], kiosks:[{id:3,last:0,acc:7}], vehicles:[{uid:'saved-car',type:'lada',color:'#aabbcc',pos:{x:510,z:490,a:1,y:2},tuning:{plate:'А123ВС 77',plateFront:true,plateBack:false},trunk:{water:3}}], pos:{x:510,z:490,a:1}, inventory:{bread:3} };
   const saveId = 'stable-network-request-0001';
   assert.equal(first.caps.saveIds, 1);
   a.send({type:'account_save', state, revision:0, saveId});
@@ -75,6 +60,24 @@ async function auth(name, mode, password, backup) { const c = client(); assert.e
   assert.equal(owners.complete,true); assert.deepStrictEqual(owners.owners,[{id:3,name:'Tester'}]); assert(!JSON.stringify(owners).includes('987654'));
   b.send({type:'account_save', state, revision:0}); assert.equal((await b.next('account_saved')).error, 'conflict');
   const admin = async (action, opts = {}) => (await fetch(`http://127.0.0.1:${port}/admin/action`, { method:'POST', headers:{'Content-Type':'application/json', 'x-admin-token':'test-admin-token'}, body: JSON.stringify({action, name:'Tester', ...opts}) })).json();
+  // Защищённая пагинация всей сохранённой истории общего чата и предел денег.
+  const chatDb = new (require('better-sqlite3'))(db);
+  const addChat = chatDb.prepare('INSERT INTO chat_log(name,text,t) VALUES (?,?,?)');
+  const when = Date.now();
+  for (let i=0;i<245;i++) addChat.run('Test',`page-${i}`,when);
+  addChat.run('Test','§protocol',when); addChat.run('Test','outside',when-86400000);
+  chatDb.close();
+  const chatUrl = `/admin/chat-log?since=${when}&until=${when}&limit=100`;
+  assert.equal((await fetch(`http://127.0.0.1:${port}${chatUrl}`)).status,403);
+  const getPage = async suffix => (await (await fetch(`http://127.0.0.1:${port}${chatUrl}${suffix}`,{headers:{'x-admin-token':'test-admin-token'}})).json());
+  const seen=[]; let cursor=null;
+  do { const page=await getPage(cursor===null?'':`&before=${cursor}`); assert(page.ok); seen.push(...page.rows); cursor=page.nextBefore; } while(cursor!==null);
+  assert.equal(seen.length,245); assert.equal(new Set(seen.map(x=>x.id)).size,245); assert(!seen.some(x=>x.text.startsWith('§')));
+  const invalid=await fetch(`http://127.0.0.1:${port}/admin/chat-log?limit=0`,{headers:{'x-admin-token':'test-admin-token'}}); assert.equal(invalid.status,400);
+  assert((await admin('money_give',{amount:1500000,mode:'set'})).ok, 'custom amount exceeds configured cap');
+  assert(!(await admin('money_give',{amount:2147483647,mode:'add'})).ok, 'overflow rejected');
+  assert(!(await admin('money_give',{amount:1.5,mode:'set'})).ok, 'fraction rejected');
+  assert((await admin('money_give',{amount:987654,mode:'set'})).ok);
   // Повтор подтверждения не должен перезаписывать баланс, изменённый администратором после сохранения.
   const rp = await auth('ReplayUser','register','replay-user-password'); await rp.next('login_success');
   const rid = 'replay-after-admin-00001', rs = {money:8000,kiosks:[],vehicles:[],properties:[]};

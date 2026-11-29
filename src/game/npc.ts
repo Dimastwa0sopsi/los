@@ -192,7 +192,7 @@ export class PedSystem {
       else { p.char.root.visible = true; p.x = -165; p.z = 480; p.state = 'walk'; p.tx = p.homeX; p.tz = p.homeZ; p.timer = -1; }
     }
   }
-  update(dt: number, t: number, ctx: { px: number; pz: number; py: number; playerVisible: boolean; otherPlayers?: readonly {x:number;z:number}[]; lightState: (node: number, ew: boolean) => string; hitPlayer: (dmg: number, fx: number, fz: number, heavy: boolean) => boolean; foePos?: (id: number) => { x: number; z: number } | null; suppress?: (x: number, z: number) => boolean; hitFoe?: (id: number, dmg: number, fx: number, fz: number, heavy: boolean) => void; inside: boolean; viewDist: number; obstacles: (x: number, z: number) => boolean; vehicles: { x: number; z: number; speed: number; r: number; mine?: boolean }[] }) {
+  update(dt: number, t: number, ctx: { px: number; pz: number; py: number; playerVisible: boolean; otherPlayers?: readonly {x:number;z:number}[]; lightState: (node: number, ew: boolean) => string; hitPlayer: (dmg: number, fx: number, fz: number, heavy: boolean) => boolean; foePos?: (id: number) => { x: number; z: number } | null; suppress?: (x: number, z: number) => boolean; hitFoe?: (id: number, dmg: number, fx: number, fz: number, heavy: boolean) => void; inside: boolean; viewDist: number; obstacles: (x: number, z: number) => boolean; vehicles: { x: number; z: number; speed: number; r: number; heading?: number; length?: number; width?: number; mine?: boolean }[] }) {
     for (const p of this.peds) {
       if (p.state === 'gone') { p.char.root.visible = false; continue; }
       if (this.onlineMode && p.kind !== 'puppet' && p.role !== 'police') { p.active = false; p.char.root.visible = false; continue; }
@@ -217,8 +217,21 @@ export class PedSystem {
       };
       const nearDynamic = (x: number, z: number) => {
         for (const v of ctx.vehicles) {
-          if (Math.abs(v.x - x) > v.r + 1 || Math.abs(v.z - z) > v.r + 1) continue;
-          if (enters(x, z, v.x, v.z, v.r + 0.45)) return true;
+          const reach = v.length !== undefined && v.width !== undefined ? Math.hypot(v.length, v.width) / 2 + .5 : v.r + 1;
+          if (Math.abs(v.x - x) > reach || Math.abs(v.z - z) > reach) continue;
+          if (v.heading !== undefined && v.length !== undefined && v.width !== undefined) {
+            // Расширенный прямоугольник кузова вместо большого круга: у обочины
+            // остаётся проход, а грузовики учитываются по реальным габаритам.
+            const fx = Math.sin(v.heading), fz = Math.cos(v.heading);
+            const clearance = (px: number, pz: number) => {
+              const dx = px-v.x, dz = pz-v.z;
+              const along = Math.abs(dx*fx + dz*fz) - v.length!/2 - .45;
+              const across = Math.abs(dx*fz - dz*fx) - v.width!/2 - .45;
+              return Math.max(along, across);
+            };
+            const next = clearance(x,z);
+            if (next < 0 && next <= clearance(p.x,p.z) + 1e-5) return true;
+          } else if (enters(x, z, v.x, v.z, v.r + 0.45)) return true;
         }
         if (ctx.playerVisible && enters(x, z, ctx.px, ctx.pz, 0.85)) return true;
         for (const other of ctx.otherPlayers ?? []) if (enters(x, z, other.x, other.z, 0.85)) return true;
@@ -244,9 +257,15 @@ export class PedSystem {
           moving = true; return d;
         }
         const probe = (ang: number, dist = step) => {
-          const nx = p.x + Math.sin(ang) * dist, nz = p.z + Math.cos(ang) * dist;
-          if (ctx.obstacles(nx, nz) || nearDynamic(nx, nz)) return null;
-          return { x: nx, z: nz };
+          // Проверяем весь отрезок, а не только его конец: при длинном кадре
+          // пешеход иначе мог перепрыгнуть через тонкую стену или машину.
+          const segments = Math.max(1, Math.ceil(dist / 0.2));
+          for (let i = 1; i <= segments; i++) {
+            const t = dist * i / segments;
+            const x = p.x + Math.sin(ang) * t, z = p.z + Math.cos(ang) * t;
+            if (ctx.obstacles(x, z) || nearDynamic(x, z)) return null;
+          }
+          return { x: p.x + Math.sin(ang) * dist, z: p.z + Math.cos(ang) * dist };
         };
         // 1) продолжаем уже начатый обход: он «прилипает» на ~0.8 с, чтобы NPC не дёргался
         if (p.steerT && p.steerT > 0 && p.steerA !== undefined) {

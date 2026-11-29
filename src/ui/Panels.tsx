@@ -12,7 +12,6 @@ import { repairCost, sellPrice, demand, carValue, type MarketOffer } from '../ga
 import { hasSubwooferTrunk } from '../game/data';
 import { HelpPanel } from './Help';
 import { AdsPanel } from './AdsPanel';
-import { AuctionPanel } from './AuctionPanel';
 import { CASINO_ITEMS, ROULETTE_MIN, ROULETTE_MAX, type RouletteBet } from '../game/roulette';
 import { validVehicleSideText } from '../game/vehicleSideText';
 import { TRUNK_CAPACITY, trunkCount } from '../game/trunk';
@@ -100,7 +99,7 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
         <div className="lg-card mt-3">
           <b>Бизнес</b><p>Владелец: {owner.label}</p>
           {own ? <><p>Ларёк ваш. Доход: {$(kt.income)} каждую минуту. Накоплено: <b>{$(own.acc)}</b></p><button className="lg-btn" onClick={wrap(() => g.collectKiosks(k.id))}>Забрать доход</button></>
-            : owner.kind === 'state' ? <><p>Стоимость: <b>{$(kt.price)}</b> · доход {$(kt.income)}/мин (окупаемость ≈ {Math.round(kt.price / kt.income)} мин)</p><button className="lg-btn lg-btn-main" onClick={wrap(() => g.buyKiosk(k.id))}>Купить ларёк</button></> : <p>Покупка недоступна: {owner.kind === 'player' ? 'ларёк принадлежит игроку' : 'владение не подтверждено сервером'}.</p>}
+            : owner.kind === 'state' ? <><p>Стоимость: <b>{$(kt.price)}</b> · доход {$(kt.income)}/мин (окупаемость ≈ {Math.round(kt.price / kt.income)} мин)</p><p>{g.online ? 'Онлайн-покупка временно недоступна до внедрения безопасных сделок.' : 'Чтобы купить, используйте команду /buybiz рядом с ларьком.'}</p></> : <p>Покупка недоступна: {owner.kind === 'player' ? 'ларёк принадлежит игроку' : 'владение не подтверждено сервером'}.</p>}
         </div></Modal>);
     }
     case 'property': {
@@ -122,7 +121,6 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
     case 'hospital': return (<Modal title="Больница" onClose={close}><p>Здоровье: {Math.round(s.health)}%</p>
       <div className="flex flex-col gap-2 mt-3"><button className="lg-btn" onClick={wrap(() => g.heal())}>Лечение — $200</button><button className="lg-btn" onClick={wrap(() => g.changeGender())}>Смена пола — $50 000</button></div>
       <p className="text-xs opacity-70 mt-2">Работа врачом: стойка «Смена врача» в приёмном отделении. Осмотрите пациента на кушетке, возьмите верный препарат в шкафу и введите его пациенту — $60 за приём и бонус за смену.</p></Modal>);
-    case 'auction': return <AuctionPanel g={g} close={close} />;
     case 'cityhall': {
       const docs = s.documents ?? {};
       const entries = [

@@ -8,7 +8,8 @@ assert(filterDealerVehicles(stock,{...filters,query:'  ВИРАЖ  '}).some(v=>v
 assert.deepEqual(filterDealerVehicles(stock,{...filters,query:'KoLiBrI'}).map(v=>v.id),['kolibri']);
 assert(dealerCategories(stock).includes('bus'));assert(!dealerCategories(stock).includes('combine'));
 assert(filterDealerVehicles(stock,{...filters,category:'moto'}).every(v=>v.body==='moto'));
-assert(filterDealerVehicles(stock,{...filters,budget:'10000'}).every(v=>v.price<=10000));
+const budgetResults=filterDealerVehicles(stock,{...filters,budget:'10000'});
+assert.deepEqual(budgetResults,stock.filter(v=>v.price<=10000),'фильтр бюджета не должен ошибочно скрывать подходящие машины');
 assert(filterDealerVehicles(stock,{...filters,budget:'0'}).every(v=>v.price===0));
 assert.equal(filterDealerVehicles(stock,{...filters,budget:'abc'}).length,0);
 assert.equal(filterDealerVehicles(stock,{...filters,budget:'999999999999999999999'}).length,0);

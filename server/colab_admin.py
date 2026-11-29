@@ -1,4 +1,4 @@
-import json, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import datetime, html, json, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 CFG_F = '/content/drive/MyDrive/los-gorod/cfg.json'
 APP_SERVER = '/content/drive/MyDrive/los-gorod/app/server'
@@ -171,7 +171,8 @@ act_search = W.Text(placeholder='поиск по кнопкам раздела�
 reason = W.Text(value='Нарушение правил', description='Причина', layout=L(width='330px'))
 car_id = W.Text(value='volga', description='Авто (id)', layout=L(width='260px'))
 plate = W.Text(placeholder='номер, напр. А123ВС', description='Номер', layout=L(width='330px'))
-target = W.Dropdown(options=[], description='К кому', layout=L(width='260px'))
+tp_source = W.Dropdown(options=[('— выбрать —', '')], description='Кого', layout=L(width='260px'))
+target = W.Dropdown(options=[('— выбрать —', '')], description='К кому', layout=L(width='260px'))
 house = W.Text(value='house_1', description='Дом', layout=L(width='260px'))
 tp_x = W.IntText(value=0, description='X', layout=L(width='130px'))
 tp_z = W.IntText(value=0, description='Z', layout=L(width='130px'))
@@ -179,7 +180,7 @@ chat_text = W.Text(placeholder='текст объявления / сообщен
 item_sel = W.Dropdown(options=[], description='Предмет', layout=L(width='380px'))
 kit_sel = W.Dropdown(options=[], description='Набор', layout=L(width='300px'))
 qty = W.IntText(value=1, description='Кол-во', layout=L(width='170px'))
-money_amt = W.IntText(value=1000, description='Сумма $', layout=L(width='190px'))
+money_amt = W.Text(value='1000', description='Сумма $', layout=L(width='230px'))
 inv_view = W.HTML('')
 log_view = W.HTML('')
 hist_view = W.HTML('')
@@ -275,12 +276,24 @@ def draw_card():
 
 
 def draw_targets():
-    """Список «к кому телепортировать» — все игроки, кроме выбранного."""
-    opts = [(nm, nm) for _l, nm in PL.rows() if nm != PL.selected]
-    cur = target.value
-    target.options = opts or [('— нет других игроков —', '')]
-    if cur and any(v == cur for _l, v in target.options):
-        target.value = cur
+    """Оба выбора независимы от фильтра общего списка и сохраняются при обновлении."""
+    opts = [('— выбрать —', '')] + [(p['name'], p['name']) for p in PL.players]
+    for widget in (tp_source, target):
+        cur = widget.value
+        widget.options = opts
+        widget.value = cur if cur in [v for _, v in opts] else ''
+
+
+def teleport_selected():
+    source, dest = tp_source.value, target.value
+    if not source or not dest or source == dest:
+        return say_msg(False, 'Выберите двух разных игроков: кого и к кому')
+    # Явные независимые селекторы, не общий выбор карточки.
+    r = api_admin_action('tp_player', {'name': source, 'target': dest})
+    say_msg(bool(r.get('ok')), r.get('message') or r.get('error') or 'готово')
+    HIST.add('телепорт', bool(r.get('ok')), r.get('message') or r.get('error') or 'готово', source)
+    hist_view.value = HIST.html()
+    reload_players()
 
 
 def draw_items():
@@ -414,6 +427,9 @@ def fill_actions():
     for tab, box in AREAS.items():
         kids = []
         for title, acts in group_actions(CATALOG['actions'], CATALOG['groups'], tab, act_search.value):
+            acts = [a for a in acts if not (tab == 'mod' and a.get('id') in ('mute', 'ban', 'warn', 'unmute', 'unban', 'warns_clear')) and not (tab == 'players' and a.get('id') == 'tp_player') and not (tab == 'chat' and a.get('id') in ('chat_clear', 'chat_log_clear', 'chat_export'))]
+            if not acts:
+                continue
             kids.append(head(title))
             kids.append(flow([make_action_btn(a) for a in acts]))
         if not kids:
@@ -516,6 +532,9 @@ def tab_players():
         plain('🚀 На спавн', lambda: run('tp_spawn', 'Телепорт на спавн', name=PL.selected)),
     ])
     return W.VBox([
+        head('Телепорт: кого → к кому'),
+        flow([tp_source, target, plain('🚀 Переместить', teleport_selected, 'info')]),
+        W.HBox([tp_x, tp_z]),
         head('Быстрые действия с выбранным'),
         quick,
         W.HTML('<hr style="border-color:#1e293b">'),
@@ -526,7 +545,14 @@ def tab_players():
 
 
 def money_custom(mode):
-    n = int(money_amt.value or 0)
+    try:
+        n = int(money_amt.value.strip())
+    except ValueError:
+        say_msg(False, 'Введите целую сумму')
+        return
+    if n > 2147483647:
+        say_msg(False, 'Баланс и сумма пока ограничены $2 147 483 647 из-за совместимости экономики')
+        return
     if n <= 0:
         say_msg(False, 'Сумма должна быть больше нуля')
         return
@@ -545,8 +571,7 @@ def tab_money():
                 plain('➕ Выдать', lambda: money_custom('add'), 'success'),
                 plain('➖ Забрать', lambda: money_custom('sub')),
                 plain('🎯 Установить', lambda: money_custom('set'), 'info')]),
-        W.HTML('<div style="font-size:12px;color:#94a3b8">Сумма ограничена «потолком» из '
-               'настроек (вкладка «Сервер»).</div>'),
+        W.HTML('<div style="font-size:12px;color:#94a3b8">Настраиваемого потолка нет. Текущий предел баланса и операции: $2 147 483 647 (совместимость экономики).</div>'),
         W.HTML('<hr style="border-color:#1e293b">'),
         head('Готовые кнопки'),
         actions_block('money'),
@@ -620,8 +645,56 @@ def tab_car():
     ])
 
 
+chat_day = W.Text(value=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'),
+                  description='День UTC', layout=L(width='250px'))
+chat_history = W.HTML('')
+CHAT_PAGE = {'before': None, 'next': None, 'stack': [], 'day': ''}
+
+
+def load_chat_page(direction='first'):
+    try:
+        day = datetime.datetime.strptime(chat_day.value.strip(), '%Y-%m-%d').replace(tzinfo=datetime.timezone.utc)
+        since = int(day.timestamp() * 1000)
+        if since < 0:
+            raise ValueError('date')
+    except ValueError:
+        return say_msg(False, 'Введите дату в формате ГГГГ-ММ-ДД, начиная с 1970-01-01')
+    if direction == 'first' or CHAT_PAGE['day'] != chat_day.value:
+        before, stack = None, []
+    elif direction == 'next':
+        if CHAT_PAGE['next'] is None:
+            return
+        before, stack = CHAT_PAGE['next'], CHAT_PAGE['stack'] + [CHAT_PAGE['before']]
+    else:
+        if not CHAT_PAGE['stack']:
+            return
+        before, stack = CHAT_PAGE['stack'][-1], CHAT_PAGE['stack'][:-1]
+    params = {'since': since, 'until': since + 86400000 - 1, 'limit': 100}
+    if before is not None:
+        params['before'] = before
+    r = api('/admin/chat-log?' + urllib.parse.urlencode(params))
+    if not r.get('ok'):
+        return say_msg(False, r.get('error') or 'Не удалось загрузить чат; обновите сервер')
+    CHAT_PAGE.update(before=before, next=r.get('nextBefore'), stack=stack, day=chat_day.value)
+    rows = r.get('rows') or []
+    lines = []
+    for row in rows:
+        try:
+            stamp = datetime.datetime.fromtimestamp(row.get('t', 0) / 1000, datetime.timezone.utc).strftime('%H:%M:%S')
+        except (ValueError, OverflowError, OSError):
+            stamp = '?'
+        lines.append(f"<div>{stamp} · <b>{html.escape(str(row.get('name') or ''))}</b>: {html.escape(str(row.get('text') or ''))}</div>")
+    chat_history.value = card_box(''.join(lines) if lines else 'За этот день сохранённых сообщений нет.')
+
+
 def tab_chat():
     return W.VBox([
+        head('Сохранённый общий чат — по дням UTC'),
+        flow([chat_day, plain('Показать', load_chat_page, 'info'),
+              plain('← Новее', lambda: load_chat_page('prev')),
+              plain('Старее →', lambda: load_chat_page('next'))]),
+        W.HTML('Показаны только сохранённые сообщения общего чата. Удалённые записи и личные сообщения недоступны; очистка чата удаляет историю.'),
+        chat_history,
         head('Текст сообщения / объявления'),
         W.HBox([chat_text]),
         W.HTML('<hr style="border-color:#1e293b">'),
@@ -645,22 +718,21 @@ def tab_mod():
         W.HBox([plain('💬 Снять мут', lambda: run('unmute', 'размут', name=PL.selected), 'success'),
                 plain('✅ Разбанить', lambda: run('unban', 'разбан', name=PL.selected), 'success'),
                 plain('🧽 Снять варны', lambda: run('warns_clear', 'снять варны', name=PL.selected), 'success')]),
-        head('Другие действия модерации'), actions_block('mod'),
+        head('Дополнительные действия'), actions_block('mod'),
     ])
 
 
 def load_money_cfg():
     m = api('/admin/money')
     cfg = m.get('money') or {}
-    money_amt.value = int(cfg.get('amount', 1000) or 0)
+    money_amt.value = str(int(cfg.get('amount', 1000) or 0))
     money_cfg_view.value = card_box(
         f'Выдача по умолчанию: <b>{fmt_money(cfg.get("amount", 0))}</b> · '
-        f'потолок: <b>{fmt_money(cfg.get("cap", 0))}</b> · шаг: <b>{fmt_money(cfg.get("step", 0))}</b>')
+        f'шаг: <b>{fmt_money(cfg.get("step", 0))}</b>')
 
 
 def save_money():
-    r = api('/admin/money', {'amount': int(m_amount.value), 'cap': int(m_cap.value),
-                             'step': int(m_step.value)})
+    r = api('/admin/money', {'amount': int(m_amount.value), 'step': int(m_step.value)})
     say_msg(bool(r.get('ok')), r.get('error') or 'Настройки денег сохранены')
     load_money_cfg()
 
@@ -685,7 +757,7 @@ def tab_server():
         head('Состояние сервера — в шапке панели'),
         W.HTML('<hr style="border-color:#1e293b">'),
         head('💵 Настройки выдачи денег'),
-        W.HBox([m_amount, m_cap, m_step, plain('💾 Сохранить', save_money, 'success')]),
+        W.HBox([m_amount, m_step, plain('💾 Сохранить', save_money, 'success')]),
         W.HTML('<hr style="border-color:#1e293b">'),
         head('🔗 Туннель и постоянная ссылка'),
         flow([plain('🔎 Проверить туннель', lambda: reload_players(deep=True), 'info'),
@@ -764,10 +836,8 @@ header = W.VBox([
     conn_view, status, msg, result,
 ])
 players_bar = W.VBox([
-    W.HBox([search, filt, sort, plain('🔄 Обновить список', reload_players, 'info'),
-            plain('🎯 К выбранному', lambda: run('tp_player', 'к игроку', name=PL.selected,
-                                                 target=(target.value or '')), '')]),
-    W.HBox([plist, W.VBox([card, target, tp_x, tp_z, reason])]),
+    W.HBox([search, filt, sort, plain('🔄 Обновить список', reload_players, 'info')]),
+    W.HBox([plist, W.VBox([card, reason])]),
 ])
 
 def quick(aid, title, icon, need_player=True):

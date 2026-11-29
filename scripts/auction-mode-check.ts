@@ -14,10 +14,10 @@ assert(!group.visible && !col.query(b.x,b.z,.1).includes(boxes[0]), 'офлай�
 assert(!availableInMode('auction',false) && availableInMode('bank',false), 'только аукцион скрыт');
 assert(!searchPlaces(L.buildings,'аукцион',b,8,false).length, 'офлайн поиск не показывает аукцион');
 setAuctionMode(true,group,col,boxes);setAuctionMode(true,group,col,boxes);
-assert(group.visible && col.query(b.x,b.z,.1).includes(boxes[0]) && col.dynamic.filter(x=>x===boxes[0]).length===1,'онлайн — здание и одна коллизия');
-assert(searchPlaces(L.buildings,'аукцион',b,8,true).some(x=>x.building===b), 'онлайн поиск');
+assert(!group.visible && !col.query(b.x,b.z,.1).includes(boxes[0]),'онлайн — здание и коллизия тоже отсутствуют');
+assert(!searchPlaces(L.buildings,'аукцион',b,8,true).length, 'онлайн поиск не показывает аукцион');
 setAuctionMode(false,group,col,boxes);assert(col.dynamic.includes(gate),'другие динамические коллизии сохранены');
-const g=Object.create(Game.prototype) as any;g.online=false;g.L=L;g.col=col;g.state={location:{b:b.id},pos:{x:0,z:0,a:0},properties:[]};
-g.enterBuilding(b,true);assert(!g.interior,'офлайн прямой вход закрыт');
+const g=Object.create(Game.prototype) as any;g.online=true;g.L=L;g.col=col;g.state={location:{b:b.id},pos:{x:0,z:0,a:0},properties:[]};
+g.enterBuilding(b,true);assert(!g.interior,'онлайн прямой вход закрыт');
 g.restorePosition();assert(g.state.location===null && g.px===b.door.x && g.pz===b.door.z,'старое сохранение внутри безопасно снаружи');
-console.log('✓ аукцион только онлайн: здание, коллизия, поиск, вход и восстановление сохранения');
+console.log('✓ аукцион отключён: здание, коллизия, поиск, вход и восстановление сохранения');
