@@ -212,7 +212,7 @@ export const COMMANDS: Cmd[] = [
   } },
 
   // ---------- бизнес ----------
-  { name: 'sellbiz', args: '[номер]', cat: 'biz', desc: 'продать бизнес государству', run: (g, a) => g.sellBizCmd(a) },
+  { name: 'sellbiz', args: '[номер] [игрок] [цена]', cat: 'biz', desc: 'передача игроку пока недоступна', run: (g, a) => g.sellBizCmd(a) },
   { name: 'mybiz', cat: 'biz', desc: 'список бизнеса и доходность', run: (g) => {
     const ks = g.getState().kiosks;
     if (!ks.length) { say(g, 'Бизнеса нет. Ларьки покупаются у парков и на набережной'); return; }
@@ -238,7 +238,7 @@ export const COMMANDS: Cmd[] = [
   } },
   { name: 'buybiz', cat: 'biz', desc: 'купить ближайший свободный ларёк', run: (g) => {
     const p = near(g);
-    const free = g.L.kiosks.map((k) => ({ k, d: Math.hypot(k.x - p.x, k.z - p.z) })).filter((x) => !g.getState().kiosks.some((o) => o.id === x.k.id)).sort((a, b) => a.d - b.d)[0];
+    const free = g.L.kiosks.map((k) => ({ k, d: Math.hypot(k.x - p.x, k.z - p.z) })).sort((a, b) => a.d - b.d)[0];
     if (!free || free.d > 120) { say(g, 'Рядом нет свободного ларька'); return; }
     g.buyKiosk(free.k.id);
   } },
@@ -246,13 +246,9 @@ export const COMMANDS: Cmd[] = [
   { name: 'bizlist', cat: 'biz', desc: 'ближайшие ларьки и их статус', run: (g) => {
     const p = near(g);
     const list = g.L.kiosks.map((k) => ({ k, d: Math.hypot(k.x - p.x, k.z - p.z) })).sort((a, b) => a.d - b.d).slice(0, 6);
-    say(g, list.map(({ k, d }) => `${KIOSK_TYPES[k.type].name} (${Math.round(d)} м) — ${g.getState().kiosks.some((o) => o.id === k.id) ? 'ваш' : 'свободен'}`).join(' · '));
+    say(g, list.map(({ k, d }) => `${KIOSK_TYPES[k.type].name} (${Math.round(d)} м) — ${g.kioskOwner(k.id).label}`).join(' · '));
   } },
-  { name: 'bizsellall', cat: 'biz', desc: 'продать весь бизнес', run: (g) => {
-    const total = g.getState().kiosks.length; if (!total) { say(g, 'Бизнеса нет'); return; }
-    for (let i = 0; i < total && g.getState().kiosks.length; i++) g.sellBizCmd('1');
-    say(g, `🏪 Продано бизнесов: ${total - g.getState().kiosks.length}`);
-  } },
+
 
   // ---------- деньги и розыск ----------
   { name: 'handshake', args: '<ник>', cat: 'world', desc: 'предложить игроку рядом рукопожатие', run: (g, a) => { if (!a) { say(g, 'Использование: /handshake ник'); return; } g.requestHandshake(a); } },

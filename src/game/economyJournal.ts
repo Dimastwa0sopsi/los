@@ -8,6 +8,8 @@ function isRequest(x: any): x is EconomyRequest {
   if (!x || typeof x !== 'object' || Array.isArray(x) || Object.keys(x).sort().join(',') !== 'action,payload,requestId,revision' ||
     typeof x.requestId !== 'string' || !/^[a-zA-Z0-9-]{16,80}$/.test(x.requestId) || !Number.isSafeInteger(x.revision) || x.revision < 0 ||
     !x.payload || typeof x.payload !== 'object' || Array.isArray(x.payload)) return false;
+  // Hamster request carries no actor, clock or coordinates supplied by a client.
+  if (x.action === 'hamster') return Object.keys(x.payload).length === 0;
   if (x.action === 'bid') return Object.keys(x.payload).sort().join(',') === 'bid,id' && Number.isSafeInteger(x.payload.id) && x.payload.id > 0 && Number.isSafeInteger(x.payload.bid) && x.payload.bid > 0 && x.payload.bid <= 2147483647;
   if (x.action === 'list') return Object.keys(x.payload).sort().join(',') === 'key,kind,price' && ['vehicle','business','apartment','house'].includes(x.payload.kind) && typeof x.payload.key === 'string' && x.payload.key.length > 0 && x.payload.key.length <= 128 && Number.isSafeInteger(x.payload.price) && x.payload.price > 0 && x.payload.price <= 2147483647;
   if (x.action === 'trunk') {

@@ -140,12 +140,6 @@ export interface RemotePlayer {
   /** номерной знак с сервера (car_number) */
   number?: string;
 }
-export interface AuctionLot {
-  id: number; kind: 'vehicle' | 'business' | 'house' | 'apartment'; assetKey: string;
-  vehicleType: string; seller: string; startPrice: number; step: number; endsAt: number;
-  bid: number | null; bidder: string | null;
-}
-export interface AuctionSnapshot { lots: AuctionLot[]; serverTime: number; receivedAt: number; }
 export interface ChatMsg { name: string; text: string; color: string; t: number; me?: boolean; kind?: 'me' | 'news' | 'sys' | 'cmd' | 'weather' }
 export type NetStatus = 'connecting' | 'online' | 'reconnecting' | 'offline';
 
@@ -330,7 +324,6 @@ export class NetClient {
   onAdResult: ((r: { id: string; ok: boolean; error?: string }) => void) | null = null;
   /** последние известные объявления (для панели СМИ) */
   ads: Record<string, RemoteAd> = {};
-  auction: AuctionSnapshot | null = null;
   kioskOwners: { owners: Map<number, string | null>; complete: boolean; receivedAt: number } | null = null;
   private kioskOwnersRequested = 0;
   /** входящий перевод от другого игрока */
@@ -393,7 +386,7 @@ export class NetClient {
   private open() {
     if (!this.want || this.dead) return;
     this.status = this.retry ? 'reconnecting' : 'connecting';
-    this.auction = null; this.kioskOwners = null; this.kioskOwnersRequested = 0;
+    this.kioskOwners = null; this.kioskOwnersRequested = 0;
     let ws: WebSocket;
     try { ws = new WebSocket(this.url); } catch { this.fail(); return; }
     this.ws = ws;
@@ -417,7 +410,7 @@ export class NetClient {
       if (this.ws !== ws) return;
       window.clearTimeout(this.connectTimer);
       this.onVoiceDisconnect?.(); this.voiceSupported=false; this.radioSupported=false; this.hamsterWorldSupported=false; this.offlineVehiclesSupported=false;this.offlineVehicles=[];this.offlineVehiclesRequestedAt=-Infinity; this.onRadios?.([]);
-      this.ws = null; this.id = null; this.authenticated = false; this.lastSaveMoney = NaN; this.auction = null; this.kioskOwners = null; this.kioskOwnersRequested = 0;
+      this.ws = null; this.id = null; this.authenticated = false; this.lastSaveMoney = NaN; this.kioskOwners = null; this.kioskOwnersRequested = 0;
       if (this.dead || !this.want) { this.status = 'offline'; this.onChange?.(); return; }
       this.fail();
     };
@@ -533,20 +526,6 @@ export class NetClient {
           owners.set(entry.id, entry.name);
         }
         this.kioskOwners = { owners, complete:m.complete, receivedAt:Date.now() };
-        this.onChange?.(); return;
-      }
-      case 'auction_list': {
-        if (!Array.isArray(m.lots) || !Number.isSafeInteger(m.serverTime)) return;
-        const lots: AuctionLot[] = [];
-        for (const raw of m.lots.slice(0, 100)) {
-          if (!raw || !['vehicle', 'business', 'house', 'apartment'].includes(raw.kind) || !Number.isSafeInteger(raw.id) || raw.id < 1 ||
-            typeof raw.assetKey !== 'string' || raw.assetKey.length > 128 || typeof raw.seller !== 'string' || raw.seller.length > 32 ||
-            typeof raw.vehicleType !== 'string' || !Number.isSafeInteger(raw.startPrice) || raw.startPrice < 1 || !Number.isSafeInteger(raw.step) || raw.step < 1 ||
-            !Number.isSafeInteger(raw.endsAt) || (raw.bid !== null && (!Number.isSafeInteger(raw.bid) || raw.bid < 1)) ||
-            (raw.bidder !== null && typeof raw.bidder !== 'string')) continue;
-          lots.push(raw as AuctionLot);
-        }
-        this.auction = { lots, serverTime: m.serverTime!, receivedAt: Date.now() };
         this.onChange?.(); return;
       }
       case 'ad_result': {
@@ -812,7 +791,6 @@ export class NetClient {
   /** покупка щита: сервер сам проверит текст, цену и занятость, имя берёт из сессии */
   /** попросить у сервера актуальный список объявлений */
   requestAds() { this.send({ type: 'ads' }); }
-  requestAuction() { if (this.authenticated) this.send({ type: 'auction_list' }); }
   requestKioskOwners() { const now = Date.now(); if (this.authenticated && now - this.kioskOwnersRequested >= 5000) { this.kioskOwnersRequested = now; this.send({ type: 'kiosk_owners' }); } }
   sendAd(id: string, text: string, tag: string) { this.send({ type: 'ad', id, text: text.slice(0, 120), tag }); }
   /** снять своё объявление досрочно */

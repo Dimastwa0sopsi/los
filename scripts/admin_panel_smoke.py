@@ -375,6 +375,19 @@ before = len(g['_calls'])
 next(b for b in quick if 'Лечить' in b.description).click()
 t('без выбора быстрая кнопка ничего не шлёт', len(g['_calls']) == before)
 
+# Независимая пара телепорта не зависит от выбранной карточки и фильтра.
+g['tp_source'].value = 'Вася'
+g['target'].value = 'Аня'
+g['draw_targets']()
+t('оба выбора телепорта сохраняются', g['tp_source'].value == 'Вася' and g['target'].value == 'Аня')
+before = len(g['_calls'])
+g['teleport_selected']()
+t('телепорт отправляет кого и к кому', any(body_of(c).get('action') == 'tp_player' and body_of(c).get('name') == 'Вася' and body_of(c).get('target') == 'Аня' for c in g['_calls'][before:] if '/admin/action' in c))
+g['target'].value = 'Вася'
+before = len(g['_calls'])
+g['teleport_selected']()
+t('телепорт к самому себе отклонён', len(g['_calls']) == before)
+
 # ── прокликиваем все кнопки всех разделов: ни одна не должна падать ──
 print('  прокликиваю все кнопки разделов:')
 plist.value = 'Петя'

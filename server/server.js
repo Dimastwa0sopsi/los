@@ -25,7 +25,6 @@ const LIVE_PATH = 'server/live.json';
 const { checkText: checkAdText, checkChat } = require('./moderation.cjs');
 const { createAdsStore, AD_TTL } = require('./ads.cjs');
 const { createAccountStore, normalizeLogin } = require('./account-store.cjs');
-const { createAuctionStore } = require('./auction-store.cjs');
 const { readKioskOwners } = require('./business-owners.cjs');
 const { createRadioRegistry } = require('./radio-sync.cjs');
 const { hamsterSpawn } = require('./hamster-spawn.cjs');
@@ -50,7 +49,6 @@ try { hamsterWorld=createHamsterWorld(hamsterSpawn(),db); }
 catch (e) { console.error('[hamster] shared state disabled:',e.message); }
 const accounts = createAccountStore(db);
 // Только просмотр лотов; денежные операции пока не подключены к сети.
-const auctions = createAuctionStore(db);
 let kioskOwnersCache = null, kioskOwnersAt = 0;
 const attempts = new Map();
 let authJobs = 0;
@@ -534,7 +532,9 @@ let GLOBAL_MUTE = false;       // чат выключен для всех, кр�
 const FROZEN = new Set();      // ники, которых заморозили
 
 /* ---------- помощники ---------- */
-const money = (v) => Math.max(0, Math.min(2147483647, Math.round(v)));
+// Existing economy integrations require a signed 32-bit balance.
+const MAX_MONEY = 2147483647;
+const money = (v) => Math.max(0, Math.min(MAX_MONEY, Math.round(v)));
 const fmt = (n) => Number(n || 0).toLocaleString('ru-RU');
 const nowMs = () => Date.now();
 function rowOf(name) { return name ? q.byName.get(name) : null; }
@@ -947,7 +947,7 @@ function moneySettingsRows() {
   return [
     `Сумма по умолчанию: $${fmt(c.amount)}`,
     `Шаг кнопок: $${fmt(c.step)}`,
-    `Потолок за операцию: $${fmt(c.cap)}`,
+    `Максимум суммы и баланса: $${fmt(MAX_MONEY)}`,
     `Отрицательный баланс: ${c.allowNegative ? 'разрешён' : 'запрещён'}`,
     'Баланс рассчитывается клиентом; защита от накрутки не включена',
   ];
@@ -956,16 +956,17 @@ function giveMoneyCustom(a, all) {
   const c = moneyCfg();
   const raw = a.amount === undefined || a.amount === '' ? c.amount : Number(a.amount);
   if (!isFinite(raw)) return { ok: false, error: 'Сумма должна быть числом' };
-  let amount = Math.floor(Math.abs(raw));
-  if (amount > c.cap) return { ok: false, error: `Больше потолка $${fmt(c.cap)} за операцию` };
+  if (!Number.isSafeInteger(raw) || raw < 0) return { ok: false, error: `Укажите целую сумму от 0 до $${fmt(MAX_MONEY)}` };
+  const amount = raw;
   const mode = ['add', 'sub', 'set'].includes(a.mode) ? a.mode : 'add';
   if (all) {
     const rows = onlineRows();
     if (!rows.length) return { ok: false, error: 'Никого нет в сети' };
+    if (mode === 'add' && rows.some(row => row.money > MAX_MONEY - amount)) return {ok:false,error:`Итоговый баланс превышает $${fmt(MAX_MONEY)}; никому деньги не выданы`};
     let n = 0;
     for (const row of rows) {
       const next = mode === 'add' ? row.money + amount : mode === 'sub' ? row.money - amount : amount;
-      const v = setMoney(row.name, c.allowNegative ? Math.max(-2147483647, next) : Math.max(0, next));
+      const v = setMoney(row.name, Math.max(0, next));
       adminLog(`💵 ${moneyWord(mode)} $${fmt(amount)} → ${row.name} (теперь $${fmt(v)})`);
       n++;
     }
@@ -974,8 +975,9 @@ function giveMoneyCustom(a, all) {
   if (!a.name) return noPlayer();
   const row = rowOf(a.name);
   if (!row) return { ok: false, error: 'Игрок не найден' };
+  if (mode === 'add' && row.money > MAX_MONEY - amount) return {ok:false,error:`Итоговый баланс превышает $${fmt(MAX_MONEY)}`};
   const next = mode === 'add' ? row.money + amount : mode === 'sub' ? row.money - amount : amount;
-  const v = setMoney(a.name, c.allowNegative ? Math.max(-2147483647, next) : Math.max(0, next));
+  const v = setMoney(a.name, Math.max(0, next));
   adminLog(`💵 ${moneyWord(mode)} $${fmt(amount)} → ${a.name} (теперь $${fmt(v)})`);
   return { ok: true, message: `${a.name}: ${moneyWord(mode)} $${fmt(amount)} → $${fmt(v)}` };
 }
@@ -1172,6 +1174,22 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (req.method === 'GET' && url.pathname === '/admin/log') { json(res, 200, { ok: true, log: ADMIN_LOG.slice(-200) }); return; }
+  // Админский журнал общего игрового чата, постранично по ID: без обрезания
+  // истории и без OFFSET, который теряет сообщения при новых записях.
+  if (req.method === 'GET' && url.pathname === '/admin/chat-log') {
+    const parse = (key, fallback, max) => {
+      const raw = url.searchParams.get(key);
+      if (raw === null || raw === '') return fallback;
+      if (!/^\d+$/.test(raw)) return null;
+      const n = Number(raw); return Number.isSafeInteger(n) && n >= 0 && n <= max ? n : null;
+    };
+    const since=parse('since',0,Number.MAX_SAFE_INTEGER), until=parse('until',Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER);
+    const before=parse('before',Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER), limit=parse('limit',100,200);
+    if (since===null || until===null || before===null || limit===null || limit<1 || since>until) { json(res,400,{ok:false,error:'Неверный период или страница'}); return; }
+    const rows=db.prepare("SELECT id,name,text,t FROM chat_log WHERE id < ? AND t >= ? AND t <= ? AND text NOT LIKE '§%' ORDER BY id DESC LIMIT ?").all(before,since,until,limit+1);
+    const more=rows.length>limit; if(more)rows.pop();
+    json(res,200,{ok:true,rows,nextBefore:more ? rows[rows.length-1].id : null}); return;
+  }
   if (req.method === 'GET' && url.pathname === '/admin/actions') { json(res, 200, { ok: true, groups: ADMIN_GROUPS, actions: ADMIN_ACTIONS }); return; }
   // 🎁 каталог предметов и кнопки выдачи (отдельно от 100 кнопок сервера)
   if (req.method === 'GET' && url.pathname === '/admin/items') {
@@ -1213,7 +1231,7 @@ const wss = new WebSocket.Server({ server, maxPayload: 1100000 });
 
 wss.on('connection', (ws) => {
   send(ws, { type: 'hello', accounts: 1 });
-  let me = null, account = null, authBusy = false, auctionListAt = 0, kioskOwnersRequestAt = 0;
+  let me = null, account = null, authBusy = false, kioskOwnersRequestAt = 0;
   ws.on('message', async (raw) => {
     let m; try { m = JSON.parse(raw); } catch { return; }
 
@@ -1320,13 +1338,6 @@ wss.on('connection', (ws) => {
       kioskOwnersRequestAt = now;
       if (!kioskOwnersCache || now - kioskOwnersAt >= 5000) { kioskOwnersCache = readKioskOwners(db); kioskOwnersAt = now; }
       return send(ws, { type: 'kiosk_owners', ...kioskOwnersCache });
-    }
-
-    if (m.type === 'auction_list') {
-      const now = Date.now();
-      if (now - auctionListAt < 1000) return;
-      auctionListAt = now;
-      return send(ws, { type: 'auction_list', serverTime: now, trading: false, lots: auctions.publicLots(now) });
     }
 
     if (m.type === 'account_save') {

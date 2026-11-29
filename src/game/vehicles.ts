@@ -430,8 +430,16 @@ export class AIDriver {
     if (this.mode === 'wander') {
       while (this.route.length - this.k < 3) {
         const last = this.route[this.route.length - 1], prev = this.route[this.route.length - 2];
-        const opts = L.adj[last].filter((x) => x.n !== prev && L.edges[x.e].kind !== 'dirt');
-        const pick = opts.length ? opts[Math.floor(ctx.rand() * opts.length)] : L.adj[last][0];
+        const neighbours = (L.adj[last] ?? []).filter(x => !!L.edges[x.e] && !!L.nodes[x.n]);
+        const opts = neighbours.filter((x) => x.n !== prev && L.edges[x.e].kind !== 'dirt');
+        const pick = opts.length ? opts[Math.floor(ctx.rand() * opts.length)] : neighbours[0];
+        if (!pick || !L.nodes[pick.n]) {
+          // Изолированный или повреждённый узел: не обращаемся к несуществующей
+          // дороге и не зависаем в цикле продления маршрута.
+          if (this.route.length - this.k >= 2 && L.nodes[this.route[this.k]] && L.nodes[this.route[this.k + 1]]) { this.mode = 'route'; break; }
+          this.mode = 'idle';
+          return this.apply(v, dt, v.heading, 0);
+        }
         this.route.push(pick.n);
       }
       if (this.k > 20) { this.route.splice(0, this.k); this.k = 0; }
@@ -445,7 +453,6 @@ export class AIDriver {
     const segL = Math.hypot(B.x - A.x, B.z - A.z) || 1;
     const t = ((v.x - A.x) * (B.x - A.x) + (v.z - A.z) * (B.z - A.z)) / (segL * segL);
     const remain = (1 - t) * segL;
-    const kind = this.edgeKind(L, a, b);
     if (remain < Math.max(3, Math.abs(v.speed) * 0.35)) {
       this.k++;
       if (this.k >= this.route.length - 1) return this.finish(v, dt, ctx);
@@ -455,51 +462,112 @@ export class AIDriver {
     const look = 4 + Math.abs(v.speed) * 0.45;
     const A2 = this.lanePt(L, a, b, false);
     const sl = Math.hypot(B.x - A2.x, B.z - A2.z) || 1;
+    const kind = this.edgeKind(L, a, b);
     let tt = ((v.x - A2.x) * (B.x - A2.x) + (v.z - A2.z) * (B.z - A2.z)) / (sl * sl);
+    const segmentRemaining = (1 - tt) * sl;
     tt = clamp(tt + look / sl, 0, 1);
     let tx = A2.x + (B.x - A2.x) * tt, tz = A2.z + (B.z - A2.z) * tt;
     if (tt >= 1 && this.k + 2 < this.route.length) { const N2 = this.lanePt(L, b, this.route[this.k + 2], false); tx = (tx + N2.x) / 2; tz = (tz + N2.z) / 2; }
     if (this.mode === 'route' && this.final && this.k === this.route.length - 2 && tt >= 1) { tx = this.final.x; tz = this.final.z; }
-    // Обгон только на широкой прямой и при свободной встречной полосе.
+    // Объезд только на достаточно длинном участке, с запасом до перекрёстка
+    // и местом для кузова на встречной полосе.
     const ux = (B.x - A2.x) / sl, uz = (B.z - A2.z) / sl;
+    const road = L.adj[a].find(e => e.n === b);
+    const roadWidth = road ? L.edges[road.e].w : 0;
+    const passDistance = kind === 'village' ? 2 * laneOff(kind) : 4.5;
+    const roomOnRoad = Math.abs(laneOff(kind) - passDistance) + v.spec.wid/2 + .35 <= roadWidth/2;
+    // Отсчитываем поперечную координату от исходной полосы, а не от текущего
+    // положения машины: во время манёвра NPC сам оказывается на встречной.
+    const laneSide = (x:number,z:number) => (x-A2.x)*-uz + (z-A2.z)*ux;
+    const along = (x:number,z:number) => (x-v.x)*ux + (z-v.z)*uz;
+    const body = (o:Vehicle) => {
+      const dot = Math.cos(o.heading)*uz + Math.sin(o.heading)*ux;
+      const cross = Math.sin(o.heading)*uz - Math.cos(o.heading)*ux;
+      return {side: Math.abs(cross)*o.spec.len/2 + Math.abs(dot)*o.spec.wid/2,
+        front: Math.abs(dot)*o.spec.len/2 + Math.abs(cross)*o.spec.wid/2};
+    };
     this.passingT = Math.max(0, this.passingT - dt);
-    if (!this.passingT && this.passingOffset > -0.1 && (this.mode === 'wander' || this.mode === 'route') && (kind === 'city' || kind === 'avenue' || kind === 'highway') && remain > 38) {
+    if (!this.passingT && this.passingOffset > -0.1 && (this.mode === 'wander' || this.mode === 'route') && (kind === 'city' || kind === 'avenue' || kind === 'highway' || kind === 'village') && roomOnRoad && segmentRemaining > 38) {
       const ahead = ctx.vehicles.some(o => {
         if (o === v || !o.model.group.visible) return false;
-        const dx = o.x - v.x, dz = o.z - v.z, f = dx * ux + dz * uz, side = dx * -uz + dz * ux;
+        const f = along(o.x,o.z), side = laneSide(o.x,o.z), size = body(o);
         const parked = Math.abs(o.speed) < 0.5;
-        return f > 5 && f < 24 && Math.abs(side) < (v.spec.wid + o.spec.wid) / 2 && (parked || (o.speed < v.speed - 1 && Math.cos(angleDiff(o.heading, v.heading)) > 0.7));
+        return f > 0 && f - size.front < 24 && f + size.front + 12 < segmentRemaining && Math.abs(side) < v.spec.wid/2 + size.side + .35 && (parked || (o.speed < v.speed - 1 && Math.cos(angleDiff(o.heading, v.heading)) > 0.7));
       });
       const clear = !ctx.vehicles.some(o => {
         if (o === v || !o.model.group.visible) return false;
-        const dx = o.x - v.x, dz = o.z - v.z, f = dx * ux + dz * uz, side = dx * -uz + dz * ux;
-        return f > -18 && f < 65 && side < -1 && side > -8;
+        const f = along(o.x,o.z), side = laneSide(o.x,o.z), size=body(o);
+        return f + size.front > -18 && f - size.front < 65 && Math.abs(side + passDistance) < size.side + v.spec.wid/2 + .5;
       });
       const people = [...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])];
       const clearPeople = !people.some(p => {
-        const dx = p.x - v.x, dz = p.z - v.z, f = dx * ux + dz * uz, side = dx * -uz + dz * ux;
-        return f > -8 && f < 45 && side < -1 && side > -8;
+        const f = along(p.x,p.z), side = laneSide(p.x,p.z);
+        const margin = v.spec.wid/2 + 1;
+        return f > -8 && f < 45 && side > -passDistance - margin && side < margin;
       });
-      const clearWall = !ctx.col || [0, 8, 16, 24].every(d => !ctx.col!.solidAt(v.x + ux * d + uz * 4, 1, v.z + uz * d - ux * 4));
-      if (ahead && clear && clearPeople && clearWall) this.passingT = 4;
+      // Пространство между полосами тоже должно быть свободно. Дорогую
+      // проверку статических коллизий выполняем только для возможного объезда.
+      if (ahead && clear && clearPeople) {
+        const lanePos = (v.x-A2.x)*ux + (v.z-A2.z)*uz;
+        const lateralSteps = Math.max(1, Math.ceil(passDistance / 0.8));
+        let clearWall = true;
+        if (ctx.col) {
+          for (let i = 0; i <= lateralSteps && clearWall; i++) {
+            const side = -passDistance * i / lateralSteps;
+            for (let d = 0; d <= 30; d += 2) {
+              const x = A2.x + ux * (lanePos + d) - uz * side;
+              const z = A2.z + uz * (lanePos + d) + ux * side;
+              if (ctx.col.query(x, z, v.spec.wid/2+.4).some(box => box.y0 < 1.8 && box.y1 > .5)) { clearWall = false; break; }
+            }
+          }
+        }
+        if (clearWall) this.passingT = 4;
+      }
     }
     // Если встречная машина появилась уже во время манёвра, тормозим;
     // смещение сохраняется, пока возвращение не станет безопасным.
     const passing = this.passingT > 0 || this.passingOffset < -0.5;
     const passHazard = passing && (ctx.vehicles.some(o => {
       if (o === v || !o.model.group.visible) return false;
-      const dx = o.x - v.x, dz = o.z - v.z, f = dx * ux + dz * uz, side = dx * -uz + dz * ux;
-      return f > 0 && f < 35 && side < -1 && side > -8 && Math.cos(angleDiff(o.heading, v.heading)) < -0.3;
+      const f=along(o.x,o.z), side=laneSide(o.x,o.z), size=body(o);
+      return f + size.front > 0 && f - size.front < 35 && Math.abs(side + passDistance) < size.side + v.spec.wid/2 + .5 &&
+        (Math.abs(o.speed) < .5 || Math.cos(angleDiff(o.heading, v.heading)) < -.3);
     }) || [...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])].some(p => {
-      const dx=p.x-v.x, dz=p.z-v.z, f=dx*ux+dz*uz, side=dx*-uz+dz*ux;
-      return f > 0 && f < 25 && side < -1 && side > -8;
+      const f=along(p.x,p.z), side=laneSide(p.x,p.z);
+      return f > 0 && f < 25 && Math.abs(side + passDistance) < v.spec.wid/2 + 1;
     }));
-    const returnBlocked = this.passingOffset < -0.5 && ctx.vehicles.some(o => {
+    // Проверяем весь коридор до своей полосы, включая текущее положение
+    // машины: человек или кузов между полосами тоже мешает перестроению.
+    const currentSide = laneSide(v.x, v.z);
+    const returnCorridor = (side: number, radius: number) =>
+      side + radius > Math.min(0, currentSide) && side - radius < Math.max(0, currentSide);
+    const returnWallBlocked = () => {
+      if (!ctx.col) return false;
+      const segments = Math.max(1, Math.ceil(Math.abs(currentSide) / 0.8));
+      for (let i = 0; i <= segments; i++) {
+        const side = currentSide * (1 - i / segments);
+        for (const front of [-v.spec.len / 2, 0, v.spec.len / 2]) {
+          const x = v.x + ux * front + (-uz) * (side - currentSide);
+          const z = v.z + uz * front + ux * (side - currentSide);
+          if (ctx.col.query(x, z, v.spec.wid / 2 + .35).some(box => box.y0 < 1.8 && box.y1 > .5)) return true;
+        }
+      }
+      return false;
+    };
+    const returnBlocked = this.passingOffset < -0.5 && (returnWallBlocked() || ctx.vehicles.some(o => {
       if (o === v || !o.model.group.visible) return false;
-      const dx=o.x-v.x, dz=o.z-v.z, f=dx*ux+dz*uz, side=dx*-uz+dz*ux;
-      return f > -(v.spec.len+o.spec.len)/2-3 && f < (v.spec.len+o.spec.len)/2+3 && side > 1 && side < 8;
-    });
-    const wantOffset = this.passingT > 0 || returnBlocked ? -4.5 : 0;
+      const f=along(o.x,o.z), side=laneSide(o.x,o.z), size=body(o);
+      // Быстрая машина позади может успеть до нас за время перестроения.
+      // Берём проекцию обеих скоростей на направление дороги, а не модуль.
+      const otherSpeed = o.speed * (Math.sin(o.heading) * ux + Math.cos(o.heading) * uz);
+      const ownSpeed = v.speed * (Math.sin(v.heading) * ux + Math.cos(v.heading) * uz);
+      const rearMargin = Math.min(35, 4 + Math.max(0, otherSpeed - ownSpeed) * 2.5);
+      return f + size.front > -v.spec.len/2-rearMargin && f - size.front < v.spec.len/2+10 && returnCorridor(side, size.side + v.spec.wid/2 + .5);
+    }) || [...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])].some(p => {
+      const f=along(p.x,p.z), side=laneSide(p.x,p.z);
+      return f > -v.spec.len/2-4 && f < v.spec.len/2+10 && returnCorridor(side, v.spec.wid/2 + 1);
+    }));
+    const wantOffset = this.passingT > 0 || returnBlocked ? -passDistance : 0;
     this.passingOffset += clamp(wantOffset - this.passingOffset, -dt * 1.8, dt * 1.8);
     tx += -uz * this.passingOffset; tz += ux * this.passingOffset;
     const desired = Math.atan2(tx - v.x, tz - v.z);
@@ -595,6 +663,19 @@ export class AIDriver {
     return { desired, target };
   }
 }
+/** Проверка свободного места для новой машины, независимо от скорости соседей. */
+export function trafficSpawnOverlap(a: {x:number;z:number;heading:number;len:number;wid:number}, b: {x:number;z:number;heading:number;len:number;wid:number}, margin = 1): boolean {
+  const af = [Math.sin(a.heading), Math.cos(a.heading)], bf = [Math.sin(b.heading), Math.cos(b.heading)];
+  const ar = [af[1], -af[0]], br = [bf[1], -bf[0]], dx = b.x - a.x, dz = b.z - a.z;
+  for (const axis of [af, ar, bf, br]) {
+    const dot = (v: number[]) => Math.abs(v[0] * axis[0] + v[1] * axis[1]);
+    const ra = dot(af) * a.len / 2 + dot(ar) * a.wid / 2;
+    const rb = dot(bf) * b.len / 2 + dot(br) * b.wid / 2;
+    if (Math.abs(dx * axis[0] + dz * axis[1]) >= ra + rb + margin) return false;
+  }
+  return true;
+}
+
 /** Пересечение кузовов с учётом поворота и относительной скорости. */
 export function trafficCrash(a: Pick<Vehicle, 'x' | 'z' | 'heading' | 'speed' | 'spec'>, b: Pick<Vehicle, 'x' | 'z' | 'heading' | 'speed' | 'spec'>): boolean {
   const af = [Math.sin(a.heading), Math.cos(a.heading)], bf = [Math.sin(b.heading), Math.cos(b.heading)];

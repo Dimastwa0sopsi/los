@@ -1,4 +1,5 @@
 import { visibleRoadIntervals } from './roadSurface';
+import { crosswalksForEdge } from './roadMarkings';
 import { generateSpeedCameras } from './speedCameras';
 // Построение 3D-мира из раскладки: чанки, объединённая геометрия, инстансы
 import * as THREE from 'three';
@@ -312,12 +313,9 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
     }
     void mx; void mz;
     }
-    // зебры у городских перекрёстков
-    if (e.kind === 'city' || e.kind === 'avenue') {
-      if (a.light || (a.gi! > 0 && a.gi! < N) || true) {
-        stripQuad(B(ax, az), 'zebra', ax + ux * 3.2, az + uz * 3.2, ax + ux * 0.2, az + uz * 0.2, ROAD_W - 0.6, 0.05, 3);
-        stripQuad(B(bx, bz), 'zebra', bx - ux * 3.2, bz - uz * 3.2, bx - ux * 0.2, bz - uz * 0.2, ROAD_W - 0.6, 0.05, 3);
-      }
+    // Не рисуем «зебру» в тупике, на обрезанной или скрытой дороге.
+    for (const crossing of crosswalksForEdge(L,e.id,visible,startT,endT)) {
+      stripQuad(B(crossing.ax,crossing.az),'zebra',crossing.ax,crossing.az,crossing.bx,crossing.bz,crossing.width,0.05,3);
     }
   }
   for (const n of L.nodes) {

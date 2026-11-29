@@ -82,7 +82,7 @@ function serviceDoor(ib: IB, x: number, z: number, ry: number, label: string, c 
 /** пожарный щит: красный шкаф, огнетушитель, багор, табличка */
 function fireHose(ib: IB, x: number, z: number, ry: number) {
   const along = Math.abs(Math.sin(ry)) > 0.5;
-  const out = Math.sin(ry) > 0 ? 0.03 : -0.03;
+  const out = (along ? Math.sin(ry) : Math.cos(ry)) >= 0 ? 0.03 : -0.03;
   ib.f('c:#b91c1c', x + (along ? out : 0), 0.35, z + (along ? 0 : out), along ? 0.16 : 1.3, 0.95, along ? 1.3 : 0.16, false);
   ib.f('c:#f8fafc', x + (along ? out * 3 : 0), 0.66, z + (along ? 0 : out * 3), along ? 0.02 : 1.1, 0.28, along ? 1.1 : 0.02, false);
   ib.f('c:#f8fafc', x + (along ? out * 3 : 0), 1.02, z + (along ? 0 : out * 3), along ? 0.02 : 1.1, 0.1, along ? 1.1 : 0.02, false);
@@ -90,27 +90,27 @@ function fireHose(ib: IB, x: number, z: number, ry: number) {
 }
 
 /** доска объявлений: рамка, пробка, бумажки */
-function noticeBoard(ib: IB, x: number, z: number, ry: number, w = 1.5) {
+export function noticeBoard(ib: IB, x: number, z: number, ry: number, w = 1.5) {
   const along = Math.abs(Math.sin(ry)) > 0.5;
-  const out = Math.sin(ry) > 0 ? 0.04 : -0.04;
+  const out = (along ? Math.sin(ry) : Math.cos(ry)) >= 0 ? 0.04 : -0.04;
   ib.f('c:#78350f', x, 1.25, z, along ? 0.06 : w, 0.95, along ? w : 0.06, false);
   ib.f('c:#c8a97a', x + (along ? out : 0), 1.25, z + (along ? 0 : out), along ? 0.02 : w - 0.12, 0.82, along ? w - 0.12 : 0.02, false);
   for (let i = 0; i < 5; i++) {
     const t = -w / 2 + 0.24 + (i * (w - 0.5)) / 4;
-    ib.f('c:' + ['#f8fafc', '#fef3c7', '#fde68a', '#e0f2fe', '#fecaca'][i], x + (along ? out * 2 : t), 1.28 + (i % 2) * 0.09, z + (along ? t : out * 2), along ? 0.01 : 0.28, 0.32, along ? 0.28 : 0.01, false);
+    ib.f('c:' + ['#f8fafc', '#fef3c7', '#fde68a', '#e0f2fe', '#fecaca'][i], x + (along ? out * 2 : t), 1.32 + (i % 2) * 0.09, z + (along ? t : out * 2), along ? 0.01 : 0.20, 0.24, along ? 0.20 : 0.01, false);
   }
   ib.plane('sign:ОБЪЯВЛЕНИЯ|#334155', x, 1.8, z, Math.min(w, 1.2), 0.2, ry);
 }
 
 /** ряд плакатов в рамах вдоль стены */
-function posterRow(ib: IB, x: number, z: number, ry: number, n = 3, y = 1.9) {
+export function posterRow(ib: IB, x: number, z: number, ry: number, n = 3, y = 1.9) {
   const along = Math.abs(Math.sin(ry)) > 0.5;
-  const out = Math.sin(ry) > 0 ? 0.035 : -0.035;
+  const out = (along ? Math.sin(ry) : Math.cos(ry)) >= 0 ? 0.035 : -0.035;
   const cols = ['#b45309', '#0f766e', '#7c3aed', '#be123c', '#1d4ed8'];
   for (let i = 0; i < n; i++) {
     const t = (i - (n - 1) / 2) * 0.86;
     const px = along ? x : x + t, pz = along ? z + t : z;
-    if (i === 0) ib.painting(px + (along ? out : 0), y + 0.36, pz + (along ? 0 : out), ry, cols[(i + 2) % cols.length]);
+    if (i === 0) ib.painting(px + (along ? out : 0), y + 0.36, pz + (along ? 0 : out), ry, cols[(i + 2) % cols.length], 0.56);
     else {
       ib.f('c:#1c1917', px, y, pz, along ? 0.05 : 0.56, 0.72, along ? 0.56 : 0.05, false);
       ib.f('c:' + cols[(i + 2) % cols.length], px + (along ? out : 0), y + 0.04, pz + (along ? 0 : out), along ? 0.02 : 0.46, 0.6, along ? 0.46 : 0.02, false);
@@ -119,24 +119,24 @@ function posterRow(ib: IB, x: number, z: number, ry: number, n = 3, y = 1.9) {
 }
 
 /** зеркало в раме с подсветкой (парикмахерская, примерочная, аптека) */
-function mirrorPanel(ib: IB, x: number, z: number, ry: number, w = 1.1, h = 1.6, y = 1.0) {
+export function mirrorPanel(ib: IB, x: number, z: number, ry: number, w = 1.1, h = 1.6, y = 1.0) {
   const along = Math.abs(Math.sin(ry)) > 0.5;
-  const out = Math.sin(ry) > 0 ? 0.035 : -0.035;
+  const out = (along ? Math.sin(ry) : Math.cos(ry)) >= 0 ? 0.035 : -0.035;
   ib.f('chrome', x, y, z, along ? 0.05 : w + 0.08, h + 0.08, along ? w + 0.08 : 0.05, false);
   ib.plane('glass:0.55', x + (along ? out : 0), y + h / 2, z + (along ? 0 : out), w, h, ry);
   ib.f('glow:#fef9c3', x, y + h + 0.14, z, along ? 0.08 : w, 0.06, along ? w : 0.08, false);
 }
 
 /** настенные крючки с куртками у входа */
-function coatHooks(ib: IB, x: number, z: number, ry: number, n = 4) {
+export function coatHooks(ib: IB, x: number, z: number, ry: number, n = 4) {
   const along = Math.abs(Math.sin(ry)) > 0.5;
-  const out = Math.sin(ry) > 0 ? 0.05 : -0.05;
+  const out = (along ? Math.sin(ry) : Math.cos(ry)) >= 0 ? 0.05 : -0.05;
   ib.f('c:#78350f', x, 1.6, z, along ? 0.06 : 0.9, 0.1, along ? 0.9 : 0.06, false);
   for (let i = 0; i < n; i++) {
     const t = (i - (n - 1) / 2) * 0.26;
     const px = along ? x + out : x + t, pz = along ? z + t : z + out;
     ib.f('chrome', px, 1.54, pz, 0.04, 0.08, 0.06, false, ry);
-    if (i % 2 === 0) ib.f('c:' + ['#334155', '#7c2d12'][i % 2], px + (along ? out * 2 : 0), 1.19, pz + (along ? 0 : out * 2), along ? 0.12 : 0.34, 0.6, along ? 0.34 : 0.12, false);
+    if (i % 2 === 0) ib.f('c:' + ['#334155', '#7c2d12'][(i / 2) % 2], px + (along ? out * 2 : 0), 1.27, pz + (along ? 0 : out * 2), along ? 0.09 : 0.24, 0.45, along ? 0.24 : 0.09, false);
   }
 }
 
@@ -167,15 +167,16 @@ function umbrella(ib: IB, x: number, z: number) {
 }
 
 /** стопка коробок в подсобке */
-function boxes(ib: IB, x: number, z: number, n = 3) {
+export function boxes(ib: IB, x: number, z: number, n = 3) {
   let y = 0;
   for (let i = 0; i < n; i++) {
-    const w = 0.62 - i * 0.06;
-    ib.f('c:#c8a97a', x + (i % 2 ? 0.05 : -0.04), y, z, w, 0.4, 0.52, false);
-    ib.f('c:#a16207', x, y + 0.38, z, w * 0.95, 0.02, 0.5, false);
-    y += 0.42;
+    const w = Math.max(0.2, 0.48 - i * 0.04);
+    const offset = i % 2 ? 0.03 : -0.03;
+    ib.f('c:#c8a97a', x + offset, y, z, w, 0.3, 0.4, false);
+    ib.f('c:#a16207', x + offset, y + 0.29, z, w * 0.95, 0.02, 0.38, false);
+    y += 0.31;
   }
-  ib.col(x - 0.35, z - 0.3, x + 0.35, z + 0.3, 0, y);
+  if (n > 0) ib.col(x - 0.27, z - 0.2, x + 0.27, z + 0.2, 0, y);
 }
 
 /** поддон с товаром на складе */
@@ -225,9 +226,9 @@ function queue(ib: IB, x0: number, z0: number, x1: number, z1: number, n = 3) {
 }
 
 /** меню на грифельной доске */
-function chalkboard(ib: IB, x: number, z: number, ry: number, text: string, color = '#0f766e') {
+export function chalkboard(ib: IB, x: number, z: number, ry: number, text: string, color = '#0f766e') {
   const along = Math.abs(Math.sin(ry)) > 0.5;
-  const out = Math.sin(ry) > 0 ? 0.05 : -0.05;
+  const out = (along ? Math.sin(ry) : Math.cos(ry)) >= 0 ? 0.05 : -0.05;
   ib.f('c:#78350f', x, 1.5, z, along ? 0.06 : 1.15, 0.95, along ? 1.15 : 0.06, false);
   ib.f('c:#1c1917', x + (along ? out : 0), 1.5, z + (along ? 0 : out), along ? 0.02 : 1.02, 0.82, along ? 1.02 : 0.02, false);
   ib.plane(`sign:${text}|${color}`, x + (along ? out * 2 : 0), 1.5, z + (along ? 0 : out * 2), 0.98, 0.76, ry);
@@ -249,9 +250,9 @@ function extinguisher(ib: IB, x: number, z: number) {
 }
 
 /** стойка с корзинами у входа в магазин */
-function baskets(ib: IB, x: number, z: number) {
-  ib.f('c:#334155', x, 0, z, 0.86, 0.9, 0.66, true);
-  for (let i = 0; i < 3; i++) ib.f('c:' + ['#dc2626', '#f59e0b', '#1d4ed8'][i], x - 0.26 + i * 0.26, 0.9, z, 0.24, 0.34, 0.5, false);
+export function baskets(ib: IB, x: number, z: number) {
+  ib.f('c:#334155', x, 0, z, 0.68, 0.72, 0.52, true);
+  for (let i = 0; i < 3; i++) ib.f('c:' + ['#dc2626', '#f59e0b', '#1d4ed8'][i], x - 0.2 + i * 0.2, 0.72, z, 0.18, 0.26, 0.4, false);
 }
 
 /** скамья у стены */

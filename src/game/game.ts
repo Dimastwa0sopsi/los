@@ -22,7 +22,7 @@ import { availableInMode, auctionBoxes, setAuctionMode } from './auctionMode';
 import { EconomyBarrier, type EconomyRequest, type EconomyRecovery } from './economyBarrier';
 import { EconomyJournal } from './economyJournal';
 import { Character, type Pose } from './character';
-import { Vehicle, AIDriver, playerDrive, damagedSpeedLimit, heliLanded, nearestNodeFast, trafficCrash, type AICtx, type DriveResult } from './vehicles';
+import { Vehicle, AIDriver, playerDrive, damagedSpeedLimit, heliLanded, nearestNodeFast, trafficCrash, trafficSpawnOverlap, type AICtx, type DriveResult } from './vehicles';
 import { PedSystem, randomLook, type Ped } from './npc';
 import { buildInterior, interiorForBuilding, MALL_SHOP_KINDS, type Interior, type InteriorKind, type InteriorSeat } from './interiors';
 import { Sound } from './audio';
@@ -32,7 +32,7 @@ import { Weather } from './weather';
 import { ParkRides } from './rides';
 import { AdsSystem, AD_TAGS, type AdTag } from './ads';
 import { checkText, checkChat } from './moderation';
-import { eyeSees, recognitionEye, POLICE_EYE, PED_EYE, type Eye } from './police';
+import { eyeSees, recognitionEye, clearPoliceContact, policePedCanAct, policePatrolCanObserve, policePatrolCanDetain, POLICE_EYE, PED_EYE, type Eye } from './police';
 import { Radio } from './radio';
 import { hamsterSpot, isHamsterSpot, makeHamster } from './hamster';
 import { petHamsterSolo, HAMSTER_PET_MS, HAMSTER_RUN_MS } from './hamsterReward';
@@ -82,7 +82,7 @@ export interface Remote { plate: string; crouch: boolean; listings: Vehicle[]; l
 export type Panel =
   | { type: 'context'; choices: { label: string; run: () => void }[] }
   | { type: 'shop'; kind: ShopKind; title: string; items: string[] } | { type: 'kiosk'; id: number } | { type: 'market'; sellUid?: string }
-  | { type: 'cityhall' } | { type: 'auction' } | { type: 'tuning'; uid: string } | { type: 'trunk'; uid: string } | { type: 'clothes' } | { type: 'barber' } | { type: 'hospital' } | { type: 'police'; title: string }
+  | { type: 'cityhall' } | { type: 'tuning'; uid: string } | { type: 'trunk'; uid: string } | { type: 'clothes' } | { type: 'barber' } | { type: 'hospital' } | { type: 'police'; title: string }
   | { type: 'property'; b: number; unit: number } | { type: 'garage'; id: number } | { type: 'vadmin'; village: string } | { type: 'factory' } | { type: 'bank' }
   | { type: 'pc'; mode: 'office' | 'home' } | { type: 'officehr' } | { type: 'livestock' } | { type: 'dealer'; scooter?: boolean } | { type: 'trucker' } | { type: 'emotes'; dance?: boolean } | { type: 'passport' } | { type: 'trade' } | { type: 'tradeInvite' } | { type: 'plant'; key: string; basement: boolean } | { type: 'quest' } | { type: 'editor'; fresh: boolean } | { type: 'listing'; uid: string; slot: number } | { type: 'info'; title: string; text: string } | { type: 'map'; mode: 'waypoint' | 'taxi' | 'autopilot' } | { type: 'phone'; tab?: string } | { type: 'onlineJoin' } | { type: 'inventory' } | { type: 'promo' } | { type: 'settings' } | { type: 'help'; tab?: string } | { type: 'farm' } | { type: 'radio'; listenOnly?: boolean } | { type: 'bar'; name?: string; casino?: boolean } | { type: 'ozgim' } | { type: 'casino'; name?: string } | { type: 'roulette'; name?: string } | { type: 'svc'; kind: SvcKind } | { type: 'ads' };
 /** городские услуги: мойка, шиномонтаж, доставка, парковка, автомат, ломбард, садок, стоянка, запчасти */
@@ -585,9 +585,13 @@ export class Game {
     const L = this.L;
     for (let t = 0; t < 15; t++) {
       const n = L.nodes[Math.floor(this.rng.next() * L.nodes.length)];
+      if (!n || !Number.isFinite(n.x) || !Number.isFinite(n.z)) continue;
       const d = Math.hypot(n.x - this.px, n.z - this.pz);
       if (d > 260 || (!near && d < 90) || d < 25 || this.suppressed(n.x, n.z)) continue;
-      const opts = L.adj[n.id].filter((x) => L.edges[x.e].kind !== 'dirt');
+      const opts = (L.adj[n.id] ?? []).filter((x) => {
+        const edge = L.edges[x.e], next = L.nodes[x.n];
+        return edge && edge.kind !== 'dirt' && next && Number.isFinite(next.x) && Number.isFinite(next.z) && Math.hypot(next.x - n.x, next.z - n.z) > 0.01;
+      });
       if (!opts.length) continue;
       const nb = opts[Math.floor(this.rng.next() * opts.length)];
       // В деревнях оставляем редкий проезд, городской трафик плотнее.
@@ -595,8 +599,29 @@ export class Game {
       const B = L.nodes[nb.n]; const dx = B.x - n.x, dz = B.z - n.z, l = Math.hypot(dx, dz);
       const off = L.edges[nb.e].kind === 'highway' ? 4 : L.edges[nb.e].kind === 'city' || L.edges[nb.e].kind === 'avenue' ? LANE_OFF : 2.1;
       const sx = n.x + (dx / l) * 9 + (-dz / l) * off, sz = n.z + (dz / l) * 9 + (dx / l) * off;
-      if (this.vehicles.some((v) => Math.abs(v.x - sx) + Math.abs(v.z - sz) < 14)) continue;
       const type = this.pickTrafficType();
+      const spec = VEHICLES[type];
+      if (!spec) continue;
+      const spawn = {x:sx, z:sz, heading:Math.atan2(dx, dz), len:spec.len, wid:spec.wid};
+      if (this.vehicles.some(v => v.model.group.visible && trafficSpawnOverlap(spawn, {x:v.x,z:v.z,heading:v.heading,len:v.spec.len,wid:v.spec.wid}))) continue;
+      // При создании транспорт находится на высоте нуля; низкий бордюр или
+      // высокий потолок не считаем стеной. Точную форму кузова проверяем SAT.
+      const reach = Math.hypot(spec.len, spec.wid) / 2 + .2;
+      if (this.col.query(sx, sz, reach).some(box => box.y1 > .55 && box.y0 < spec.hei && trafficSpawnOverlap(spawn, {
+        x:(box.x0+box.x1)/2, z:(box.z0+box.z1)/2, heading:0, len:box.z1-box.z0, wid:box.x1-box.x0,
+      }, .15))) continue;
+      const people = [
+        {x:this.px, z:this.pz},
+        ...this.peds.peds.filter(p => p.active && p.kind !== 'static' && p.state !== 'gone').map(p => ({x:p.x,z:p.z})),
+        ...this.nearbyRemotePedestrians(),
+      ];
+      // Проверяем габариты выбранной модели: длинный грузовик не должен
+      // появиться поверх человека, даже если его центр находится далеко.
+      if (people.some(p => {
+        const x = p.x - sx, z = p.z - sz;
+        const along = x * dx / l + z * dz / l, side = x * -dz / l + z * dx / l;
+        return Math.abs(along) < spec.len / 2 + 1 && Math.abs(side) < spec.wid / 2 + 1;
+      })) continue;
       const v = new Vehicle(type, type === 'police' ? 'police' : 'traffic');
       v.place(sx, sz, Math.atan2(dx, dz));
       v.ai = new AIDriver(); v.ai.trafficViolations = true; v.ai.route = [n.id, nb.n]; v.ai.speedMul = 0.85 + this.rng.next() * 0.3;
@@ -611,7 +636,7 @@ export class Game {
     const loc = s.location;
     if (loc) {
       const b = this.L.buildings[loc.b];
-      if (b?.kind === 'auction' && !this.online) { s.location = null; this.placeOutsideAt(b); return; }
+      if (b?.kind === 'auction') { s.location = null; this.placeOutsideAt(b); return; }
       if (b && b.enter && this.canEnterSaved(b, loc.unit)) {
         this.placeOutsideAt(b); // корректная точка выхода
         this.enterBuilding(b, true);
@@ -913,7 +938,7 @@ export class Game {
     }
     // пешеходы
     // Стоящие машины тоже препятствия; скорость по-прежнему учитывается отдельно для наезда.
-    const vehs = this.interior ? [] : this.vehicles.filter((v) => v.model.group.visible && Math.abs(v.x - this.px) + Math.abs(v.z - this.pz) < 160).map((v) => ({ x: v.x, z: v.z, speed: v.speed, r: v.spec.len / 2, mine: v === this.inVeh && !this.passenger }));
+    const vehs = this.interior ? [] : this.vehicles.filter((v) => v.model.group.visible && Math.abs(v.x - this.px) + Math.abs(v.z - this.pz) < 160).map((v) => ({ x: v.x, z: v.z, speed: v.speed, r: v.spec.len / 2, heading: v.heading, length: v.spec.len, width: v.spec.wid, mine: v === this.inVeh && !this.passenger }));
     this.peds.update(dt, performance.now() / 1000, {
       px: this.px, pz: this.pz, py: this.py, playerVisible: !this.inVeh && !this.rideRemote && this.state.health > 0, otherPlayers: this.nearbyRemotePedestrians(), inside, viewDist: this.drawDist(),
       suppress: (x, z) => this.suppressed(x, z), lightState: (n, ew) => this.lightState(n, ew),
@@ -1504,7 +1529,7 @@ export class Game {
     if (!this.passenger) { v.hasDriver = false; v.speed = 0; v.wheelie = 0; v.lean = 0; if (v.isHeli) v.vy = 0; }
     if (this.rental && this.rental.v === v) { const m = Math.max(1, Math.ceil((this.rental.paid / SCOOTER_RATE))); this.toast(`🛴 Аренда завершена: ${m} мин · $${this.rental.paid}`); this.rental = null; }
     if (this.taxi && this.taxi.v === v && this.passenger) {
-      if (this.taxi.stage === 'arrived' || this.taxi.stage === 'waiting') { this.taxi.stage = 'leaving'; this.taxi.t = 0; v.ai = new AIDriver(); v.ai.route = [nearestNodeFast(this.L, v.x, v.z)]; v.ai.route.push(this.L.adj[v.ai.route[0]][0].n); v.ai.mode = 'wander'; }
+      if (this.taxi.stage === 'arrived' || this.taxi.stage === 'waiting') { this.taxi.stage = 'leaving'; this.taxi.t = 0; v.ai = new AIDriver(); this.setWanderRoute(v, v.ai); }
     }
     if (v.role === 'job' && this.job?.type === 'combine') { this.toast(`Смена на комбайне окончена. Заработано: $${this.job.earned}`); this.job = null; }
     this.inVeh = null; this.passenger = false; this.seatbelt = false; this.beltHold = 0; this.beltTriggered = false;
@@ -1809,12 +1834,11 @@ export class Game {
   private policeEyes(): Eye[] {
     const out: Eye[] = [];
     for (const v of this.vehicles) {
-      if (v.role !== 'police' || !v.model.group.visible) continue;
-      if (!v.hasDriver && !v.ai) continue;
+      if (!policePatrolCanObserve(v)) continue;
       out.push({ x: v.x, z: v.z, y: v.y + 1.55, yaw: v.heading, ...POLICE_EYE });
     }
     for (const p of this.peds.peds) {
-      if (p.role !== 'police' || p.state === 'down' || p.state === 'knocked' || p.state === 'gone') continue;
+      if (!policePedCanAct(p)) continue;
       out.push({ x: p.x, z: p.z, y: p.y + 1.6, yaw: p.a, ...PED_EYE });
     }
     return out;
@@ -1838,7 +1862,7 @@ export class Game {
   private updatePolice(dt: number) {
     if (this.soloDetained()) { this.sound.sirenSound(false); return; }
     const s = this.state;
-    const chasers = this.vehicles.filter((v) => v.role === 'police' && v.sirens);
+    const chasers = this.vehicles.filter(policePatrolCanDetain);
     if (!s.wanted) this.lastSeen = null;
     // что полиция видит прямо сейчас: это и есть «поле зрения как в GTA V»
     this.seenNow = s.wanted > 0 ? this.policeSees() : false;
@@ -1847,7 +1871,7 @@ export class Game {
     if (this.lastSeen) this.lastSeen.t += dt;
     if (s.wanted > 0 && !this.interior) {
       if (chasers.length < s.wanted) {
-        const nodes = this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.lastSeen!.x, n.z - this.lastSeen!.z); return d > 110 && d < 220; });
+        const nodes = this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.lastSeen!.x, n.z - this.lastSeen!.z); return d > 110 && d < 220 && (this.L.adj[n.id]?.length ?? 0) > 0; });
         if (nodes.length) {
           const n = nodes[Math.floor(this.rng.next() * nodes.length)];
           const v = new Vehicle('police', 'police'); v.place(n.x + 3, n.z + 3, 0); v.hasDriver = true; v.addDummyDriver();
@@ -1870,7 +1894,7 @@ export class Game {
       // пешие постовые: увидели разыскиваемого — идут на задержание
       if (this.seenNow) {
         for (const p of this.peds.peds) {
-          if (p.role !== 'police' || p.state === 'down' || p.state === 'knocked') continue;
+          if (!policePedCanAct(p)) continue;
           const d = Math.hypot(p.x - this.px, p.z - this.pz);
           if (d < 24 && p.state !== 'fight') { p.state = 'fight'; p.timer = 90; p.foe = undefined; p.attackCd = 0.8; }
           else if (d > 42 && p.state === 'fight') { p.state = 'walk'; p.timer = 0; }
@@ -1878,18 +1902,22 @@ export class Game {
       }
       // задержание
       const slow = this.inVeh ? Math.abs(this.inVeh.speed) < 1.5 : true;
-      const close = chasers.some((v) => Math.hypot(v.x - this.px, v.z - this.pz) < 7.5 && Math.abs(v.speed) < 3);
-      const copNear = close || this.peds.peds.some((p) => p.role === 'police' && p.state !== 'down' && Math.hypot(p.x - this.px, p.z - this.pz) < 3.2);
+      const target = {x:this.px, y:this.py + 1.2, z:this.pz};
+      const close = chasers.some((v) => Math.abs(v.speed) < 3 && Math.hypot(v.x - this.px, v.z - this.pz) < 7.5 && clearPoliceContact(this.col, {x:v.x, y:v.y + 1.55, z:v.z}, target));
+      const copNear = close || this.peds.peds.some((p) => policePedCanAct(p) && Math.hypot(p.x - this.px, p.z - this.pz) < 3.2 && clearPoliceContact(this.col, {x:p.x, y:p.y + 1.6, z:p.z}, target));
       if (slow && copNear && (this.seenNow || close)) this.bustT += dt; else this.bustT = Math.max(0, this.bustT - dt);
       if (this.bustT > 3) this.busted();
     } else this.bustT = 0;
-    if (s.wanted === 0 && !this.soloDetained()) for (const v of chasers) { v.sirens = false; v.model.sirens(0); v.ai!.mode = 'wander'; v.ai!.obeyLights = true; v.ai!.route = [nearestNodeFast(this.L, v.x, v.z)]; v.ai!.route.push(this.L.adj[v.ai!.route[0]][0].n); v.ai!.k = 0; v.model.rebuild(); }
+    if (s.wanted === 0 && !this.soloDetained()) for (const v of chasers) {
+      v.sirens = false; v.model.sirens(0); v.ai!.obeyLights = true;
+      this.setWanderRoute(v, v.ai!); v.model.rebuild();
+    }
     this.sound.sirenSound(chasers.some((v) => Math.hypot(v.x - this.px, v.z - this.pz) < 150) && s.wanted > 0);
   }
   private soloDetained() { return !this.online && validCustodyState(this.state?.soloCustody) && this.state.soloCustody.phase !== 'free'; }
   private startSoloCustody(): boolean {
     if (this.rideRemote || this.rideOn) { this.bustT=0; this.toast('Полиция ждёт, пока вы покинете транспорт'); return true; }
-    const plan=planCustodyRoute(this.vehicles,this.L.buildings,{x:this.px,z:this.pz},(v,b)=>this.routeFor(v,b));
+    const plan=planCustodyRoute(this.vehicles.filter(v => policePatrolCanDetain(v) && clearPoliceContact(this.col, {x:v.x,y:v.y+1.55,z:v.z}, {x:this.px,y:this.py+1.2,z:this.pz})),this.L.buildings,{x:this.px,z:this.pz},(v,b)=>this.routeFor(v,b));
     if (!plan) { this.bustT=0; this.toast('Полиция ждёт машину с маршрутом к участку'); return true; }
     const id=`custody-${Date.now()}-${Math.floor(Math.random()*1000000000)}`;
     const next=stepCustody({phase:'free'},{type:'arrest',custodyId:id,stationId:plan.station.id,wanted:3,policePresent:true,stopped:true,now:Date.now()});
@@ -1956,6 +1984,18 @@ export class Game {
     this.toast('Вас задержали и отпустили с предупреждением');
   }
   // ================= ТАКСИ И СЛУЖБЫ =================
+  /** Уехать после заказа можно только по связанной дороге. */
+  private setWanderRoute(v: Vehicle, ai: AIDriver) {
+    let nearest = -1, distance = Infinity;
+    for (const n of this.L.nodes) {
+      if (!this.L.adj[n.id]?.length) continue;
+      const d = Math.hypot(n.x - v.x, n.z - v.z);
+      if (d < distance) { distance = d; nearest = n.id; }
+    }
+    ai.k = 0;
+    if (nearest >= 0) { ai.mode = 'wander'; ai.route = [nearest, this.L.adj[nearest][0].n]; }
+    else { ai.mode = 'idle'; ai.route = []; }
+  }
   callTaxi() {
     if (this.interior) { this.toast('Выйдите на улицу, чтобы вызвать такси'); return; }
     if (this.taxi && this.taxi.stage !== 'leaving') { this.toast('Такси уже вызвано'); return; }
@@ -1977,7 +2017,7 @@ export class Game {
       this.toast(`Поездка прервана. Оплата $${fare}. Можно выйти (E)`); return;
     }
     if (this.passenger && this.inVeh === t.v) { t.stage = 'arrived'; this.exitVehicle(true); }
-    t.stage = 'leaving'; t.t = 0; t.v.ai = new AIDriver(); t.v.ai.route = [nearestNodeFast(this.L, t.v.x, t.v.z)]; t.v.ai.route.push(this.L.adj[t.v.ai.route[0]][0].n); t.v.ai.mode = 'wander';
+    t.stage = 'leaving'; t.t = 0; t.v.ai = new AIDriver(); this.setWanderRoute(t.v, t.v.ai);
     this.toast('Заказ такси отменён');
   }
   private taxiGo(dest: { x: number; z: number }) {
@@ -1998,8 +2038,8 @@ export class Game {
     if (t.stage === 'leaving') { t.t += dt; if (t.t > 25 || Math.hypot(t.v.x - this.px, t.v.z - this.pz) > 250) { if (this.inVeh !== t.v) this.removeVehicle(t.v); this.taxi = null; } }
   }
   private pickSpawnNode(minD: number, maxD: number) {
-    const c = this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.px, n.z - this.pz); return d > minD && d < maxD && n.gi !== undefined; });
-    const c2 = c.length ? c : this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.px, n.z - this.pz); return d > 40 && d < maxD * 2; });
+    const c = this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.px, n.z - this.pz); return d > minD && d < maxD && n.gi !== undefined && (this.L.adj[n.id]?.length ?? 0) > 0; });
+    const c2 = c.length ? c : this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.px, n.z - this.pz); return d > 40 && d < maxD * 2 && (this.L.adj[n.id]?.length ?? 0) > 0; });
     return c2.length ? c2[Math.floor(this.rng.next() * c2.length)].id : -1;
   }
   callService(kind: 'police' | 'ambulance') {
@@ -2020,7 +2060,7 @@ export class Game {
   private updateService(dt: number) {
     const s = this.service; if (!s) return;
     s.t += dt;
-    if (s.v.ai?.arrived && s.t > 8) { s.v.ai = new AIDriver(); s.v.ai.route = [nearestNodeFast(this.L, s.v.x, s.v.z)]; s.v.ai.route.push(this.L.adj[s.v.ai.route[0]][0].n); s.v.ai.mode = 'wander'; s.t = 0; (s as { done?: boolean }).done = true; }
+    if (s.v.ai?.arrived && s.t > 8) { s.v.ai = new AIDriver(); this.setWanderRoute(s.v, s.v.ai); s.t = 0; (s as { done?: boolean }).done = true; }
     if ((s as { done?: boolean }).done && s.t > 20) { this.removeVehicle(s.v); this.service = null; }
     if (s.t > 120) { this.removeVehicle(s.v); this.service = null; }
   }
@@ -3002,7 +3042,6 @@ export class Game {
     if (action.startsWith('mallshop:')) { const [, k, i] = action.split(':'); return { text: 'E — ' + label, keys: ['E'], act: () => this.enterMallShop(b, k as InteriorKind, +i) }; }
     const simple: Record<string, () => void> = {
       clothes: () => this.openPanel({ type: 'clothes' }), barber: () => this.openPanel({ type: 'barber' }), hospital: () => this.openPanel({ type: 'hospital' }),
-      auction: () => this.openPanel({ type: 'auction' }),
       police: () => this.openPanel({ type: 'police', title: 'Полиция' }), cityhall: () => this.openPanel({ type: 'cityhall' }), bank: () => this.openPanel({ type: 'bank' }),
       dealer: () => this.openPanel({ type: 'dealer' }), factory: () => this.openPanel({ type: 'factory' }), vadmin: () => this.openPanel({ type: 'vadmin', village: b.village ?? '' }),
       'service-info': () => this.openPanel({ type: 'info', title: 'Автосервис', text: 'Подъезжайте на своей машине к воротам автосервиса и нажмите E — откроется меню ремонта и тюнинга.' }),
@@ -3663,7 +3702,7 @@ export class Game {
     }
     return snapshot.complete ? {kind:'state',label:'государство'} : {kind:'unknown',label:'неизвестен'};
   }
-  buyKiosk(id: number) { const kt = KIOSK_TYPES[this.L.kiosks[id].type]; if (this.state.kiosks.some((k) => k.id === id)) return;
+  buyKiosk(id: number) { if (this.online) { this.toast('Онлайн-покупка временно недоступна: нужна безопасная серверная сделка'); return; } const kt = KIOSK_TYPES[this.L.kiosks[id].type]; if (this.state.kiosks.some((k) => k.id === id)) return;
     if (this.online && this.kioskOwner(id).kind !== 'state') { this.toast('Покупка недоступна: владелец уже есть или данные ещё загружаются'); return; } if (!this.pay(kt.price)) return; this.state.kiosks.push({ id, last: Date.now(), acc: 0 }); this.toast(`Ларёк «${kt.name}» ваш! Доход $${kt.income} каждую минуту`); this.save(); }
   collectKiosks(id?: number) {
     this.updateKiosks();
@@ -4713,15 +4752,8 @@ export class Game {
     this.state.money += price; this.sound.coin(); this.save();
     this.toast(`🚗 ${VEHICLES[o.type].name} сдан в трейд-ин за $${price.toLocaleString('ru')}`);
   }
-  sellBizCmd(arg: string) {
-    const ks = this.state.kiosks; if (!ks.length) { this.toast('У вас нет бизнеса'); return; }
-    const w = this.playerWorldPos();
-    const k = this.pickIndex(ks, arg, (q) => { const kk = this.L.kiosks[q.id]; return Math.hypot(kk.x - w.x, kk.z - w.z); }, (q, i) => `${i + 1}) ${KIOSK_TYPES[this.L.kiosks[q.id].type].name}`, '/sellbiz');
-    if (!k) return;
-    this.updateKiosks();
-    const kt = KIOSK_TYPES[this.L.kiosks[k.id].type]; const price = Math.round(kt.price * 0.6) + k.acc;
-    this.state.kiosks = ks.filter((x) => x !== k); this.state.money += price; this.sound.coin(); this.save();
-    this.toast(`🏪 Ларёк «${kt.name}» продан за $${price.toLocaleString('ru')}${k.acc ? ` (включая доход $${k.acc})` : ''}`);
+  sellBizCmd(_arg: string) {
+    this.toast('Продажа государству убрана. Передача другому игроку пока не готова.');
   }
   // ================= РАБОТА: ОФИС И ФЕРМА =================
   hireOffice() { if (this.state.officeJob) return; if (this.job) { this.toast('Сначала завершите текущую работу'); return; } this.state.officeJob = true; this.state.officeDone = 0; this.save(); this.toast('💻 Вы приняты в «ЛосТех»! Садитесь за любой свободный ПК'); }

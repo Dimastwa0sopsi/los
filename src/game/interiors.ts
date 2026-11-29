@@ -291,7 +291,8 @@ export class IB {
     const s = Math.sin(ry), c = Math.cos(ry);
     this.f('c:#57534e', x, 0, z, 1.3, 0.75, 0.65, true, ry);
     this.f('c:#0a0a0a', x - s * 0.15, 0.78, z - c * 0.15, 0.62, 0.4, 0.04, false, ry);
-    this.f('glow:#60a5fa', x - s * 0.125, 0.8, z - c * 0.125, 0.56, 0.34, 0.01, false, ry);
+    // Рабочий стол на лицевой стороне монитора, без дополнительной коллизии.
+    this.plane('pc:desktop', x - s * 0.12, 0.97, z - c * 0.12, 0.56, 0.56 * 513 / 878, ry);
     this.f('c:#111827', x - s * 0.15, 0.75, z - c * 0.15, 0.08, 0.06, 0.08, false, ry);
     this.f('c:#1f2937', x + s * 0.12, 0.76, z + c * 0.12, 0.45, 0.02, 0.15, false, ry);
     this.f('c:#e5e7eb', x + s * 0.12 + c * 0.32, 0.76, z + c * 0.12 - s * 0.32, 0.07, 0.03, 0.1, false, ry);
@@ -307,10 +308,10 @@ export class IB {
     this.col(x - 0.16, z - 0.16, x + 0.16, z + 0.16, 0, 0.32);
   }
   rug(x: number, z: number, w: number, d: number, c: string) { this.f('c:' + c, x, 0.004, z, w, 0.012, d, false); }
-  painting(x: number, y: number, z: number, ry: number, c: string) {
+  painting(x: number, y: number, z: number, ry: number, c: string, size = 0.86) {
     // Рамка позади полотна по нормали стены, включая боковые стены.
-    this.plane('c:#1c1917', x - Math.sin(ry) * 0.01, y, z - Math.cos(ry) * 0.01, 0.86, 0.86, ry);
-    this.plane('meme:' + memeIndex(this.memePictureIndex++), x, y, z, 0.76, 0.76, ry);
+    this.plane('c:#1c1917', x - Math.sin(ry) * 0.01, y, z - Math.cos(ry) * 0.01, size, size, ry);
+    this.plane('meme:' + memeIndex(this.memePictureIndex++), x, y, z, size * (0.76 / 0.86), size * (0.76 / 0.86), ry);
     void c; // сохранён прежний интерфейс вызовов
   }
   /** Единственное окно — в офисе: непрозрачный спокойный небесно-голубой цвет. */
@@ -861,7 +862,6 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.f('c:#cbd5e1', 0, 1.05, -3.5, 8.1, 0.08, 1.1, false);
       ib.plane('sign:ГОРОДСКОЙ АУКЦИОН|#1e3a5f', 0, 2.9, -D / 2 + 0.14, 7.4, 0.8, 0);
       ib.plane('sign:ЛОТЫ И СТАВКИ|#0f766e', -4.8, 2.0, -D / 2 + 0.16, 2.2, 0.8, 0);
-      ib.act(0, -2.0, 2.0, 'Аукцион: лоты и ставки', 'auction');
       ib.npc(1, -4.3, 0, 'clerk');
       ib.sofa(-5, 2, 2.5, Math.PI / 2, '#334155');
       ib.sofa(5, 2, 2.5, -Math.PI / 2, '#334155');
