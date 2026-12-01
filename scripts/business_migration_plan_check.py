@@ -71,6 +71,11 @@ with tempfile.TemporaryDirectory(prefix='business-plan-') as tmp:
     prior=plan_backup(path,now_ms=NOW)['fingerprint']
     db.execute("UPDATE account_revisions SET state_json='changed'");db.commit()
     assert plan_backup(path,now_ms=NOW)['fingerprint']!=prior, 'account history must be included'
+    db.execute('CREATE TABLE business_request_cancellations(actor TEXT, payload TEXT)')
+    db.execute("INSERT INTO business_request_cancellations VALUES ('alice','first')");db.commit()
+    prior=plan_backup(path,now_ms=NOW)['fingerprint']
+    db.execute("UPDATE business_request_cancellations SET payload='second'");db.commit()
+    assert plan_backup(path,now_ms=NOW)['fingerprint']!=prior, 'purchase cancellation history must be included'
     stable=digest(path);plan_backup(path,now_ms=NOW);assert digest(path)==stable, 'rehearsal must remain read-only'
     db.close()
     assert not os.path.exists(os.path.join(tmp,'missing.sqlite'))

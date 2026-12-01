@@ -2,7 +2,7 @@
 import { N, CELL, ROAD_W, SIDEWALK, CITY_SIZE, RNG, WORLD_SEED, assertBlock, inGrid, segDist, clamp } from './config';
 import { KIOSK_TYPES, VILLAGE_NAMES } from './data';
 import { SOSNOVKA_DZ, inOldSosnovka } from './sosnovka';
-import {spawnCatBench} from './spawnCatGuide';
+import {spawnCatBench,CAT_BENCH_WIDTH,CAT_BENCH_DEPTH} from './spawnCatGuide';
 
 export type RoadKind = 'city' | 'avenue' | 'highway' | 'village' | 'dirt' | 'industrial';
 export const AVENUE_J = 9; // главное шоссе — улица z = 9 * CELL
@@ -1553,6 +1553,10 @@ export function generateLayout(): WorldLayout {
     const southeast=roadSeg(east,[[1250,-125]],'village',9).at(-1)!;
     const northeast=roadSeg(southeast,[[1250,-190]],'village',9).at(-1)!;
     const northwest=roadSeg(northeast,[[1110,-190]],'village',9).at(-1)!;
+    // Connected approach ends at the existing forecourt south of the mine.
+    // Add it before roadSegments and vegetation are generated so the usual
+    // road-clearance checks apply to the entire new route.
+    roadSeg(northeast,[[1320,-190],[1400,-140],[1450,-140]],'village',9);
     const middle=roadSeg(n,[[1110,-125]],'village',9).at(-1)!;
     addEdge(middle,northwest,'village',9);addEdge(middle,southeast,'village',9);
   }
@@ -2127,19 +2131,45 @@ export function generateLayout(): WorldLayout {
   const shops=[['shop24','Продукты «Уютный»','#e11d48'],['supermarket','Супермаркет «Уютный»','#f59e0b'],['pharmacy','Аптека «Уютный»','#10b981'],['cafe','Кафе «Уютный»','#a16207']] as const;
   shops.forEach(([kind,name,color],i)=>{const x=1130+i*35,z=-215;addBuilding({kind,name,x,z,w:19,d:12,h:5.5,door:doorFor(x,z,19,12,'s'),facade:'shop',roof:'flat',enter:true,color});});
   const spaces: {x:number;z:number;a:number}[]=[];
-  for(let i=0;i<30;i++)spaces.push({x:1128+i*3.5,z:-48,a:0});
-  lots.push({x0:1123,x1:1237,z0:-57,z1:-35,spaces,name:'Парковка «Уютный»'});
-  addProp({t:'driveway',x:1180,z:-46,w:114,d:22,c:'#424954'});
+  for(let i=0;i<30;i++)spaces.push({x:1128+i*3.5,z:-42,a:0});
+  lots.push({x0:1123,x1:1237,z0:-61,z1:-35,spaces,name:'Парковка «Уютный»'});
+  // Extend the paving to the edge of the street; the parking row is at the
+  // far side so the approach has room for manoeuvring.
+  addProp({t:'driveway',x:1180,z:-48,w:114,d:26,c:'#424954'});
+  // Walkways join the entrances to the nearest road edge without laying
+  // pavement across the traffic lanes.
+  for(const z of [-90,-160]) for(const x of [1140,1180,1220]) path(x,z+10.3,x,z===-90?-69.4:-129.4,2.2,'#b7b4ad');
+  for(const x of [1130,1165,1200,1235]) path(x,-207.7,x,-194.4,2.2,'#b7b4ad');
   for(let i=0;i<spaces.length;i++)if(i%4===0){const s=spaces[i];parkedLot.push({type:['lada','volta','kolibri','taiga'][Math.floor(i/4)%4],x:s.x,z:s.z,a:s.a,tag:'lot'});}
-  for(const x of [1120,1160,1200,1240])for(const z of [-75,-135,-200])addProp({t:'lamp',x,z,r:Math.PI},{w:.3,d:.3,h:6});
+  for(const x of [1120,1160,1206,1240])for(const z of [-75,-135,-200])addProp({t:'lamp',x,z,r:Math.PI},{w:.3,d:.3,h:6});
   for(const x of [1157,1197])for(const z of [-105,-175]){
     addProp({t:'tree',x,z,h:.9},{w:.5,d:.5,h:3});
     addProp({t:'bench',x:x+5,z:z-2,r:0},{w:1.8,d:.6,h:.5});
   }
+  // Extra greenery near the new district and mine. Keep a wide clearance for
+  // crowns, routes, entrances, parking and solid objects; use a private RNG
+  // so this addition cannot change the rest of the world's random sequence.
+  {
+    const green=new RNG(WORLD_SEED+90731); let planted=0;
+    const paths=props.filter(p=>p.t==='path'||p.t==='driveway');
+    for(let i=0;i<1300 && planted<90;i++){
+      // Try the neighbourhood first; use the wider surroundings afterwards.
+      const local=i<400;
+      const x=green.range(local?COMFORT_TOWN.x0:1090,local?COMFORT_TOWN.x1:1505),z=green.range(local?COMFORT_TOWN.z0:-300,local?COMFORT_TOWN.z1:-10);
+      if(nearRoad(x,z,7) || solidNear(x,z,4) || riverDepth(x,z)>0)continue;
+      if(buildings.some(b=>!b.removed && Math.abs(x-b.x)<b.w/2+6 && Math.abs(z-b.z)<b.d/2+6))continue;
+      if(lots.some(l=>x>l.x0-5 && x<l.x1+5 && z>l.z0-5 && z<l.z1+5))continue;
+      if(paths.some(p=>Math.abs(x-p.x)<(p.w??3)/2+4 && Math.abs(z-p.z)<(p.d??3)/2+4))continue;
+      if(parkedLot.some(v=>Math.hypot(v.x-x,v.z-z)<7))continue;
+      if(props.some(p=>(p.t==='tree'||p.t==='pine'||p.t==='bush') && Math.hypot(p.x-x,p.z-z)<6))continue;
+      const type=green.chance(.3)?'pine':'tree';
+      addProp({t:type,x,z,h:green.range(.8,1.15),v:90812},{w:.6,d:.6,h:4});planted++;
+    }
+  }
   // A small bench for the cat guide near the central spawn. Add it last so
   // existing building IDs, random generation and saved objects stay intact.
   const catBench=spawnCatBench(spawn);
-  addProp({t:'bench',x:catBench.x,z:catBench.z,r:catBench.r},{w:1.8,d:.6,h:.5});
+  addProp({t:'bench',x:catBench.x,z:catBench.z,r:catBench.r,w:CAT_BENCH_WIDTH,d:CAT_BENCH_DEPTH},{w:CAT_BENCH_WIDTH,d:CAT_BENCH_DEPTH,h:.5});
   void beachRoad; void wh; void clamp;
   return {
     nodes, edges, adj, buildings, props, colliders, kiosks, villages, blocks, parks, bigParks, parkRides, billboards, pools, staticVehicles, garages, parked: [...parked, ...parkedLot], scooterDocks, livestock, bazaarSlots, vendors, lots, parkades, depot, truckDests,
@@ -2152,9 +2182,20 @@ export function generateLayout(): WorldLayout {
 }
 
 // ---------- Маршрутизация (A*) ----------
+/** Validate each adjacency entry before a driver or route planner uses it. */
+export function validRoadLink(L: WorldLayout, from: number, link: {n:number;e:number} | null | undefined) {
+  if (!Number.isInteger(from) || !link || !Number.isInteger(link.n) || !Number.isInteger(link.e)) return false;
+  const a=L.nodes[from], b=L.nodes[link.n], edge=L.edges[link.e];
+  return !!a && !!b && !!edge && Number.isFinite(a.x) && Number.isFinite(a.z) &&
+    Number.isFinite(b.x) && Number.isFinite(b.z) && Math.hypot(a.x-b.x,a.z-b.z)>1e-6 &&
+    Number.isFinite(edge.w) && edge.w>0 &&
+    ((edge.a===from && edge.b===link.n) || (edge.b===from && edge.a===link.n));
+}
 export function astar(L: WorldLayout, start: number, goal: number): number[] | null {
+  const validNode=(id:number)=>Number.isInteger(id) && !!L.nodes[id] && Number.isFinite(L.nodes[id].x) && Number.isFinite(L.nodes[id].z);
+  if (!validNode(start) || !validNode(goal)) return null;
   if (start === goal) return [start];
-  if (!L.adj[start]?.length || !L.adj[goal]?.length) return null;
+  if (!L.adj[start]?.length) return null;
   const n = L.nodes.length;
   const g = new Float64Array(n).fill(Infinity);
   const f = new Float64Array(n).fill(Infinity);
@@ -2183,7 +2224,9 @@ export function astar(L: WorldLayout, start: number, goal: number): number[] | n
       return path.reverse();
     }
     if (closed[cur]) continue; closed[cur] = 1;
-    for (const { n: nb } of L.adj[cur]) {
+    for (const link of L.adj[cur] ?? []) {
+      if (!validRoadLink(L,cur,link)) continue;
+      const nb=link.n;
       if (closed[nb]) continue;
       const a = L.nodes[cur], b = L.nodes[nb];
       const ng = g[cur] + Math.hypot(a.x - b.x, a.z - b.z) + (b.light ? 4 : 0);
@@ -2195,10 +2238,18 @@ export function astar(L: WorldLayout, start: number, goal: number): number[] | n
 /** ближайшая точка на дороге */
 export function nearestRoadPoint(L: WorldLayout, x: number, z: number) {
   let best = { d: Infinity, e: -1, t: 0, x: 0, z: 0 };
-  for (const e of L.edges) {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return best;
+  for (let i=0; i<L.edges.length; i++) {
+    const e=L.edges[i];
+    if (!e || e.id!==i || !validRoadLink(L,e.a,{n:e.b,e:i})) continue;
     const a = L.nodes[e.a], b = L.nodes[e.b];
     const r = segDist(x, z, a.x, a.z, b.x, b.z);
-    if (r.d < best.d) best = { d: r.d, e: e.id, t: r.t, x: r.x, z: r.z };
+    if (!Number.isFinite(r.d) || r.d >= best.d) continue;
+    // A snapped road must be usable in both directions by drivers, not just
+    // present in the edge array while its adjacency entries are damaged.
+    if (!L.adj[e.a]?.some(link=>link?.e===i && link.n===e.b && validRoadLink(L,e.a,link)) ||
+        !L.adj[e.b]?.some(link=>link?.e===i && link.n===e.a && validRoadLink(L,e.b,link))) continue;
+    best = { d: r.d, e: i, t: r.t, x: r.x, z: r.z };
   }
   return best;
 }

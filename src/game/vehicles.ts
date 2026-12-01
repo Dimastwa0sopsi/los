@@ -5,11 +5,11 @@ import { validVehicleSideText } from './vehicleSideText';
 import type { VSpec } from './data';
 import { randomPlate } from './data';
 import type { WorldLayout } from './worldgen';
-import { astar } from './worldgen';
+import { astar, validRoadLink } from './worldgen';
 import type { Collision } from './collision';
 import { angleDiff, clamp } from './config';
-import { T } from './geom';
-import { mat } from './textures';
+import { Character } from './character';
+import { randomLook } from './npc';
 import type { OwnedVehicle } from './state';
 
 export type VRole = 'traffic' | 'police' | 'taxi' | 'static' | 'owned' | 'service' | 'aicombine' | 'job' | 'deco' | 'remote' | 'parked' | 'rental' | 'npcpuppet';
@@ -31,6 +31,8 @@ export class Vehicle {
   owned: OwnedVehicle | null = null;
   ai: AIDriver | null = null;
   dummy: THREE.Object3D | null = null;
+  /** Полноценный персонаж NPC, сидящий на том же месте, что и игрок. */
+  dummyCharacter: Character | null = null;
   slip = 0; driftT = 0; driftScore = 0; wheelie = 0; wheelieV = 0; stuntT = 0; stuntDist = 0; lean = 0; pitch = 0; heliPower = 0; rotorSpeed = 0;
   shock = 0; // время «оглушения» после удара
   /** гидравлика: 0 — опущена, 1 — поднята (три положения: 0 / 0.5 / 1) */
@@ -97,19 +99,17 @@ export class Vehicle {
   get flatTires() { return this.model.flatTires(); }
   /** прострелить шину в точке попадания (локальные координаты кузова) */
   shootTire(lx: number, ly: number, lz: number) { return this.model.deflateTire(lx, ly, lz); }
-  addDummyDriver() {
+  addDummyDriver(seed = this.id) {
     if (this.dummy || this.isHeli) return;
-    const g = new THREE.Group();
-    const s = this.model.driver;
-    const torso = new THREE.Mesh(T.box, mat('c:' + ['#1d4ed8', '#dc2626', '#16a34a', '#111827', '#f59e0b'][this.id % 5]));
-    torso.scale.set(0.38, 0.5, 0.22); torso.position.set(0, 0.3, 0);
-    const head = new THREE.Mesh(T.box, mat('c:' + ['#f1c9a5', '#c68642', '#e0ac69'][this.id % 3]));
-    head.scale.set(0.2, 0.23, 0.21); head.position.set(0, 0.7, 0);
-    g.add(torso, head); g.position.set(s.x, s.y, s.z);
-    if (this.isRide) { torso.rotation.x = 0.35; head.position.z = 0.2; }
-    this.model.body.add(g); this.dummy = g;
+    const look = randomLook(false, seed);
+    if (this.role === 'police' || this.spec.id === 'police') { look.top='shirt'; look.topColor='#1e3a8a'; look.bottom='trousers'; look.bottomColor='#111827'; }
+    const character = new Character(look), s = this.model.driver;
+    character.root.name = 'npc-driver';
+    character.root.position.set(s.x,s.y,s.z); character.root.scale.setScalar(s.scale);
+    character.pose(s.pose === 'ride' ? 'ride' : s.pose === 'scoot' ? 'scoot' : 'drive',0);
+    this.model.body.add(character.root); this.dummyCharacter=character; this.dummy=character.root;
   }
-  removeDummy() { if (this.dummy) { this.dummy.parent?.remove(this.dummy); this.dummy = null; } }
+  removeDummy() { if (this.dummyCharacter) { this.dummyCharacter.dispose(); this.dummyCharacter=null; } else this.dummy?.parent?.remove(this.dummy); this.dummy=null; }
   place(x: number, z: number, a: number, y = 0) { this.x = x; this.z = z; this.heading = a; this.y = y; this.sync(); }
   sync() {
     const g = this.model.group;
@@ -144,7 +144,7 @@ export class Vehicle {
     this.speed *= 0.25;
     return 'dead';
   }
-  dispose() { this.model.dispose(); }
+  dispose() { this.removeDummy(); this.model.dispose(); }
 }
 
 // Сильно повреждённый двигатель ограничивает скорость независимо от тюнинга.
@@ -352,12 +352,18 @@ export function heliLanded(v: Vehicle, col: Collision) { return v.y - col.ground
 
 // ---------- ИИ-водитель ----------
 export interface AICtx {
-  L: WorldLayout; vehicles: Vehicle[]; player: { x: number; z: number; inVehicle: Vehicle | null };
+  L: WorldLayout; vehicles: Vehicle[]; player: { x: number; y?: number; z: number; inVehicle: Vehicle | null };
   lightState: (node: number, axisEW: boolean) => 'green' | 'yellow' | 'red' | 'flash';
   rand: () => number; col?: Collision;
-  pedestrians?: readonly {x:number;z:number}[];
+  pedestrians?: readonly {x:number;y?:number;z:number}[];
 }
-const laneOff = (kind: string) => (kind === 'highway' ? 4 : kind === 'city' || kind === 'avenue' ? 3 : kind === 'village' ? 2.1 : kind === 'industrial' ? 2.5 : 1.6);
+/** Unknown heights remain obstacles. A small margin is conservative on slopes
+ * and while positions are interpolated; these are not authoritative snapshots. */
+function aiSameLevel(y: number, height: number, otherY: number | undefined, otherHeight: number) {
+  if (!Number.isFinite(y) || !Number.isFinite(height) || height <= 0 || !Number.isFinite(otherY) || !Number.isFinite(otherHeight) || otherHeight <= 0) return true;
+  return y < otherY! + otherHeight + .5 && otherY! < y + height + .5;
+}
+export const laneOff = (kind: string) => (kind === 'highway' ? 4 : kind === 'city' || kind === 'avenue' ? 3 : kind === 'village' ? 2.1 : kind === 'industrial' ? 2.5 : 1.6);
 const cruiseFor = (kind: string) => (kind === 'highway' ? 22 : kind === 'avenue' ? 15 : kind === 'city' ? 13 : kind === 'village' ? 11 : kind === 'industrial' ? 8 : 8);
 
 export class AIDriver {
@@ -387,7 +393,14 @@ export class AIDriver {
     this.panicSpeed = 100 / 3.6;            // до 100 км/ч — «уйти от опасности»
     this.panicFrom = { x, z };
   }
-  private edgeKind(L: WorldLayout, a: number, b: number) { const e = L.adj[a].find((x) => x.n === b); return e ? L.edges[e.e].kind : 'city'; }
+  /** Resolve the actual edge, not just an adjacency entry pointing elsewhere. */
+  private segmentEdge(L: WorldLayout, a: number, b: number) {
+    for(const link of L.adj[a] ?? []) {
+      if(link?.n===b && validRoadLink(L,a,link)) return L.edges[link.e];
+    }
+    return undefined;
+  }
+  private edgeKind(L: WorldLayout, a: number, b: number) { return this.segmentEdge(L,a,b)?.kind ?? 'city'; }
   private lanePt(L: WorldLayout, a: number, b: number, atB: boolean) {
     const A = L.nodes[a], B = L.nodes[b];
     const dx = B.x - A.x, dz = B.z - A.z, l = Math.hypot(dx, dz) || 1;
@@ -430,7 +443,7 @@ export class AIDriver {
     if (this.mode === 'wander') {
       while (this.route.length - this.k < 3) {
         const last = this.route[this.route.length - 1], prev = this.route[this.route.length - 2];
-        const neighbours = (L.adj[last] ?? []).filter(x => !!L.edges[x.e] && !!L.nodes[x.n]);
+        const neighbours = (L.adj[last] ?? []).filter(x => validRoadLink(L,last,x));
         const opts = neighbours.filter((x) => x.n !== prev && L.edges[x.e].kind !== 'dirt');
         const pick = opts.length ? opts[Math.floor(ctx.rand() * opts.length)] : neighbours[0];
         if (!pick || !L.nodes[pick.n]) {
@@ -445,9 +458,14 @@ export class AIDriver {
       if (this.k > 20) { this.route.splice(0, this.k); this.k = 0; }
     }
     if (this.route.length < 2) { this.mode = 'idle'; return this.apply(v, dt, v.heading, 0); }
+    // A corrupt route must stop rather than throw or report successful arrival.
+    const stopBadRoute = () => { this.mode='idle'; this.arrived=false; return this.apply(v,dt,v.heading,0); };
+    if(!Number.isInteger(this.k) || this.k<0 || this.k>=this.route.length) return stopBadRoute();
     // текущий отрезок
     let a = this.route[this.k], b = this.route[this.k + 1];
     if (b === undefined) return this.finish(v, dt, ctx);
+    if(!this.segmentEdge(L,a,b) || (this.k+2<this.route.length && !this.segmentEdge(L,b,this.route[this.k+2]))) return stopBadRoute();
+    if (this.mode==='route' && this.final && this.k===this.route.length-2 && Math.hypot(this.final.x-v.x,this.final.z-v.z)<=3) return this.finish(v,dt,ctx);
     let B = this.lanePt(L, a, b, true);
     const A = this.lanePt(L, a, b, false);
     const segL = Math.hypot(B.x - A.x, B.z - A.z) || 1;
@@ -456,7 +474,9 @@ export class AIDriver {
     if (remain < Math.max(3, Math.abs(v.speed) * 0.35)) {
       this.k++;
       if (this.k >= this.route.length - 1) return this.finish(v, dt, ctx);
-      a = this.route[this.k]; b = this.route[this.k + 1]; B = this.lanePt(L, a, b, true);
+      a = this.route[this.k]; b = this.route[this.k + 1];
+      if(!this.segmentEdge(L,a,b) || (this.k+2<this.route.length && !this.segmentEdge(L,b,this.route[this.k+2]))) return stopBadRoute();
+      B = this.lanePt(L, a, b, true);
     }
     // точка преследования
     const look = 4 + Math.abs(v.speed) * 0.45;
@@ -466,20 +486,27 @@ export class AIDriver {
     let tt = ((v.x - A2.x) * (B.x - A2.x) + (v.z - A2.z) * (B.z - A2.z)) / (sl * sl);
     const segmentRemaining = (1 - tt) * sl;
     tt = clamp(tt + look / sl, 0, 1);
+    const finalSegment=this.mode === 'route' && !!this.final && this.k === this.route.length - 2;
+    if (finalSegment) {
+      const ft=clamp(((this.final!.x-A2.x)*(B.x-A2.x)+(this.final!.z-A2.z)*(B.z-A2.z))/(sl*sl),0,1);
+      tt=Math.min(tt,ft);
+    }
     let tx = A2.x + (B.x - A2.x) * tt, tz = A2.z + (B.z - A2.z) * tt;
     if (tt >= 1 && this.k + 2 < this.route.length) { const N2 = this.lanePt(L, b, this.route[this.k + 2], false); tx = (tx + N2.x) / 2; tz = (tz + N2.z) / 2; }
-    if (this.mode === 'route' && this.final && this.k === this.route.length - 2 && tt >= 1) { tx = this.final.x; tz = this.final.z; }
-    // Объезд только на достаточно длинном участке, с запасом до перекрёстка
-    // и местом для кузова на встречной полосе.
+    if (finalSegment && Math.hypot(tx-this.final!.x,tz-this.final!.z)<.1) { tx=this.final!.x; tz=this.final!.z; }
+    // On a clear straight continuation, a parked obstruction near the next
+    // intersection can be passed across the node. Never plan a pass across a
+    // turn, a red signal or an occupied junction.
     const ux = (B.x - A2.x) / sl, uz = (B.z - A2.z) / sl;
-    const road = L.adj[a].find(e => e.n === b);
-    const roadWidth = road ? L.edges[road.e].w : 0;
+    const roadWidth = this.segmentEdge(L,a,b)?.w ?? 0;
     const passDistance = kind === 'village' ? 2 * laneOff(kind) : 4.5;
     const roomOnRoad = Math.abs(laneOff(kind) - passDistance) + v.spec.wid/2 + .35 <= roadWidth/2;
     // Отсчитываем поперечную координату от исходной полосы, а не от текущего
     // положения машины: во время манёвра NPC сам оказывается на встречной.
     const laneSide = (x:number,z:number) => (x-A2.x)*-uz + (z-A2.z)*ux;
     const along = (x:number,z:number) => (x-v.x)*ux + (z-v.z)*uz;
+    const sameVehicleLevel = (o:Vehicle) => aiSameLevel(v.y,v.spec.hei,o.role === 'npcpuppet' ? undefined : o.y,o.spec.hei);
+    const samePersonLevel = (p:{y?:number}) => aiSameLevel(v.y,v.spec.hei,p.y,1.8);
     const body = (o:Vehicle) => {
       const dot = Math.cos(o.heading)*uz + Math.sin(o.heading)*ux;
       const cross = Math.sin(o.heading)*uz - Math.cos(o.heading)*ux;
@@ -487,20 +514,35 @@ export class AIDriver {
         front: Math.abs(dot)*o.spec.len/2 + Math.abs(cross)*o.spec.wid/2};
     };
     this.passingT = Math.max(0, this.passingT - dt);
-    if (!this.passingT && this.passingOffset > -0.1 && (this.mode === 'wander' || this.mode === 'route') && (kind === 'city' || kind === 'avenue' || kind === 'highway' || kind === 'village') && roomOnRoad && segmentRemaining > 38) {
-      const ahead = ctx.vehicles.some(o => {
-        if (o === v || !o.model.group.visible) return false;
+    const junction=L.nodes[b];
+    if (!this.passingT && this.passingOffset > -0.1 && (this.mode === 'wander' || this.mode === 'route') && (kind === 'city' || kind === 'avenue' || kind === 'highway' || kind === 'village') && roomOnRoad && segmentRemaining > 8) {
+      const next=this.k+2<this.route.length ? L.nodes[this.route[this.k+2]] : undefined;
+      const nextEdge=next ? this.segmentEdge(L,b,next.id) : null;
+      const ndx=next ? next.x-junction.x : 0, ndz=next ? next.z-junction.z : 0, nextLen=Math.hypot(ndx,ndz);
+      const straight=!!nextEdge && nextLen>15 && Math.abs(Math.atan2(ux*ndz-uz*ndx,ux*ndx+uz*ndz))<.05 &&
+        laneOff(nextEdge.kind)===laneOff(kind) && nextEdge.w>=roadWidth-.1;
+      const ahead = ctx.vehicles.find(o => {
+        if (o === v || !o.model.group.visible || !sameVehicleLevel(o)) return false;
         const f = along(o.x,o.z), side = laneSide(o.x,o.z), size = body(o);
         const parked = Math.abs(o.speed) < 0.5;
-        return f > 0 && f - size.front < 24 && f + size.front + 12 < segmentRemaining && Math.abs(side) < v.spec.wid/2 + size.side + .35 && (parked || (o.speed < v.speed - 1 && Math.cos(angleDiff(o.heading, v.heading)) > 0.7));
+        if (!(f > 0 && f - size.front < 24 && Math.abs(side) < v.spec.wid/2 + size.side + .35 && (parked || (o.speed < v.speed - 1 && Math.cos(angleDiff(o.heading, v.heading)) > 0.7)))) return false;
+        if (segmentRemaining>38 && f + size.front + 12 < segmentRemaining) return true;
+        // Only stationary obstacles qualify near a junction; moving traffic is
+        // too uncertain to overtake across it using local snapshots.
+        if (!parked || !straight || f+size.front+12>=segmentRemaining+nextLen) return false;
+        if (junction.light && ctx.lightState(b,Math.abs(ux)>Math.abs(uz)) !== 'green') return false;
+        if (ctx.vehicles.some(other=>other!==v && other!==o && other.model.group.visible && sameVehicleLevel(other) && Math.hypot(other.x-junction.x,other.z-junction.z)<35)) return false;
+        if ([...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])].some(p=>samePersonLevel(p) && Math.hypot(p.x-junction.x,p.z-junction.z)<20)) return false;
+        return true;
       });
       const clear = !ctx.vehicles.some(o => {
-        if (o === v || !o.model.group.visible) return false;
+        if (o === v || !o.model.group.visible || !sameVehicleLevel(o)) return false;
         const f = along(o.x,o.z), side = laneSide(o.x,o.z), size=body(o);
         return f + size.front > -18 && f - size.front < 65 && Math.abs(side + passDistance) < size.side + v.spec.wid/2 + .5;
       });
       const people = [...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])];
       const clearPeople = !people.some(p => {
+        if (!samePersonLevel(p)) return false;
         const f = along(p.x,p.z), side = laneSide(p.x,p.z);
         const margin = v.spec.wid/2 + 1;
         return f > -8 && f < 45 && side > -passDistance - margin && side < margin;
@@ -517,7 +559,7 @@ export class AIDriver {
             for (let d = 0; d <= 30; d += 2) {
               const x = A2.x + ux * (lanePos + d) - uz * side;
               const z = A2.z + uz * (lanePos + d) + ux * side;
-              if (ctx.col.query(x, z, v.spec.wid/2+.4).some(box => box.y0 < 1.8 && box.y1 > .5)) { clearWall = false; break; }
+              if (ctx.col.query(x, z, v.spec.wid/2+.4).some(box => box.y0 < v.y + 1.8 && box.y1 > v.y + .5)) { clearWall = false; break; }
             }
           }
         }
@@ -527,12 +569,19 @@ export class AIDriver {
     // Если встречная машина появилась уже во время манёвра, тормозим;
     // смещение сохраняется, пока возвращение не станет безопасным.
     const passing = this.passingT > 0 || this.passingOffset < -0.5;
-    const passHazard = passing && (ctx.vehicles.some(o => {
-      if (o === v || !o.model.group.visible) return false;
+    const junctionHazard = passing && this.k+2<this.route.length && Math.hypot(junction.x-v.x,junction.z-v.z)<30 && (
+      (junction.light && ctx.lightState(b,Math.abs(ux)>Math.abs(uz)) !== 'green' && Math.hypot(junction.x-v.x,junction.z-v.z)>8) ||
+      ctx.vehicles.some(o=>o!==v && o.model.group.visible && sameVehicleLevel(o) && Math.abs(o.speed)>=.5 &&
+        Math.abs(Math.sin(angleDiff(o.heading,v.heading)))>.45 && Math.hypot(o.x-junction.x,o.z-junction.z)<28) ||
+      [...(ctx.pedestrians ?? []),...(!ctx.player.inVehicle?[ctx.player]:[])].some(p=>samePersonLevel(p) && Math.hypot(p.x-junction.x,p.z-junction.z)<15)
+    );
+    const passHazard = passing && (junctionHazard || ctx.vehicles.some(o => {
+      if (o === v || !o.model.group.visible || !sameVehicleLevel(o)) return false;
       const f=along(o.x,o.z), side=laneSide(o.x,o.z), size=body(o);
       return f + size.front > 0 && f - size.front < 35 && Math.abs(side + passDistance) < size.side + v.spec.wid/2 + .5 &&
         (Math.abs(o.speed) < .5 || Math.cos(angleDiff(o.heading, v.heading)) < -.3);
     }) || [...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])].some(p => {
+      if (!samePersonLevel(p)) return false;
       const f=along(p.x,p.z), side=laneSide(p.x,p.z);
       return f > 0 && f < 25 && Math.abs(side + passDistance) < v.spec.wid/2 + 1;
     }));
@@ -549,13 +598,13 @@ export class AIDriver {
         for (const front of [-v.spec.len / 2, 0, v.spec.len / 2]) {
           const x = v.x + ux * front + (-uz) * (side - currentSide);
           const z = v.z + uz * front + ux * (side - currentSide);
-          if (ctx.col.query(x, z, v.spec.wid / 2 + .35).some(box => box.y0 < 1.8 && box.y1 > .5)) return true;
+          if (ctx.col.query(x, z, v.spec.wid / 2 + .35).some(box => box.y0 < v.y + 1.8 && box.y1 > v.y + .5)) return true;
         }
       }
       return false;
     };
     const returnBlocked = this.passingOffset < -0.5 && (returnWallBlocked() || ctx.vehicles.some(o => {
-      if (o === v || !o.model.group.visible) return false;
+      if (o === v || !o.model.group.visible || !sameVehicleLevel(o)) return false;
       const f=along(o.x,o.z), side=laneSide(o.x,o.z), size=body(o);
       // Быстрая машина позади может успеть до нас за время перестроения.
       // Берём проекцию обеих скоростей на направление дороги, а не модуль.
@@ -564,6 +613,7 @@ export class AIDriver {
       const rearMargin = Math.min(35, 4 + Math.max(0, otherSpeed - ownSpeed) * 2.5);
       return f + size.front > -v.spec.len/2-rearMargin && f - size.front < v.spec.len/2+10 && returnCorridor(side, size.side + v.spec.wid/2 + .5);
     }) || [...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])].some(p => {
+      if (!samePersonLevel(p)) return false;
       const f=along(p.x,p.z), side=laneSide(p.x,p.z);
       return f > -v.spec.len/2-4 && f < v.spec.len/2+10 && returnCorridor(side, v.spec.wid/2 + 1);
     }));
@@ -581,7 +631,10 @@ export class AIDriver {
       const C = L.nodes[this.route[this.k + 2]], Bn = L.nodes[b], An = L.nodes[a];
       const turn = Math.abs(angleDiff(Math.atan2(Bn.x - An.x, Bn.z - An.z), Math.atan2(C.x - Bn.x, C.z - Bn.z)));
       if (turn > 0.4) target = Math.min(target, Math.sqrt(6 * 6 + 2 * 5 * Math.max(0, distB - 4)) * (panic ? 1.45 : 1));
-    } else if (this.mode === 'route') target = Math.min(target, Math.sqrt(2 * 4 * Math.max(0, distB - 2)) + 1);
+    } else if (this.mode === 'route') {
+      const stopDistance=finalSegment ? Math.hypot(this.final!.x-v.x,this.final!.z-v.z) : distB;
+      target = Math.min(target, Math.sqrt(2 * 4 * Math.max(0, stopDistance - 2)) + 1);
+    }
     // светофор
     const bn = L.nodes[b];
     if (this.obeyLights && !panic && bn.light) {
@@ -617,7 +670,7 @@ export class AIDriver {
         const myD = Math.hypot(nd.x - v.x, nd.z - v.z);
         if (myD > 26) { /* далеко — не мешаем */ }
         else for (const o of ctx.vehicles) {
-          if (o === v || !o.ai || !o.model.group.visible) continue;
+          if (o === v || !o.ai || !o.model.group.visible || !aiSameLevel(v.y,v.spec.hei,o.role === 'npcpuppet' ? undefined : o.y,o.spec.hei)) continue;
           if (o.ai.route[o.ai.k + 1] !== nb) continue;
           const od = Math.hypot(nd.x - o.x, nd.z - o.z);
           const cross = Math.abs(Math.sin(angleDiff(o.heading, v.heading)));
@@ -637,7 +690,7 @@ export class AIDriver {
         if (gap < 1) v.shock = Math.max(v.shock, 0.25);
       };
       for (const o of ctx.vehicles) {
-        if (o === v || !o.model.group.visible) continue;
+        if (o === v || !o.model.group.visible || !aiSameLevel(v.y,v.spec.hei,o.role === 'npcpuppet' ? undefined : o.y,o.spec.hei)) continue;
         if (Math.abs(o.x - v.x) + Math.abs(o.z - v.z) > 80) continue;
         const ofx = Math.sin(o.heading), ofz = Math.cos(o.heading);
         const longitudinal = Math.abs(ofx * fx + ofz * fz), transverse = Math.abs(ofx * fz - ofz * fx);
@@ -645,9 +698,9 @@ export class AIDriver {
         const sideRadius = o.spec.len / 2 * transverse + o.spec.wid / 2 * longitudinal;
         check(o.x, o.z, longRadius, sideRadius, o.speed * (ofx * fx + ofz * fz));
       }
-      if (!ctx.player.inVehicle) check(ctx.player.x, ctx.player.z, 0.5, 0.5);
+      if (!ctx.player.inVehicle && aiSameLevel(v.y,v.spec.hei,ctx.player.y,1.8)) check(ctx.player.x, ctx.player.z, 0.5, 0.5);
       for (const p of ctx.pedestrians ?? []) {
-        if (Math.abs(p.x-v.x)+Math.abs(p.z-v.z) < 80) check(p.x, p.z, 0.5, 0.5);
+        if (aiSameLevel(v.y,v.spec.hei,p.y,1.8) && Math.abs(p.x-v.x)+Math.abs(p.z-v.z) < 80) check(p.x, p.z, 0.5, 0.5);
       }
     }
     if (v.shock > 0) { v.shock -= dt; target = 0; }
@@ -663,6 +716,59 @@ export class AIDriver {
     return { desired, target };
   }
 }
+/** Shortest horizontal vector between two vehicle centre-line segments.
+ * The capsule approximation is discrete at the current frame, not swept. */
+export function vehicleAxisContact(a: {x:number;z:number;fx:number;fz:number;len:number;wid:number}, b: {x:number;z:number;fx:number;fz:number;len:number;wid:number}) {
+  const al=Math.max(0,(a.len-a.wid)/2), bl=Math.max(0,(b.len-b.wid)/2);
+  const ax=a.x-a.fx*al, az=a.z-a.fz*al, bx=b.x-b.fx*bl, bz=b.z-b.fz*bl;
+  const ux=2*a.fx*al, uz=2*a.fz*al, vx=2*b.fx*bl, vz=2*b.fz*bl;
+  const cross=(x:number,z:number,y:number,w:number)=>x*w-z*y;
+  const den=cross(ux,uz,vx,vz);
+  if(Math.abs(den)>1e-9) {
+    const t=cross(bx-ax,bz-az,vx,vz)/den, s=cross(bx-ax,bz-az,ux,uz)/den;
+    if(t>=0 && t<=1 && s>=0 && s<=1)return {dx:0,dz:0,distance:0};
+  }
+  let dx=0,dz=0,best=Infinity;
+  const consider=(px:number,pz:number,qx:number,qz:number)=>{
+    const x=qx-px,z=qz-pz,d=x*x+z*z;if(d<best){best=d;dx=x;dz=z;}
+  };
+  const project=(px:number,pz:number,sx:number,sz:number,tx:number,tz:number)=>{
+    const sq=tx*tx+tz*tz, t=sq>1e-12?clamp(((px-sx)*tx+(pz-sz)*tz)/sq,0,1):0;
+    return {x:sx+tx*t,z:sz+tz*t};
+  };
+  for(const t of [0,1]) {
+    const x=ax+ux*t,z=az+uz*t,q=project(x,z,bx,bz,vx,vz);consider(x,z,q.x,q.z);
+    const x2=bx+vx*t,z2=bz+vz*t,p=project(x2,z2,ax,az,ux,uz);consider(p.x,p.z,x2,z2);
+  }
+  return {dx,dz,distance:Math.sqrt(best)};
+}
+
+/** Sample a moving vehicle's path against a stationary snapshot of another.
+ * Existing overlaps are left to the regular collision solver, so driving away
+ * is not blocked. This is local/discrete, not a server-authoritative sweep. */
+export function vehicleSweepContact(a: {x:number;z:number;y:number;heading:number;len:number;wid:number;hei:number},
+ end: {x:number;z:number;y:number;heading:number}, b: {x:number;z:number;y:number;heading:number;len:number;wid:number;hei:number}) {
+  if(![a.x,a.z,a.y,a.heading,a.len,a.wid,a.hei,end.x,end.z,end.y,end.heading,b.x,b.z,b.y,b.heading,b.len,b.wid,b.hei].every(Number.isFinite))return null;
+  const dx=end.x-a.x,dz=end.z-a.z,travel=Math.hypot(dx,dz),delta=end.heading-a.heading;
+  if(!Number.isFinite(travel)||!Number.isFinite(delta))return null;
+  const turn=Math.atan2(Math.sin(delta),Math.cos(delta));
+  const count=Math.max(1,Math.ceil(travel/.2),Math.ceil(Math.abs(turn)/.05));
+  // Avoid unbounded work on a teleport or corrupt state; no guarantee for it.
+  if(count>96)return null;
+  const radius=Math.hypot(a.len,a.wid)/2+Math.hypot(b.len,b.wid)/2;
+  const proj=travel>0?clamp(((b.x-a.x)*dx+(b.z-a.z)*dz)/(travel*travel),0,1):0;
+  if(Math.hypot(a.x+proj*dx-b.x,a.z+proj*dz-b.z)>radius)return null;
+  const bf={x:b.x,z:b.z,fx:Math.sin(b.heading),fz:Math.cos(b.heading),len:b.len,wid:b.wid};
+  const overlap=(t:number)=>{
+    const y=a.y+(end.y-a.y)*t;if(y>=b.y+b.hei || b.y>=y+a.hei)return false;
+    const angle=a.heading+turn*t;
+    return vehicleAxisContact({x:a.x+dx*t,z:a.z+dz*t,fx:Math.sin(angle),fz:Math.cos(angle),len:a.len,wid:a.wid},bf).distance<(a.wid+b.wid)*.475;
+  };
+  if(overlap(0))return null;
+  for(let i=1;i<=count;i++)if(overlap(i/count))return i/count;
+  return null;
+}
+
 /** Проверка свободного места для новой машины, независимо от скорости соседей. */
 export function trafficSpawnOverlap(a: {x:number;z:number;heading:number;len:number;wid:number}, b: {x:number;z:number;heading:number;len:number;wid:number}, margin = 1): boolean {
   const af = [Math.sin(a.heading), Math.cos(a.heading)], bf = [Math.sin(b.heading), Math.cos(b.heading)];
@@ -677,7 +783,10 @@ export function trafficSpawnOverlap(a: {x:number;z:number;heading:number;len:num
 }
 
 /** Пересечение кузовов с учётом поворота и относительной скорости. */
-export function trafficCrash(a: Pick<Vehicle, 'x' | 'z' | 'heading' | 'speed' | 'spec'>, b: Pick<Vehicle, 'x' | 'z' | 'heading' | 'speed' | 'spec'>): boolean {
+export function trafficCrash(a: Pick<Vehicle, 'x' | 'y' | 'z' | 'heading' | 'speed' | 'spec'>, b: Pick<Vehicle, 'x' | 'y' | 'z' | 'heading' | 'speed' | 'spec'>): boolean {
+  // Roads may cross on bridges; horizontal overlap alone must not remove traffic.
+  if (![a.y,b.y,a.spec.hei,b.spec.hei].every(Number.isFinite) || a.spec.hei <= 0 || b.spec.hei <= 0) return false;
+  if (a.y >= b.y + b.spec.hei || b.y >= a.y + a.spec.hei) return false;
   const af = [Math.sin(a.heading), Math.cos(a.heading)], bf = [Math.sin(b.heading), Math.cos(b.heading)];
   const ar = [af[1], -af[0]], br = [bf[1], -bf[0]], dx = b.x - a.x, dz = b.z - a.z;
   const rv = Math.hypot(af[0] * a.speed - bf[0] * b.speed, af[1] * a.speed - bf[1] * b.speed);

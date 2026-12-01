@@ -45,12 +45,12 @@ def _audit_table_fingerprint(db, table, tables):
     return _digest(json.dumps(payload,ensure_ascii=False,separators=(',',':')))
 
 
-def plan_backup(backup, catalogue_file=None, *, now_ms):
+def _plan_in_read_transaction(db, catalogue_file=None, *, now_ms):
+    # Internal helper: caller owns the read-only transaction and connection.
+    if not db.in_transaction or db.execute('PRAGMA query_only').fetchone()[0] != 1:
+        raise ValueError('read_transaction_required')
     if not _integer(now_ms, 0, 9007199254740991):
         raise ValueError('invalid_time')
-    path = Path(backup).expanduser().resolve()
-    if not path.is_file():
-        raise ValueError('backup_missing')
     cat_path = Path(catalogue_file) if catalogue_file else Path(__file__).with_name('business-catalogue.json')
     raw_catalogue = cat_path.read_text(encoding='utf-8')
     catalogue = _load(raw_catalogue)
@@ -70,75 +70,84 @@ def plan_backup(backup, catalogue_file=None, *, now_ms):
             kiosk_ids.add(int(num))
     if not kiosk_ids:
         raise ValueError('invalid_catalogue')
+    if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+        raise ValueError('invalid_database')
+    tables = {x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'accounts' not in tables or not {'login_key','state_json','revision'}.issubset({x[1] for x in db.execute('PRAGMA table_info(accounts)')}):
+        raise ValueError('invalid_accounts_schema')
+    # Old auction funds/escrow need explicit reconciliation before any migration.
+    if 'auction_lots' in tables:
+        if 'status' not in {x[1] for x in db.execute('PRAGMA table_info(auction_lots)')}:
+            raise ValueError('invalid_auction_schema')
+        if db.execute("SELECT 1 FROM auction_lots WHERE status IS NULL OR status NOT IN ('active','sold','unsold') LIMIT 1").fetchone():
+            raise ValueError('invalid_auction_status')
+        if db.execute("SELECT 1 FROM auction_lots WHERE status='active' LIMIT 1").fetchone():
+            raise ValueError('active_auction')
+    # Never silently overwrite or merge a pre-existing registry.
+    if 'business_registry' in tables and db.execute('SELECT 1 FROM business_registry LIMIT 1').fetchone():
+        raise ValueError('registry_not_empty')
+    if 'business_deliveries' in tables and db.execute('SELECT 1 FROM business_deliveries LIMIT 1').fetchone():
+        raise ValueError('deliveries_present')
+    # A ready/committed lock or an open offer requires reconciliation, even
+    # when its deadline has passed. This planner must never clear either.
+    if 'direct_sync_locks' in tables and db.execute('SELECT 1 FROM direct_sync_locks LIMIT 1').fetchone():
+        raise ValueError('direct_sync_locked')
+    if 'direct_business_offers' in tables:
+        if 'status' not in {x[1] for x in db.execute('PRAGMA table_info(direct_business_offers)')}:
+            raise ValueError('invalid_direct_offer_schema')
+        if db.execute("SELECT 1 FROM direct_business_offers WHERE status IS NULL OR status NOT IN ('open','accepted','cancelled','expired') LIMIT 1").fetchone():
+            raise ValueError('invalid_direct_offer_status')
+        if db.execute("SELECT 1 FROM direct_business_offers WHERE status='open' LIMIT 1").fetchone():
+            raise ValueError('direct_offer_open')
+    owners, accounts = {}, []
+    for login, raw, rev in db.execute('SELECT login_key,state_json,revision FROM accounts ORDER BY login_key'):
+        if not isinstance(login,str) or not login or len(login)>16 or unicodedata.normalize('NFKC',login).strip().lower()!=login or not _integer(rev,0,9007199254740991):
+            raise ValueError('invalid_account')
+        if raw is None:
+            accounts.append({'login':login,'revision':rev,'snapshot_sha256':None,'kiosks':[]})
+            continue
+        try:
+            state=_load(raw)
+        except (TypeError,ValueError,RecursionError):
+            raise ValueError('invalid_snapshot') from None
+        if not isinstance(state,dict) or not isinstance(state.get('kiosks'),list) or not _integer(state.get('money')):
+            raise ValueError('invalid_snapshot')
+        entries=[]
+        for k in state['kiosks']:
+            if not isinstance(k,dict) or not _integer(k.get('id'),0,1000000) or k['id'] not in kiosk_ids:
+                raise ValueError('invalid_kiosk')
+            kid=k['id']
+            if kid in owners:
+                raise ValueError('duplicate_kiosk')
+            if not _integer(k.get('last'),0,9007199254740991) or k['last']>now_ms or not _integer(k.get('acc')) or type(k.get('closed',False)) is not bool:
+                raise ValueError('invalid_income')
+            owners[kid]=login
+            # Keep every original field verbatim; do not calculate or pay income.
+            entries.append(k)
+        accounts.append({'login':login,'revision':rev,'snapshot_sha256':_digest(raw),'kiosks':entries})
+    # Historic operations affect reconciliation even when no active auction
+    # is left. Their hashes are included without printing private records.
+    history_tables=('auction_lots','auction_requests','auction_save_requests',
+                    'business_registry','business_deliveries','business_requests','business_request_cancellations',
+                    'direct_business_offers','direct_business_requests','direct_business_cancellations','direct_sync_locks',
+                    'account_revisions','economy_operation_receipts','economy_operation_cancellations')
+    history={name:_audit_table_fingerprint(db,name,tables) for name in history_tables}
+    payload={'version':2,'catalogue_sha256':_digest(raw_catalogue),'accounts':accounts,'history':history}
+    encoded=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    return {'fingerprint':_digest(encoded),'catalogue_sha256':payload['catalogue_sha256'], 'accounts':accounts,'owned_kiosks':len(owners)}
+
+
+def plan_backup(backup, catalogue_file=None, *, now_ms):
+    if not _integer(now_ms, 0, 9007199254740991):
+        raise ValueError('invalid_time')
+    path = Path(backup).expanduser().resolve()
+    if not path.is_file():
+        raise ValueError('backup_missing')
     db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
     try:
         db.execute('PRAGMA query_only=ON')
         db.execute('BEGIN')
-        if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
-            raise ValueError('invalid_database')
-        tables = {x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if 'accounts' not in tables or not {'login_key','state_json','revision'}.issubset({x[1] for x in db.execute('PRAGMA table_info(accounts)')}):
-            raise ValueError('invalid_accounts_schema')
-        # Old auction funds/escrow need explicit reconciliation before any migration.
-        if 'auction_lots' in tables:
-            if 'status' not in {x[1] for x in db.execute('PRAGMA table_info(auction_lots)')}:
-                raise ValueError('invalid_auction_schema')
-            if db.execute("SELECT 1 FROM auction_lots WHERE status IS NULL OR status NOT IN ('active','sold','unsold') LIMIT 1").fetchone():
-                raise ValueError('invalid_auction_status')
-            if db.execute("SELECT 1 FROM auction_lots WHERE status='active' LIMIT 1").fetchone():
-                raise ValueError('active_auction')
-        # Never silently overwrite or merge a pre-existing registry.
-        if 'business_registry' in tables and db.execute('SELECT 1 FROM business_registry LIMIT 1').fetchone():
-            raise ValueError('registry_not_empty')
-        if 'business_deliveries' in tables and db.execute('SELECT 1 FROM business_deliveries LIMIT 1').fetchone():
-            raise ValueError('deliveries_present')
-        # A ready/committed lock or an open offer requires reconciliation, even
-        # when its deadline has passed. This planner must never clear either.
-        if 'direct_sync_locks' in tables and db.execute('SELECT 1 FROM direct_sync_locks LIMIT 1').fetchone():
-            raise ValueError('direct_sync_locked')
-        if 'direct_business_offers' in tables:
-            if 'status' not in {x[1] for x in db.execute('PRAGMA table_info(direct_business_offers)')}:
-                raise ValueError('invalid_direct_offer_schema')
-            if db.execute("SELECT 1 FROM direct_business_offers WHERE status IS NULL OR status NOT IN ('open','accepted','cancelled','expired') LIMIT 1").fetchone():
-                raise ValueError('invalid_direct_offer_status')
-            if db.execute("SELECT 1 FROM direct_business_offers WHERE status='open' LIMIT 1").fetchone():
-                raise ValueError('direct_offer_open')
-        owners, accounts = {}, []
-        for login, raw, rev in db.execute('SELECT login_key,state_json,revision FROM accounts ORDER BY login_key'):
-            if not isinstance(login,str) or not login or len(login)>16 or unicodedata.normalize('NFKC',login).strip().lower()!=login or not _integer(rev,0,9007199254740991):
-                raise ValueError('invalid_account')
-            if raw is None:
-                accounts.append({'login':login,'revision':rev,'snapshot_sha256':None,'kiosks':[]})
-                continue
-            try:
-                state=_load(raw)
-            except (TypeError,ValueError,RecursionError):
-                raise ValueError('invalid_snapshot') from None
-            if not isinstance(state,dict) or not isinstance(state.get('kiosks'),list) or not _integer(state.get('money')):
-                raise ValueError('invalid_snapshot')
-            entries=[]
-            for k in state['kiosks']:
-                if not isinstance(k,dict) or not _integer(k.get('id'),0,1000000) or k['id'] not in kiosk_ids:
-                    raise ValueError('invalid_kiosk')
-                kid=k['id']
-                if kid in owners:
-                    raise ValueError('duplicate_kiosk')
-                if not _integer(k.get('last'),0,9007199254740991) or k['last']>now_ms or not _integer(k.get('acc')) or type(k.get('closed',False)) is not bool:
-                    raise ValueError('invalid_income')
-                owners[kid]=login
-                # Keep every original field verbatim; do not calculate or pay income.
-                entries.append(k)
-            accounts.append({'login':login,'revision':rev,'snapshot_sha256':_digest(raw),'kiosks':entries})
-        # Historic operations affect reconciliation even when no active auction
-        # is left. Their hashes are included without printing private records.
-        history_tables=('auction_lots','auction_requests','auction_save_requests',
-                        'business_registry','business_deliveries','business_requests',
-                        'direct_business_offers','direct_business_requests','direct_business_cancellations','direct_sync_locks',
-                        'account_revisions','economy_operation_receipts','economy_operation_cancellations')
-        history={name:_audit_table_fingerprint(db,name,tables) for name in history_tables}
-        payload={'version':2,'catalogue_sha256':_digest(raw_catalogue),'accounts':accounts,'history':history}
-        encoded=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':'))
-        return {'fingerprint':_digest(encoded),'catalogue_sha256':payload['catalogue_sha256'], 'accounts':accounts,'owned_kiosks':len(owners)}
+        return _plan_in_read_transaction(db,catalogue_file,now_ms=now_ms)
     finally:
         db.close()
 

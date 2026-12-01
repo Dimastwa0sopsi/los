@@ -51,6 +51,11 @@ function gateLeafGeometry() {
   return g;
 }
 
+/** Height of the centre of the parking stripe, above its backing surface. */
+export function parkingMarkHeight(name:string):number {
+  return name === 'Парковка' || name === 'Парковка у пляжа' ? .165 : name === 'Парковка «Уютный»' ? .055 : .03;
+}
+
 export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, label: string) => void): Promise<WorldMeshes> {
   const root = new THREE.Group();
   root.name = 'world';
@@ -571,7 +576,7 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   }
   // разметка парковок
   for (const lot of L.lots) for (const sp of lot.spaces) {
-    const b = B(sp.x, sp.z); const y = lot.name === 'Парковка' || lot.name === 'Парковка у пляжа' ? 0.165 : 0.03;
+    const b = B(sp.x, sp.z); const y = parkingMarkHeight(lot.name);
     for (const sx of [-1.45, 1.45]) b.add('c:#f1f1ec', T.box, M(sp.x + sx, y, sp.z, 0, 0.1, 0.02, 5));
   }
   // логистический терминал: асфальт
@@ -997,11 +1002,13 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
       // конус света: вершина у плафона, основание на земле (раньше конус стоял наоборот)
       b.add('lampcone', T.cone, M(x + Math.sin(r) * 1.3, 3.05, z + Math.cos(r) * 1.3, 0, 3.1, 2.8, 3.1));
       break;
-    case 'bench':
-      b.add('c:#8b5a2b', T.box, M(x, 0.45, z, r, 1.8, 0.07, 0.5));
-      b.add('c:#8b5a2b', T.box, M(x - Math.cos(r) * 0 + Math.sin(r) * -0.22, 0.75, z + Math.cos(r) * -0.22, r, 1.8, 0.4, 0.06));
-      b.add('c:#333', T.box, M(x, 0.22, z, r, 1.6, 0.44, 0.08));
+    case 'bench': {
+      const width=p.w ?? 1.8, depth=p.d ?? .5, back=-depth/2+.03;
+      b.add('c:#8b5a2b', T.box, M(x, 0.45, z, r, width, 0.07, depth));
+      b.add('c:#8b5a2b', T.box, M(x + Math.sin(r) * back, 0.75, z + Math.cos(r) * back, r, width, 0.4, 0.06));
+      b.add('c:#333', T.box, M(x, 0.22, z, r, width-.2, 0.44, 0.08));
       break;
+    }
     case 'hydrant': b.add('c:#dc2626', T.cylB, M(x, 0.15, z, 0, 0.15, 0.6, 0.15)); b.add('c:#dc2626', T.box, M(x, 0.5, z, 0, 0.45, 0.1, 0.1)); break;
     case 'trash': b.add('c:#14532d', T.cylB, M(x, 0.15, z, 0, 0.3, 0.8, 0.3)); break;
     case 'swing': {

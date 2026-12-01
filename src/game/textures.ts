@@ -757,6 +757,8 @@ export function mat(key: string): THREE.Material {
   else if (key === 'blob') m = new THREE.MeshBasicMaterial({ map: getTex('blob'), transparent: true, depthWrite: false, opacity: 0.6, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   else if (key === 'lampcone') { m = new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }); m.userData.cone = true; }
   else if (key === 'lamppool') { m = new THREE.MeshBasicMaterial({ map: getTex('glowdisc'), transparent: true, depthWrite: false, opacity: 0, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }); m.userData.pool = true; }
+  else if (key === 'vehicle:rainbow-head') m = new THREE.MeshBasicMaterial({ color: '#ff00e5' });
+  else if (key === 'vehicle:hazard') m = new THREE.MeshBasicMaterial({ color: '#f59e0b' });
   else if (key.startsWith('glow:')) m = new THREE.MeshBasicMaterial({ color: key.slice(5) });
   else if (key.startsWith('glass:')) m = GFX.pbr
     ? new THREE.MeshStandardMaterial({ color: 0x1c2a38, transparent: true, opacity: Math.min(0.95, parseFloat(key.slice(6)) + 0.1), metalness: 0.3, roughness: 0.05, depthWrite: false, side: THREE.DoubleSide })

@@ -2,7 +2,7 @@ import {strict as assert} from 'node:assert';
 import {generateLayout} from '../src/game/worldgen';
 import {AIDriver,trafficCrash,type AICtx} from '../src/game/vehicles';
 const L=generateLayout(),a=L.nodes.find(n=>n.gi===2&&n.gj===2)!, b=L.nodes.find(n=>n.gi===3&&n.gj===2)!, c=L.nodes.find(n=>n.gi===4&&n.gj===2)!;
-const car=(x:number,z:number,speed:number)=>({x,z,heading:Math.PI/2,speed,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
+const car=(x:number,z:number,speed:number)=>({x,y:0,z,heading:Math.PI/2,speed,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9,hei:1.8},model:{group:{visible:true}}}) as any;
 const v=car(a.x+5,a.z+3,6),obstacle=car(a.x+26,a.z+3,0),ai=new AIDriver();ai.route=[a.id,b.id,c.id];ai.obeyLights=false;v.ai=ai;
 const ctx:AICtx={L,vehicles:[v,obstacle],player:{x:1e6,z:1e6,inVehicle:null},lightState:()=> 'green',rand:()=>0.5};
 let crashed=false,min=100;

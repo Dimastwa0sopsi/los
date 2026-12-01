@@ -4,6 +4,12 @@ import { Character, type Pose } from './character';
 import { type Look, SKINS, HAIR_COLORS, CLOTH_COLORS, EYE_COLORS, FACE_SHAPES, EYE_SHAPES, CHEEKS, FACE_MARKS, LIP_COLORS } from './data';
 import { CELL, ROAD_W, SIDEWALK, N, RNG, clamp, angleDiff } from './config';
 import type { WorldLayout } from './worldgen';
+import type { Collision } from './collision';
+
+/** Obstacles intersecting the walking body, excluding low steps and ceilings. */
+export function pedestrianObstacle(col: Collision, x: number, z: number, y: number) {
+  return col.query(x,z,.3).some(b => b.y1 > y + .35 && b.y0 < y + 1.8);
+}
 
 export type PedKind = 'city' | 'village' | 'beach' | 'park' | 'static' | 'vendor' | 'puppet';
 export const POSE_CODES: Pose[] = ['idle', 'walk', 'run', 'lie', 'swim', 'shoot', 'dead', 'guard', 'jab', 'cross', 'hook', 'block', 'flinch', 'knock', 'sitbench', 'punch'];
@@ -26,6 +32,50 @@ export interface Ped {
   foe?: number; hitByMe?: number; dropped?: boolean; seed: number; uid: number; lastPose: Pose; lastPh: number; owner?: number; netT?: number; netPose?: number; netPh?: number; tx2?: number; tz2?: number; ta?: number;
 }
 
+export type PedVehicleMotion = {x:number; y?:number; z:number; heading:number; speed:number};
+export type PedVehicle = {x:number; y?:number; z:number; height?:number; speed:number; r:number; heading?:number; length?:number; width?:number; mine?:boolean; previous?:PedVehicleMotion; canHit?:boolean};
+/** Local movement only: ignore teleports and data without trustworthy geometry. */
+export function pedestrianVehicleHit(p: {x:number;y:number;z:number}, v: PedVehicle, dt: number) {
+  // Interpolated network copies are useful for avoidance, but cannot prove
+  // a hit on a locally simulated pedestrian.
+  if (v.canHit === false || !Number.isFinite(v.speed) || Math.abs(v.speed) <= 4) return false;
+  const oriented = v.heading !== undefined && Number.isFinite(v.heading) && v.length !== undefined && Number.isFinite(v.length) && v.length > 0 && v.width !== undefined && Number.isFinite(v.width) && v.width > 0;
+  const overlaps=(x:number,z:number,y:number|undefined,heading:number|undefined) => {
+    if (!samePedLevel(p.y,y,v.height)) return false;
+    if (!oriented || heading === undefined) return Math.hypot(x-p.x,z-p.z)<v.r+.4;
+    const dx=p.x-x,dz=p.z-z,fx=Math.sin(heading),fz=Math.cos(heading);
+    const along=Math.max(0,Math.abs(dx*fx+dz*fz)-v.length!/2);
+    const side=Math.max(0,Math.abs(dx*fz-dz*fx)-v.width!/2);
+    return Math.hypot(along,side)<.4;
+  };
+  // End position is always tested, even when motion is unusable.
+  if (overlaps(v.x,v.z,v.y,v.heading)) return true;
+  const prev=v.previous;
+  if (!oriented || !prev || ![prev.x,prev.z,prev.heading,prev.speed,v.x,v.z,dt].every(Number.isFinite) || dt<=0 || dt>.1) return false;
+  const dx=v.x-prev.x,dz=v.z-prev.z,distance=Math.hypot(dx,dz);
+  // A relocation/spawn is not a driven path. Bound both displacement and work.
+  if (distance>Math.min(12,Math.max(Math.abs(prev.speed),Math.abs(v.speed))*dt+.4)) return false;
+  const fraction=distance>0 ? clamp(((p.x-prev.x)*dx+(p.z-prev.z)*dz)/(distance*distance),0,1) : 0;
+  if (Math.hypot(prev.x+dx*fraction-p.x,prev.z+dz*fraction-p.z)>Math.hypot(v.length!,v.width!)/2+.4) return false;
+  const diff=v.heading!-prev.heading;
+  if(!Number.isFinite(diff))return false;
+  const turn=Math.atan2(Math.sin(diff),Math.cos(diff));
+  const count=Math.max(1,Math.ceil(distance/.2),Math.ceil(Math.abs(turn)/.05));
+  if (count>96) return false;
+  for(let i=0;i<count;i++) {
+    const t=i/count;
+    const y=Number.isFinite(prev.y) && Number.isFinite(v.y) ? prev.y!+(v.y!-prev.y!)*t : undefined;
+    if (overlaps(prev.x+dx*t,prev.z+dz*t,y,prev.heading+turn*t)) return true;
+  }
+  return false;
+}
+
+// Unknown height is treated conservatively as a potential overlap. A small
+// margin avoids missing contacts while objects interpolate or cross a slope.
+function samePedLevel(y: number, otherY: number | undefined, otherHeight: number | undefined) {
+  if (!Number.isFinite(y) || !Number.isFinite(otherY) || !Number.isFinite(otherHeight) || otherHeight! <= 0) return true;
+  return y < otherY! + otherHeight! + .5 && otherY! < y + 1.8 + .5;
+}
 const rng = new RNG(4242);
 export function randomLook(swim = false, seed?: number): Look {
   const r = seed === undefined ? rng : new RNG(seed * 7919 + 13);
@@ -192,7 +242,7 @@ export class PedSystem {
       else { p.char.root.visible = true; p.x = -165; p.z = 480; p.state = 'walk'; p.tx = p.homeX; p.tz = p.homeZ; p.timer = -1; }
     }
   }
-  update(dt: number, t: number, ctx: { px: number; pz: number; py: number; playerVisible: boolean; otherPlayers?: readonly {x:number;z:number}[]; lightState: (node: number, ew: boolean) => string; hitPlayer: (dmg: number, fx: number, fz: number, heavy: boolean) => boolean; foePos?: (id: number) => { x: number; z: number } | null; suppress?: (x: number, z: number) => boolean; hitFoe?: (id: number, dmg: number, fx: number, fz: number, heavy: boolean) => void; inside: boolean; viewDist: number; obstacles: (x: number, z: number) => boolean; vehicles: { x: number; z: number; speed: number; r: number; heading?: number; length?: number; width?: number; mine?: boolean }[] }) {
+  update(dt: number, t: number, ctx: { px: number; pz: number; py: number; playerVisible: boolean; otherPlayers?: readonly {x:number;y?:number;z:number}[]; lightState: (node: number, ew: boolean) => string; hitPlayer: (dmg: number, fx: number, fz: number, heavy: boolean) => boolean; foePos?: (id: number) => { x: number; z: number } | null; suppress?: (x: number, z: number) => boolean; hitFoe?: (id: number, dmg: number, fx: number, fz: number, heavy: boolean) => void; inside: boolean; viewDist: number; obstacles: (x: number, z: number, y: number) => boolean; vehicles: PedVehicle[] }) {
     for (const p of this.peds) {
       if (p.state === 'gone') { p.char.root.visible = false; continue; }
       if (this.onlineMode && p.kind !== 'puppet' && p.role !== 'police') { p.active = false; p.char.root.visible = false; continue; }
@@ -217,6 +267,7 @@ export class PedSystem {
       };
       const nearDynamic = (x: number, z: number) => {
         for (const v of ctx.vehicles) {
+          if (!samePedLevel(p.y,v.y,v.height)) continue;
           const reach = v.length !== undefined && v.width !== undefined ? Math.hypot(v.length, v.width) / 2 + .5 : v.r + 1;
           if (Math.abs(v.x - x) > reach || Math.abs(v.z - z) > reach) continue;
           if (v.heading !== undefined && v.length !== undefined && v.width !== undefined) {
@@ -233,14 +284,15 @@ export class PedSystem {
             if (next < 0 && next <= clearance(p.x,p.z) + 1e-5) return true;
           } else if (enters(x, z, v.x, v.z, v.r + 0.45)) return true;
         }
-        if (ctx.playerVisible && enters(x, z, ctx.px, ctx.pz, 0.85)) return true;
-        for (const other of ctx.otherPlayers ?? []) if (enters(x, z, other.x, other.z, 0.85)) return true;
+        if (ctx.playerVisible && samePedLevel(p.y,ctx.py,1.8) && enters(x, z, ctx.px, ctx.pz, 0.85)) return true;
+        for (const other of ctx.otherPlayers ?? []) if (samePedLevel(p.y,other.y,1.8) && enters(x, z, other.x, other.z, 0.85)) return true;
         for (const other of this.peds) {
           if (other === p || other.state === 'gone' || other.state === 'down' || other.state === 'knocked') continue;
           if (this.onlineMode && other.kind !== 'puppet' && other.role !== 'police') continue;
           if (other.kind !== 'static' && other.kind !== 'puppet' && ctx.suppress?.(other.x, other.z)) continue;
           if ((other.kind === 'static') !== ctx.inside && other.kind !== 'puppet') continue;
           if (other.kind === 'puppet' && (ctx.inside || performance.now() - (other.netT ?? 0) >= 3000)) continue;
+          if (!samePedLevel(p.y,other.kind === 'puppet' ? undefined : other.y,1.8)) continue;
           if (Math.abs(other.x-x)>1.2 || Math.abs(other.z-z)>1.2) continue;
           if (enters(x, z, other.x, other.z, 0.8)) return true;
         }
@@ -263,7 +315,7 @@ export class PedSystem {
           for (let i = 1; i <= segments; i++) {
             const t = dist * i / segments;
             const x = p.x + Math.sin(ang) * t, z = p.z + Math.cos(ang) * t;
-            if (ctx.obstacles(x, z) || nearDynamic(x, z)) return null;
+            if (ctx.obstacles(x, z, p.y) || nearDynamic(x, z)) return null;
           }
           return { x: p.x + Math.sin(ang) * dist, z: p.z + Math.cos(ang) * dist };
         };
@@ -310,7 +362,7 @@ export class PedSystem {
       };
       // удар машиной
       if (p.state !== 'down' && p.kind !== 'static') for (const v of ctx.vehicles) {
-        if (Math.abs(v.speed) > 4 && Math.hypot(v.x - p.x, v.z - p.z) < v.r + 0.4) { p.state = 'down'; p.timer = 12; p.hp = 0; p.atkT = 0; this.onDeath?.(p, !!v.mine); break; }
+        if (pedestrianVehicleHit(p,v,dt)) { p.state = 'down'; p.timer = 12; p.hp = 0; p.atkT = 0; this.onDeath?.(p, !!v.mine); break; }
       }
       switch (p.state) {
         case 'walk': {
@@ -377,7 +429,7 @@ export class PedSystem {
             const A = NPC_ATK[p.atkKind]; p.atkT -= dt; const prog = 1 - p.atkT / A.dur;
             pose = A.pose; ph = prog;
             p.a += clamp(angleDiff(p.a, face), -4 * dt, 4 * dt);
-            if (prog < 0.5) { const st = A.lunge * dt / (A.dur * 0.5); const nx = p.x + Math.sin(p.a) * st, nz = p.z + Math.cos(p.a) * st; if (d > 0.75 && !ctx.obstacles(nx, nz)) { p.x = nx; p.z = nz; } }
+            if (prog < 0.5) { const st = A.lunge * dt / (A.dur * 0.5); const nx = p.x + Math.sin(p.a) * st, nz = p.z + Math.cos(p.a) * st; if (d > 0.75 && !ctx.obstacles(nx, nz, p.y)) { p.x = nx; p.z = nz; } }
             if (!p.atkHit && prog >= A.hitAt) {
               p.atkHit = true;
               if (d < A.range && Math.abs(angleDiff(p.a, face)) < 0.9) { const dm = A.dmg * (0.85 + rng.next() * 0.3); if (fp && p.foe !== undefined) ctx.hitFoe?.(p.foe, dm, p.x, p.z, p.atkKind === 2); else ctx.hitPlayer(dm, p.x, p.z, p.atkKind === 2); }
@@ -389,12 +441,12 @@ export class PedSystem {
           if (d > 1.15) {
             const sp = d > 4 ? 3.6 : 1.8;
             const nx = p.x + (dx / d) * sp * dt, nz = p.z + (dz / d) * sp * dt;
-            if (!ctx.obstacles(nx, nz)) { p.x = nx; p.z = nz; } else p.strafe *= -1;
+            if (!ctx.obstacles(nx, nz, p.y)) { p.x = nx; p.z = nz; } else p.strafe *= -1;
             moving = true; pose = d > 4 ? 'run' : 'guard'; mv = 1; if (pose === 'run') ph = -1;
           } else {
             // кружит вокруг цели
             const sx = (-dz / d) * p.strafe * 0.7 * dt, sz = (dx / d) * p.strafe * 0.7 * dt;
-            if (!ctx.obstacles(p.x + sx, p.z + sz)) { p.x += sx; p.z += sz; } else p.strafe *= -1;
+            if (!ctx.obstacles(p.x + sx, p.z + sz, p.y)) { p.x += sx; p.z += sz; } else p.strafe *= -1;
             if (d < 0.7) { p.x -= (dx / d) * 0.6 * dt; p.z -= (dz / d) * 0.6 * dt; }
             pose = 'guard'; mv = 0.5; moving = true;
             if (rng.chance(dt * 0.3)) p.strafe *= -1;

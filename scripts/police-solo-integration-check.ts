@@ -4,7 +4,7 @@ import {Game} from '../src/game/game';
 import {Collision} from '../src/game/collision';
 import {newState,migrate} from '../src/game/state';
 const station={id:0,kind:'police',enter:true,door:{x:20,z:0},x:20,z:0};
-const vehicle={x:1,z:0,y:0,speed:0,role:'police',sirens:true,ai:{mode:'chase'} as any,hasDriver:true,model:{group:{visible:true}},addDummyDriver(){}};
+const vehicle={x:1,z:0,y:0,heading:0,speed:0,spec:{len:4.4,wid:1.9,hei:1.8},role:'police',sirens:true,ai:{mode:'chase'} as any,hasDriver:true,model:{group:{visible:true}},addDummyDriver(){}};
 let time=100000;const oldNow=Date.now;Date.now=()=>time;
 try {
  const g=Object.create(Game.prototype) as any;
@@ -62,7 +62,7 @@ try {
  {
   const empty={...vehicle,sirens:true,hasDriver:false,ai:null,x:50,z:0,model:{group:{visible:true}}};
   const test=Object.create(Game.prototype) as any; const added:any[]=[];
-  Object.assign(test,{col:new Collision([]),py:0,online:false,state:{wanted:1},L:{nodes:[{id:0,x:120,z:0}],adj:[[{n:0}]]},peds:{peds:[]},vehicles:[empty],px:0,pz:0,interior:null,inVeh:null,lastSeen:null,noPoliceT:0,bustT:0,policeSees:()=>false,sound:{sirenSound:()=>{}},rng:{next:()=>0},addVehicle:(v:any)=>added.push(v)});
+  Object.assign(test,{col:new Collision([]),py:0,online:false,state:{wanted:1},L:{nodes:[{id:0,x:120,z:0},{id:1,x:130,z:0}],adj:[[{n:1,e:0}],[{n:0,e:0}]],edges:[{a:0,b:1,w:8}]},peds:{peds:[]},vehicles:[empty],px:0,pz:0,interior:null,inVeh:null,lastSeen:null,noPoliceT:0,bustT:0,policeSees:()=>false,sound:{sirenSound:()=>{}},rng:{next:()=>0},isWater:()=>false,addVehicle:(v:any)=>added.push(v)});
   test.updatePolice(.1);
   assert.equal(added.length,1,'пустой патруль ошибочно занял место экипажа погони');
   added[0].dispose();
@@ -70,16 +70,16 @@ try {
  {
   const make=(nodes:any[],adj:any[],wanted:number,vehicles:any[])=>{
    const added:any[]=[];const test=Object.create(Game.prototype) as any;
-   Object.assign(test,{col:new Collision([]),py:0,online:false,state:{wanted},L:{nodes,adj},peds:{peds:[]},vehicles,px:0,pz:0,interior:null,inVeh:null,lastSeen:null,noPoliceT:0,bustT:0,policeSees:()=>false,sound:{sirenSound:()=>{}},rng:{next:()=>0},addVehicle:(v:any)=>added.push(v)});
+   Object.assign(test,{col:new Collision([]),py:0,online:false,state:{wanted},L:{nodes,adj,edges:[{a:1,b:2,w:8}]},peds:{peds:[]},vehicles,px:0,pz:0,interior:null,inVeh:null,lastSeen:null,noPoliceT:0,bustT:0,policeSees:()=>false,sound:{sirenSound:()=>{}},rng:{next:()=>0},isWater:()=>false,addVehicle:(v:any)=>added.push(v)});
    return {test,added};
   };
   const nodes=[{id:0,x:120,z:0},{id:1,x:130,z:0},{id:2,x:140,z:0}];
-  const spawn=make(nodes,[[],[{n:2}],[{n:1}]],1,[]);spawn.test.updatePolice(.1);
+  const spawn=make(nodes,[[],[{n:999,e:99},{n:2,e:0}],[{n:1,e:0}]],1,[]);spawn.test.updatePolice(.1);
   assert.equal(spawn.added.length,1);assert.equal(spawn.added[0].ai.route[0],1,'патруль выбрал узел без дороги');spawn.added[0].dispose();
-  const none=make(nodes,[[],[],[]],1,[]);none.test.updatePolice(.1);assert.equal(none.added.length,0,'патруль появился без доступной дороги');
+  const none=make(nodes,[[],[{n:999,e:99}],[]],1,[]);none.test.updatePolice(.1);assert.equal(none.added.length,0,'патруль появился без доступной дороги');
   for(const connected of [true,false]) {
    const patrol={...vehicle,x:120,z:0,sirens:true,hasDriver:true,ai:{mode:'chase',route:[],k:0},model:{group:{visible:true},sirens:()=>{},rebuild:()=>{}}};
-   const finish=make(nodes,[[],connected?[{n:2}]:[],connected?[{n:1}]:[]],0,[patrol]);finish.test.updatePolice(.1);
+   const finish=make(nodes,[[],connected?[{n:999,e:99},{n:2,e:0}]:[{n:999,e:99}],connected?[{n:1,e:0}]:[]],0,[patrol]);finish.test.updatePolice(.1);
    assert.equal(patrol.ai.mode,connected?'wander':'idle');
    assert.deepEqual(patrol.ai.route,connected?[1,2]:[]);
   }

@@ -60,8 +60,12 @@ function createDirectSyncLab(db,trade,isCurrentSession){
  }
  function viewInTransaction(actor,offerId,now){
   const o=readOffer(offerId);if(actor!==o.seller&&actor!==o.buyer)fail('offer_not_found');
-  const l=get.get(actor), data=trade.status(actor,offerId,now);
-  return {...data,lock:l&&l.offer_id===offerId?{phase:l.phase,revision:l.revision}:null};
+  const l=get.get(actor);
+  // Never report an account as unlocked while a different offer holds its
+  // lock: an old cancelled view could otherwise release the client barrier.
+  if(l && l.offer_id!==offerId)fail('sync_locked');
+  const data=trade.status(actor,offerId,now);
+  return {...data,lock:l?{phase:l.phase,revision:l.revision}:null};
  }
  function view(name,sessionId,offerId,now=Date.now()){
   const actor=actorKey(name);session(actor,sessionId);
@@ -94,14 +98,18 @@ function createDirectSyncLab(db,trade,isCurrentSession){
    return {ok:true,revision};
   }).immediate();
  }
- // Before commit either participant may abandon preparation. Both locks are
- // cleared atomically; a delayed accept cannot pass the readiness check.
+ // Abandoning also durably closes the offer in the same transaction. Merely
+ // clearing locks lets a delayed prepare recreate them after clients unfreeze.
  function abort(name,sessionId,offerId){
   const actor=actorKey(name);session(actor,sessionId);
   return db.transaction(()=>{
    const o=readOffer(offerId);if(actor!==o.seller&&actor!==o.buyer)fail('offer_not_found');
    const rows=db.prepare('SELECT phase FROM direct_sync_locks WHERE offer_id=?').all(offerId);
    if(rows.some(r=>r.phase==='committed')||o.status==='accepted')fail('already_committed_or_closed');
+   if(!['open','cancelled','expired'].includes(o.status))fail('invalid_offer_status');
+   // Persist a terminal status even if expiry was previously only computed
+   // by status(); neither delayed prepare nor accept can reopen this offer.
+   db.prepare("UPDATE direct_business_offers SET status='cancelled' WHERE id=? AND status IN ('open','expired')").run(offerId);
    db.prepare('DELETE FROM direct_sync_locks WHERE offer_id=?').run(offerId);
    return {ok:true};
   }).immediate();

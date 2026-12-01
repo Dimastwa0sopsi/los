@@ -11,8 +11,8 @@ const startNode = L.nodes.find((n) => n.gi === 3 && n.gj === 6 && !n.dead);
 if (!startNode) { console.error('✗ не найден стартовый узел'); process.exit(1); }
 
 const fakeV = (x: number, z: number) => ({
-  x, z, heading: 0, speed: 0, steer: 0, rpm: 0, shock: 0,
-  spec: { maxSpeed: 28, accel: 3.2, len: 4.4, wid: 1.9 },
+  x, y: 0, z, heading: 0, speed: 0, steer: 0, rpm: 0, shock: 0,
+  spec: { maxSpeed: 28, accel: 3.2, len: 4.4, wid: 1.9, hei: 1.8 },
   model: { group: { visible: true } },
 }) as unknown as Parameters<AIDriver['step']>[0];
 

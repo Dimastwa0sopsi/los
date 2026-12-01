@@ -9,6 +9,7 @@ import json
 import hashlib
 import sqlite3
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -73,11 +74,11 @@ def audit(path, catalogue_path=None, now_ms=None):
             raise ValueError('Отсутствует совместимая таблица accounts')
         for login, raw, revision in db.execute('SELECT login_key,state_json,revision FROM accounts'):
             counts['accounts'] += 1
+            if not isinstance(login, str) or not login or len(login)>16 or unicodedata.normalize('NFKC',login).strip().lower()!=login or not _integer(revision, 0, 9007199254740991):
+                counts['invalid_accounts'] += 1
+                continue
             if raw is None:
                 counts['accounts_without_state'] += 1
-                continue
-            if not isinstance(login, str) or not login or not _integer(revision, 0, 9007199254740991):
-                counts['invalid_accounts'] += 1
                 continue
             try:
                 state = _load(raw)
@@ -120,6 +121,8 @@ def audit(path, catalogue_path=None, now_ms=None):
         if exists('auction_lots'):
             if not {'kind','asset_key','status'}.issubset({r[1] for r in db.execute('PRAGMA table_info(auction_lots)')}):
                 raise ValueError('Несовместимая таблица auction_lots')
+            counts['active_auction_lots'] = db.execute("SELECT COUNT(*) FROM auction_lots WHERE status='active'").fetchone()[0]
+            counts['invalid_auction_status'] = db.execute("SELECT COUNT(*) FROM auction_lots WHERE status IS NULL OR status NOT IN ('active','sold','unsold')").fetchone()[0]
             for (key,) in db.execute("SELECT asset_key FROM auction_lots WHERE status='active' AND kind='business'"):
                 counts['active_business_lots'] += 1
                 if not isinstance(key, str) or not key.isascii() or not key.isdigit() or str(int(key)) != key or int(key) not in kiosks:
@@ -135,11 +138,24 @@ def audit(path, catalogue_path=None, now_ms=None):
                     counts['invalid_registry_rows'] += 1
                 if isinstance(bid, str) and bid.startswith('kiosk:') and bid[6:].isascii() and bid[6:].isdigit() and int(bid[6:]) in owners:
                     counts['registry_rows_also_legacy_owned'] += 1
+        if exists('business_deliveries'):
+            counts['delivery_records'] = db.execute('SELECT COUNT(*) FROM business_deliveries').fetchone()[0]
+        if exists('direct_sync_locks'):
+            if 'phase' not in {r[1] for r in db.execute('PRAGMA table_info(direct_sync_locks)')}:
+                raise ValueError('Несовместимая таблица direct_sync_locks')
+            counts['direct_sync_locks'] = db.execute('SELECT COUNT(*) FROM direct_sync_locks').fetchone()[0]
+            counts['invalid_direct_sync_phase'] = db.execute("SELECT COUNT(*) FROM direct_sync_locks WHERE phase IS NULL OR phase NOT IN ('ready','committed')").fetchone()[0]
+        if exists('direct_business_offers'):
+            if 'status' not in {r[1] for r in db.execute('PRAGMA table_info(direct_business_offers)')}:
+                raise ValueError('Несовместимая таблица direct_business_offers')
+            counts['direct_open_offers'] = db.execute("SELECT COUNT(*) FROM direct_business_offers WHERE status='open'").fetchone()[0]
+            counts['invalid_direct_offer_status'] = db.execute("SELECT COUNT(*) FROM direct_business_offers WHERE status IS NULL OR status NOT IN ('open','accepted','cancelled','expired')").fetchone()[0]
         keys = ('accounts','accounts_without_state','invalid_accounts','invalid_states','invalid_money',
                 'legacy_records','invalid_kiosk_ids','duplicates_within_account','invalid_kiosk_income','future_timestamps',
                 'distinct_owned_kiosks','conflicting_kiosks','stored_uncollected_income','estimated_uncollected_income',
-                'possible_balance_overflows','active_business_lots','invalid_business_lots','active_lots_also_owned',
-                'registry_rows','invalid_registry_rows','registry_rows_also_legacy_owned')
+                'possible_balance_overflows','active_auction_lots','invalid_auction_status','active_business_lots','invalid_business_lots','active_lots_also_owned',
+                'registry_rows','invalid_registry_rows','registry_rows_also_legacy_owned',
+                'delivery_records','direct_sync_locks','invalid_direct_sync_phase','direct_open_offers','invalid_direct_offer_status')
         return {'audit_time_ms': now_ms, 'catalogue_sha256': hashlib.sha256(catalogue_text.encode('utf-8')).hexdigest(), 'catalogue_businesses':len(index), 'catalogue_kiosks':len(kiosks),
                 'counts':{key:counts[key] for key in keys}, 'migration_enabled':False}
     finally:

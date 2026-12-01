@@ -1,0 +1,45 @@
+import {DirectBusinessSyncLab} from '../src/game/directBusinessSyncLab';
+import {DirectBusinessJournalLab} from '../src/game/directBusinessJournalLab';
+function assert(v:unknown,msg:string):asserts v {if(!v)throw Error(msg);}
+const map=new Map<string,string>();
+let failRead=false,failSet=false,failRemove=false,writeThenFail=false;
+const storage={getItem:(k:string)=>{if(failRead)throw Error('read');return map.get(k)??null;},
+ setItem:(k:string,v:string)=>{if(failSet)throw Error('quota');map.set(k,v);if(writeThenFail)throw Error('after write');},
+ removeItem:(k:string)=>{if(failRemove)throw Error('remove');map.delete(k);}};
+const journal=new DirectBusinessJournalLab(storage,'wss://example.test/game','Alice');
+const other=new DirectBusinessJournalLab(storage,'wss://example.test/game','Bob');
+const id='1234567890abcdef1234567890abcdef',base={money:100000,secret:'do-not-log'},after={...base,money:95000};
+const barrier=new DirectBusinessSyncLab();assert(barrier.begin(id,1,base,true),'begin');
+const pending=barrier.serialize();assert(pending,'pending');
+assert(journal.read().ok && journal.write(null,pending).ok,'journal before send');
+const isolated=other.read();assert(isolated.ok && isolated.raw===null,'other account isolated');
+const loaded=journal.read();assert(loaded.ok && loaded.raw===pending && !loaded.manual,'read pending');
+assert(!journal.write(null,pending).ok,'stale expectation denied');
+const r=barrier.receive({id,status:'accepted',revision:2,state:after,lock:{phase:'committed',revision:2}},base);assert(r.ok,'stage');
+const staged=barrier.serialize();assert(staged,'serialize staged');
+failSet=true;assert(!journal.write(pending,staged).ok,'quota error');failSet=false;
+failRemove=true;assert(!journal.write(pending,null).ok,'remove error');failRemove=false;
+failRead=true;assert(!journal.read().ok && !journal.write(pending,null).ok,'read error');failRead=false;
+writeThenFail=true;assert(!journal.write(pending,staged).ok,'uncertain write is failure');writeThenFail=false;
+const uncertain=journal.read();assert(uncertain.ok && uncertain.raw===staged,'write may have happened; reconcile before proceeding');
+assert(!journal.write(pending,null).ok,'cannot clear stale record');
+const downgrade=journal.write(staged,pending);assert(!downgrade.ok && downgrade.error==='invalid_transition','staged snapshot cannot regress');
+const sameRevisionDifferent=new DirectBusinessSyncLab();assert(sameRevisionDifferent.begin(id,1,base,true),'alternate begin');
+assert(sameRevisionDifferent.receive({id,status:'accepted',revision:2,state:{...after,money:1},lock:{phase:'committed',revision:2}},base).ok,'alternate stage');
+const alt=sameRevisionDifferent.serialize();assert(alt,'alternate journal');
+const denyAlternate=journal.write(staged,alt);assert(!denyAlternate.ok && denyAlternate.error==='invalid_transition','same revision cannot be replaced');
+const differentOffer=new DirectBusinessSyncLab();assert(differentOffer.begin('0123456789abcdef0123456789abcdef',1,base,true),'different offer');
+const otherOffer=differentOffer.serialize();assert(otherOffer,'other offer journal');
+assert(!journal.write(staged,otherOffer).ok,'cannot switch offer while pending');
+const contradiction=barrier.receive({id,status:'accepted',revision:2,state:{...after,money:5},lock:{phase:'committed',revision:2}},base);
+assert(!contradiction.ok && barrier.needsManualRecovery,'contradiction');
+const manual=barrier.serialize();assert(manual && journal.write(staged,manual).ok,'persist manual evidence');
+const readManual=journal.read();assert(readManual.ok && readManual.manual && readManual.raw===manual,'manual detection');
+const restored=new DirectBusinessSyncLab();assert(!restored.restore(manual) && restored.needsManualRecovery && restored.blocked,'manual restore frozen');
+const bad=new DirectBusinessJournalLab(storage,'wss://user:pass@example.test/','alice');assert(!bad.read().ok && !bad.write(null,pending).ok,'invalid identity');
+const deniedClear=journal.write(manual,null);assert(!deniedClear.ok && deniedClear.error==='manual_recovery','cannot clear evidence');
+const deniedOverwrite=journal.write(manual,staged);assert(!deniedOverwrite.ok && deniedOverwrite.error==='manual_recovery','cannot downgrade manual marker');
+const key=[...map.keys()][0];map.set(key,'{broken');
+const corrupt=journal.read();assert(!corrupt.ok && corrupt.error==='invalid_journal','corruption denied');
+assert(!journal.write(null,pending).ok && map.get(key)==='{broken','corruption not silently overwritten');
+console.log('✓ лабораторный журнал прямой сделки: изоляция, восстановление, устаревшая запись и ошибки хранилища');

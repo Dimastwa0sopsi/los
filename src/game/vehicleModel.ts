@@ -142,8 +142,11 @@ export class VehicleModel {
   braking = false;
   /** аварийка */
   hazards = false;
+  private hazardLit = false;
   private hazardMeshes: THREE.Mesh[] = [];
   private tailMeshes: THREE.Mesh[] = [];
+  /** Per-vehicle headlight material; all regular materials are shared by the cache. */
+  private rainbowHeadMaterial: THREE.MeshBasicMaterial | null = null;
   private sirenMeshes: THREE.Mesh[] = [];
   constructor(type: string, color?: string, tuning?: Tuning) {
     this.spec = VEHICLES[type] ?? VEHICLES.lada;
@@ -230,8 +233,19 @@ export class VehicleModel {
     const halfW = this.spec.wid / 2;
     let side: WindowSide = Math.abs(lx) > halfW * 0.62 ? (lx > 0 ? 'left' : 'right') : (lz > 0 ? 'front' : 'rear');
     const fits = (p: GlassPane) => ly >= p.yMin - 0.14 && ly <= p.yMax + 0.16;
-    let p = this.glassPanes.find((g) => !g.broken && g.side === side && fits(g));
-    if (!p) p = this.glassPanes.find((g) => !g.broken && fits(g));
+    let candidates = this.glassPanes.filter((g) => !g.broken && g.side === side && fits(g));
+    // У микроавтобуса несколько отдельных окон на одной стороне. Выбирать
+    // ближайшее к попаданию, а не всегда первое в списке.
+    if (this.spec.body === 'van') candidates = candidates.filter(g => {
+      const local=new THREE.Vector3(lx,ly,lz).applyMatrix4(g.m.clone().invert());
+      return Math.abs(local.x)<=0.5+0.08/g.w && Math.abs(local.y)<=0.5+0.16/g.h;
+    }).sort((a,b)=>{
+      const da=(lx-a.m.elements[12])**2+(lz-a.m.elements[14])**2;
+      const db=(lx-b.m.elements[12])**2+(lz-b.m.elements[14])**2;
+      return da-db;
+    });
+    let p: GlassPane | undefined = candidates[0];
+    if (!p && this.spec.body !== 'van') p = this.glassPanes.find((g) => !g.broken && fits(g));
     if (!p) return null;
     p.broken = true; if (p.mesh) p.mesh.visible = false;
     return p.side;
@@ -239,9 +253,13 @@ export class VehicleModel {
   /** все стёкла целы (для ремонта) */
   repairGlass() {
     for (const p of this.glassPanes) { p.broken = false; if (p.mesh) p.mesh.visible = true; }
+    this.buildGlass();
   }
   private construct() {
-    const brokenSides = new Set(this.glassPanes.filter((p) => p.broken).map((p) => p.side));
+    // Preserve individual damaged panes across a full tuning rebuild, and
+    // detach their old meshes (the shared plane/material must not be disposed).
+    const brokenPanes = this.glassPanes.map(p => p.broken);
+    this.glassGroup.clear();
     this.glassPanes = [];
     this.extraSeats = [];
     const s = this.spec;
@@ -261,7 +279,11 @@ export class VehicleModel {
       sport: { belt: 0.62, cab0: -0.22, cab1: 0.1, hood: 0.38, r: 0.34, clear: 0.2, doors: 2, rearSlope: 0.9, frontSlope: 1.1 },
       van: { belt: 0.45, cab0: -0.5, cab1: 0.32, hood: 0.15, r: 0.36, clear: 0.35, doors: 2, rearSlope: 0, frontSlope: 0.6 },
     };
-    if (big) return this.buildBig(PAINT, DARK, HEAD, TAIL, INT);
+    if (big) {
+      this.buildBig(PAINT, DARK, HEAD, TAIL, INT);
+      this.glassPanes.forEach((p,i) => { p.broken=brokenPanes[i] === true; });
+      return;
+    }
     const c = cfg[s.body] ?? cfg.sedan;
     const r = c.r; this.wheelR = r;
     const clear = c.clear, beltY = H * c.belt;
@@ -296,7 +318,11 @@ export class VehicleModel {
       // открывают вид в салон. Задние стойки и крыша сохраняют форму фургона.
       const roofZ0 = -L * 0.5, roofZ1 = L * 0.34, mid = (beltY + H) / 2;
       this.box(PAINT, 0, H - 0.12, (roofZ0 + roofZ1) / 2, W, 0.24, roofZ1 - roofZ0);
-      this.box(PAINT, 0, mid, -L / 2 + 0.06, W, H - beltY, 0.12);
+      // Рамка задних окон вместо сплошной панели под прозрачным стеклом.
+      const rear = -L / 2 + 0.06, rearLow = beltY + 0.3, rearHigh = H - 0.24;
+      this.box(PAINT, 0, (beltY + rearLow) / 2, rear, W, rearLow - beltY, 0.12);
+      for (const side of [-1, 1]) this.box(PAINT, side * (W / 2 - 0.07), (rearLow + rearHigh) / 2, rear, 0.14, rearHigh - rearLow, 0.12);
+      this.box(PAINT, 0, (rearLow + rearHigh) / 2, rear, 0.08, rearHigh - rearLow, 0.12);
       for (const side of [-1, 1]) {
         const xx = side * (W / 2 - 0.07);
         this.box(PAINT, xx, beltY + 0.15, -L * 0.08, 0.14, 0.3, L * 0.84);
@@ -405,8 +431,14 @@ export class VehicleModel {
     } else {
       this.box(PAINT, 0, H - 0.03, -L * 0.08, W, 0.06, L * 0.84);
       this.glassPane(0, beltY + 0.05, L * 0.47, H - 0.15, L * 0.34, W - 0.2);
-      for (const sx of [1, -1]) { this.sideGlass(sx * (W / 2 + 0.01), beltY + 0.15, H - 0.25, L * 0.18, L * 0.33); this.sideGlass(sx * (W / 2 + 0.01), beltY + 0.4, H - 0.3, -L * 0.3, L * 0.1); }
-      this.box('c:#111', 0, (beltY + H) / 2, L * 0.34, W - 0.02, 0.06, 0.06);
+      // Каждое окно помещается между стойками и над нижней перемычкой.
+      const posts=[-L * 0.46, -L * 0.31, -L * 0.08, L * 0.12, L * 0.32];
+      for (const sx of [1, -1]) for (let i=0;i<posts.length-1;i++)
+        this.sideGlass(sx * (W / 2 + 0.012), beltY + 0.31, H - 0.25, posts[i]+0.06, posts[i+1]-0.06);
+      const rearEdge=W/2-0.14, rearWindowWidth=rearEdge-0.04-0.02;
+      for (const sx of [-1,1]) this.glassPane(sx*(rearEdge+0.04)/2,beltY+0.31,-L/2-0.005,H-0.25,-L/2-0.005,rearWindowWidth);
+      // Нижняя кромка лобового, а не поперечная полоса посреди стекла.
+      this.box('c:#111', 0, beltY + 0.05, L * 0.47 + 0.01, W - 0.2, 0.05, 0.04);
     }
     // капот / багажник
     this.part('hood');
@@ -455,7 +487,8 @@ export class VehicleModel {
       this.box('c:#141416', sx * W * 0.38, bodyTop - 0.1, -L / 2 - 0.005, W * 0.19, 0.12, 0.04); // корпус фонаря
       this.box(TAIL, sx * W * 0.38, bodyTop - 0.1, -L / 2 - 0.02, W * 0.18, 0.1, 0.04);
       // повторители поворота на крыле и катафоты в бампере
-      this.box('glow:#f59e0b', sx * (W / 2 + 0.02), beltY - 0.22, z1 - 0.3, 0.02, 0.05, 0.11);
+      this.box('vehicle:hazard', sx * (W / 2 + 0.02), beltY - 0.22, z1 - 0.3, 0.02, 0.05, 0.11);
+      this.box('vehicle:hazard', sx * W * 0.41, bodyTop - 0.1, -L / 2 - 0.045, W * 0.08, 0.08, 0.02);
       this.box(TAIL, sx * W * 0.33, clear + 0.14, -L / 2 - 0.14, W * 0.1, 0.04, 0.02);
     }
     if (ev) { this.box(HEAD, 0, bodyTop - 0.08, L / 2 + 0.005, W * 0.35, 0.025, 0.04); this.box(TAIL, 0, bodyTop - 0.1, -L / 2 - 0.005, W * 0.8, 0.03, 0.04); }
@@ -623,7 +656,7 @@ export class VehicleModel {
     for (const zz of wz) for (const sx of [1, -1]) this.addWheel(sx * (W / 2 - 0.12), r, zz, r, 0.24, zz > 0);
     // неон
     this.addNeon(W, L);
-    for (const p of this.glassPanes) if (brokenSides.has(p.side)) p.broken = true;
+    this.glassPanes.forEach((p,i) => { p.broken=brokenPanes[i] === true; });
   }
   private buildBig(PAINT: string, DARK: string, HEAD: string, TAIL: string, INT: string) {
     const s = this.spec, L = s.len, W = s.wid, H = s.hei;
@@ -647,6 +680,12 @@ export class VehicleModel {
       this.part('chassis', false);
       this.box(PAINT, 0, (roof + H) / 2, 0, W, H - roof, L);
       this.box(PAINT, 0, (belt + roof) / 2, -L / 2 + 0.18, W, roof - belt, 0.36);
+      // Передняя стенка под лобовым соединяет пол, фары и бампер;
+      // выше оставляем проём и две стойки, а не сплошной блок за стеклом.
+      this.box(PAINT, 0, (0.56 + belt) / 2, L / 2 - 0.07, W, belt - 0.56, 0.14);
+      for (const sx of [-1,1]) this.box(PAINT, sx * (W / 2 - 0.06), (belt + roof) / 2, L / 2 - 0.06, 0.12, roof - belt, 0.12);
+      this.box('c:#16191d', 0, belt + 0.025, L / 2 + 0.035, W - 0.2, 0.05, 0.04);
+      for (const sx of [-1,1]) this.box('c:#111114', sx * W * 0.2, belt + 0.12, L / 2 + 0.045, W * 0.28, 0.035, 0.035, 0, 0, sx * 0.12);
       for (const sx of [1, -1]) {
         this.box('GLASSBUS', sx * (W / 2 + 0.03), (belt + roof) / 2, -0.4, 0.02, roof - belt - 0.04, L - 2.2);
         for (let i = 0; i < 7; i++) this.box(PAINT, sx * (W / 2 - 0.05), (belt + roof) / 2, -L / 2 + 1 + i * 1.45, 0.1, roof - belt, 0.08);
@@ -743,7 +782,12 @@ export class VehicleModel {
     }
     this.part('bumperF'); this.box('c:#333', 0, 0.55, L / 2 + 0.08, W + 0.04, 0.3, 0.16);
     this.part('lightsF', false);
-    for (const sx of [1, -1]) { this.box(HEAD, sx * W * 0.38, 0.85, L / 2 + 0.03, 0.35, 0.18, 0.04); this.box(TAIL, sx * W * 0.4, 0.9, -L / 2 - 0.02, 0.3, 0.18, 0.04); }
+    for (const sx of [1, -1]) {
+      this.box(HEAD, sx * W * 0.38, 0.85, L / 2 + 0.03, 0.35, 0.18, 0.04);
+      this.box(TAIL, sx * W * 0.4, 0.9, -L / 2 - 0.02, 0.3, 0.18, 0.04);
+      this.box('vehicle:hazard', sx * W * 0.45, 0.7, L / 2 + 0.1, 0.16, 0.10, 0.03);
+      this.box('vehicle:hazard', sx * W * 0.45, 0.7, -L / 2 - 0.15, 0.16, 0.10, 0.03);
+    }
     for (const sx of [1, -1]) { this.part('mirror' + (sx > 0 ? 'L' : 'R')); this.box('c:#111', sx * (W / 2 + 0.2), H * 0.65, L / 2 - 0.3, 0.06, 0.4, 0.2); }
     this.part('bumperR'); this.box('c:#333', 0, 0.55, -L / 2 - 0.06, W, 0.25, 0.12);
     // доп. детали шасси: топливный бак, ресиверы, брызговики, ступеньки, задний брус
@@ -854,7 +898,7 @@ export class VehicleModel {
       this.add(PAINT, profile('mototail', [[-0.5, 0], [-0.5, 0.7], [0.5, 1], [0.5, 0]]), M(0, 0.76, -0.62, 0, 0.22, 0.14, 0.42));
     }
     this.box('glow:#ff1a1a', 0, seatY, zr - 0.1, cruiser ? 0.18 : 0.13, 0.05, 0.03);
-    for (const sx of [1, -1]) this.box('glow:#f59e0b', sx * 0.17, seatY - 0.02, zr - 0.04, 0.05, 0.04, 0.03);
+    for (const sx of [1, -1]) this.box('vehicle:hazard', sx * 0.17, seatY - 0.02, zr - 0.04, 0.05, 0.04, 0.03);
     this.box('c:#f1f1f1', 0, r + 0.24, zr - 0.14, 0.16, 0.09, 0.01, 0.35);  // номер
     this.box(BLK, 0, r + 0.3, zr - 0.06, 0.05, 0.12, 0.05, 0.6);
     // ---- выхлоп ----
@@ -899,6 +943,7 @@ export class VehicleModel {
     this.box('glow:#7dd3fc', 0, barY + 0.05, barZ - 0.07, 0.08, 0.02, 0.04);
     // ---- свет ----
     this.part('lightsF', false);
+    for (const sx of [-1,1]) this.box('vehicle:hazard',sx*.18,seatY-.06,zf+.15,.06,.04,.03);
     if (sport) {
       for (const sx of [1, -1]) this.box('HEAD', sx * 0.07, seatY - 0.02, zf + 0.0, 0.09, 0.05, 0.04, -0.5);
     } else if (enduro) {
@@ -1073,7 +1118,7 @@ export class VehicleModel {
     if (k === 'PAINT') return 'paint:' + (this.tuning.paint ?? this.color);
     if (k === 'GLASS') return 'glass:' + (0.35 + this.tuning.tint * 0.2).toFixed(2);
     if (k === 'GLASSBUS') return 'glass:0.6';
-    if (k === 'HEAD') return 'glow:' + (this.tuning.rainbow ? '#ff00e5' : this.lightsOn ? '#ffffff' : this.tuning.lights === '#fff8e0' ? '#e8e4cf' : this.tuning.lights);
+    if (k === 'HEAD') return this.tuning.rainbow ? 'vehicle:rainbow-head' : 'glow:' + (this.lightsOn ? this.tuning.lights : '#e8e4cf');
     if (k === 'SIREN_R') return 'glow:#ef4444';
     if (k === 'SIREN_B') return 'glow:#3b82f6';
     if (k === 'TRIM') return 'c:#222';
@@ -1102,6 +1147,7 @@ export class VehicleModel {
   rebuild() {
     for (const m of this.meshes) { this.body.remove(m); m.geometry.dispose(); }
     this.meshes = [];
+    this.rainbowHeadMaterial?.dispose(); this.rainbowHeadMaterial = null;
     this.clearTrunkPivot();
     const b = new Batcher();
     for (const p of this.parts) if (p.attached) {
@@ -1121,10 +1167,17 @@ export class VehicleModel {
       } else for (const it of p.items) b.add(this.resolveMat(it.mat), it.tpl, it.m);
     }
     const ms = b.build({ cast: true });
-    for (const m of ms) { this.body.add(m); this.meshes.push(m); }
+    for (const m of ms) {
+      if (m.userData.matKey === 'vehicle:rainbow-head') {
+        this.rainbowHeadMaterial = (m.material as THREE.MeshBasicMaterial).clone();
+        m.material = this.rainbowHeadMaterial;
+      }
+      this.body.add(m); this.meshes.push(m);
+    }
     this.sirenMeshes = ms.filter((m) => m.userData.matKey === 'glow:#ef4444' || m.userData.matKey === 'glow:#3b82f6');
     this.tailMeshes = ms.filter((m) => m.userData.matKey === 'glow:#ff1a1a');
-    this.hazardMeshes = ms.filter((m) => m.userData.matKey === 'glow:#f59e0b');
+    this.hazardMeshes = ms.filter((m) => m.userData.matKey === 'vehicle:hazard');
+    for (const m of this.hazardMeshes) m.visible = this.hazards && this.hazardLit;
     this.applyBrakeMat();
     this.bodyBaseY = this.spec.body === 'heli' || this.spec.body === 'combine' || this.spec.body === 'moto' || this.spec.body === 'scooter' ? 0 : this.tuning.clearance * 0.06;
     this.applyLift();
@@ -1141,11 +1194,13 @@ export class VehicleModel {
     }
   }
   setLights(on: boolean) { if (on !== this.lightsOn) { this.lightsOn = on; this.rebuild(); } }
+  /** Match the beam to the current animated or selected headlight colour. */
+  headlightColor(): THREE.Color | string { return this.tuning.rainbow && this.rainbowHeadMaterial ? this.rainbowHeadMaterial.color : this.tuning.lights; }
   /** включить/выключить стоп-сигналы (ярче обычных габаритов) */
   setBrake(on: boolean) { if (on !== this.braking) { this.braking = on; this.applyBrakeMat(); } }
-  setHazard(on: boolean) { this.hazards = on; for (const m of this.hazardMeshes) m.visible = on; }
+  setHazard(on: boolean) { this.hazards = on; this.hazardLit = on; for (const m of this.hazardMeshes) m.visible = this.hazardLit; }
   /** мигание аварийки (вызывать каждый кадр) */
-  updateHazard(t: number) { if (!this.hazards) return; const v = Math.floor(t * 2.2) % 2 === 0; for (const m of this.hazardMeshes) m.visible = v; }
+  updateHazard(t: number) { if (!this.hazards) return; this.hazardLit = Math.floor(t * 2.2) % 2 === 0; for (const m of this.hazardMeshes) m.visible = this.hazardLit; }
   private applyBrakeMat() {
     const key = this.braking ? 'glow:#ff5a3c' : 'glow:#ff1a1a';
     const m = mat(key);
@@ -1203,11 +1258,7 @@ export class VehicleModel {
   updateRainbow(t: number) {
     if (!this.tuning.rainbow) return;
     const hue = (t * 0.25) % 1;
-    const col = new THREE.Color().setHSL(hue, 1, 0.6);
-    for (const mesh of this.meshes) {
-      const mat = mesh.material as THREE.MeshBasicMaterial & { color?: THREE.Color };
-      if (mat && mat.color && (mat as unknown as { isMeshBasicMaterial?: boolean }).isMeshBasicMaterial) mat.color.copy(col);
-    }
+    this.rainbowHeadMaterial?.color.setHSL(hue, 1, 0.6);
   }
   private syncSubwooferModel() {
     if(this.subwooferModel){this.subwooferModel.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh)m.geometry.dispose();});this.subwooferModel.removeFromParent();this.subwooferModel=null;}
@@ -1311,5 +1362,5 @@ export class VehicleModel {
     for (const w of this.frontWheels) w.rotation.y = -steer * 0.5;
     if (this.steerHandle) this.steerHandle.rotation.z = -steer;
   }
-  dispose() { this.setSideText(''); this.clearTrunkPivot(); for (const m of this.meshes) m.geometry.dispose(); if(this.subwooferModel){this.subwooferModel.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh)m.geometry.dispose();});this.subwooferModel.removeFromParent();this.subwooferModel=null;} for (const p of [this.plate, this.frontPlate]) if (p) { p.geometry.dispose(); (p.material as THREE.Material).dispose(); } this.plateTexture?.dispose(); this.group.parent?.remove(this.group); }
+  dispose() { this.setSideText(''); this.clearTrunkPivot(); this.rainbowHeadMaterial?.dispose(); this.rainbowHeadMaterial = null; for (const m of this.meshes) m.geometry.dispose(); if(this.subwooferModel){this.subwooferModel.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh)m.geometry.dispose();});this.subwooferModel.removeFromParent();this.subwooferModel=null;} for (const p of [this.plate, this.frontPlate]) if (p) { p.geometry.dispose(); (p.material as THREE.Material).dispose(); } this.plateTexture?.dispose(); this.group.parent?.remove(this.group); }
 }

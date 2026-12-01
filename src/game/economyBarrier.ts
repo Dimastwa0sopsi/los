@@ -6,10 +6,24 @@
 export interface EconomyRequest { requestId: string; revision: number; action: string; payload: unknown }
 export interface EconomyReceipt { ok: boolean; requestId?: string; revision?: number; state?: unknown; error?: string; committed?: boolean }
 export interface EconomyRecovery { ok: boolean; requestId?: string; outcome?: 'committed' | 'cancelled'; revision?: number; committedRevision?: number; state?: unknown; error?: string }
-type Pending = { request: EconomyRequest; baseJson: string; requiredRevision: number; accepted?: { json: string; revision: number } };
+type Pending = { request: EconomyRequest; baseJson: string; requiredRevision: number; inconsistent?:boolean; accepted?: { json: string; revision: number; outcome:'committed'|'cancelled'; committedRevision?:number } };
 export class EconomyBarrier {
   private pending: Pending | null = null;
   get blocked() { return this.pending !== null; }
+  /** Reject reordered or contradictory replies even without a notification. */
+  private stage(p:Pending, json:string, revision:number, outcome:'committed'|'cancelled', committedRevision?:number): string | null {
+    if(p.inconsistent)return 'inconsistent_receipt';
+    const previous=p.accepted;
+    if(previous){
+      if(revision<previous.revision)return 'newer_snapshot_required';
+      if(outcome!==previous.outcome || (revision===previous.revision && json!==previous.json) ||
+         (committedRevision!==undefined && previous.committedRevision!==undefined && committedRevision!==previous.committedRevision)) {
+        p.inconsistent=true;return 'inconsistent_receipt';
+      }
+    }
+    p.accepted={json,revision,outcome,committedRevision:committedRevision ?? previous?.committedRevision};
+    return null;
+  }
   /** Caller must flush and acknowledge the normal save queue first. */
   begin(request: EconomyRequest, saved: boolean, currentState: unknown): boolean {
     if (this.pending || !saved || !/^[a-zA-Z0-9-]{16,80}$/.test(request.requestId) ||
@@ -42,7 +56,8 @@ export class EconomyBarrier {
       if (JSON.stringify(currentState) !== pending.baseJson) return {ok:false,error:'local_changed'};
       const json = JSON.stringify(receipt.state);
       const state = JSON.parse(json) as unknown;
-      pending.accepted = {json,revision:receipt.revision!};
+      const error=this.stage(pending,json,receipt.revision!,'committed');
+      if(error)return {ok:false,error};
       // Caller installs synchronously before unfreezing. Release is explicit.
       return {ok:true,state,revision:receipt.revision!};
     } catch { return {ok:false,error:'invalid_state'}; }
@@ -60,7 +75,8 @@ export class EconomyBarrier {
     try {
       if (JSON.stringify(currentState)!==pending.baseJson) return {ok:false,error:'local_changed'};
       const json=JSON.stringify(receipt.state), state=JSON.parse(json) as unknown;
-      pending.accepted={json,revision:receipt.revision!};
+      const error=this.stage(pending,json,receipt.revision!,receipt.outcome,receipt.outcome==='committed'?receipt.committedRevision:undefined);
+      if(error)return {ok:false,error};
       return {ok:true,state,revision:receipt.revision!,outcome:receipt.outcome};
     } catch { return {ok:false,error:'invalid_state'}; }
   }
@@ -68,7 +84,7 @@ export class EconomyBarrier {
    * A rejected request needs a separate recovery/cancellation workflow. */
   installed(requestId: string, installedState: unknown, revision: number): boolean {
     const pending = this.pending;
-    if (!pending?.accepted || pending.request.requestId !== requestId || pending.accepted.revision !== revision || revision < pending.requiredRevision) return false;
+    if (!pending?.accepted || pending.inconsistent || pending.request.requestId !== requestId || pending.accepted.revision !== revision || revision < pending.requiredRevision) return false;
     try { if (JSON.stringify(installedState) !== pending.accepted.json) return false; } catch { return false; }
     this.pending = null; return true;
   }

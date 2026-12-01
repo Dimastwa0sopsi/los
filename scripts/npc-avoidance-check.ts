@@ -34,7 +34,7 @@ const n=L.nodes.find(n=>n.gi===3 && n.gj===6 && !n.dead)!;const edge=L.adj[n.id]
 // участок проезжается, затем водитель останавливается.
 {
  const isolated={...L,adj:L.adj.map((links,i)=>i===b.id?[]:links)};
- const make=()=>({x:n.x,z:n.z,heading:Math.atan2(b.x-n.x,b.z-n.z),speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
+ const make=()=>({x:n.x,y:0,z:n.z,heading:Math.atan2(b.x-n.x,b.z-n.z),speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
  const cx:AICtx={L:isolated,vehicles:[],player:{x:1e6,z:1e6,inVehicle:null},lightState:()=> 'green',rand:()=>.5};
  const v=make(),ai=new AIDriver();ai.mode='wander';ai.route=[n.id,b.id];
  ai.step(v,1/30,cx);assert.equal(ai.mode,'route','водитель должен проехать остаток маршрута');
@@ -45,8 +45,42 @@ const n=L.nodes.find(n=>n.gi===3 && n.gj===6 && !n.dead)!;const edge=L.adj[n.id]
  const broken=new AIDriver();broken.mode='wander';broken.route=[b.id];broken.step(make(),.1,{...cx,L:bad});assert.equal(broken.mode,'idle');
  console.log('✓ NPC-транспорт: изолированный и повреждённый узел не ломают маршрут');
 }
+// Повреждённый маршрут не должен бросать исключение, вести по чужому ребру
+// или сообщать службам о прибытии. Проверяем текущий и следующий участок.
+{
+ const heading=Math.atan2(b.x-n.x,b.z-n.z);
+ const make=()=>({x:n.x,y:0,z:n.z,heading,speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
+ const missingEdge={...L,edges:L.edges.map((e,i)=>i===edge.e?undefined:e)} as unknown as typeof L;
+ const wrongEdge={...L,edges:L.edges.map((e,i)=>i===edge.e?{...e,a:999999}:e)};
+ const zeroWidth={...L,edges:L.edges.map((e,i)=>i===edge.e?{...e,w:0}:e)};
+ const missingLink={...L,adj:L.adj.map((links,i)=>i===n.id?links.filter(l=>l.n!==b.id):links)};
+ const samePosition={...L,nodes:L.nodes.map((node,i)=>i===b.id?{...node,x:n.x,z:n.z}:node)};
+ const invalidPosition={...L,nodes:L.nodes.map((node,i)=>i===b.id?{...node,x:NaN}:node)};
+ for(const [world,route] of [[missingEdge,[n.id,b.id]],[wrongEdge,[n.id,b.id]],[zeroWidth,[n.id,b.id]],
+   [missingLink,[n.id,b.id]],[samePosition,[n.id,b.id]],[invalidPosition,[n.id,b.id]],
+   [L,[n.id,999999]],[L,[n.id,b.id,999999]]] as const){
+  const ai=new AIDriver();ai.mode='route';ai.route=[...route];let arrivals=0;ai.onArrive=()=>{arrivals++;};
+  const v=make(),cx:AICtx={L:world,vehicles:[v],player:{x:1e6,z:1e6,inVehicle:null},lightState:()=> 'green',rand:()=>.5};
+  const r=ai.step(v,1/30,cx);assert.equal(r.target,0);assert.equal(ai.mode,'idle');assert.equal(arrivals,0);assert(!ai.arrived);
+ }
+ // A broken duplicate adjacency before a valid one must not hide the real edge.
+ const mixed={...L,adj:L.adj.map((links,i)=>i===n.id?[{n:b.id,e:999999},...links]:links)};
+ const v=make(),ai=new AIDriver();ai.mode='route';ai.route=[n.id,b.id];ai.obeyLights=false;
+ const ctx:AICtx={L:mixed,vehicles:[v],player:{x:1e6,z:1e6,inVehicle:null},lightState:()=> 'green',rand:()=>.5};
+ assert(ai.step(v,1/30,ctx).target>0 && ai.mode==='route','valid edge hidden by broken duplicate');
+ // The planner must reject bad links before a service begins driving, and
+ // must still find a valid duplicate after a broken adjacency entry.
+ const planned=new AIDriver();
+ assert.equal(planned.setRoute(mixed,n.id,b.id,null),true);
+ assert.deepEqual(planned.route,[n.id,b.id]);
+ const blocked={...L,adj:L.adj.map((links,i)=>i===n.id?links.map(l=>({...l,e:999999})):links)};
+ const failed=new AIDriver();let failedArrival=0;failed.onArrive=()=>failedArrival++;
+ assert.equal(failed.setRoute(blocked,n.id,b.id,null),false);
+ assert.equal(failedArrival,0);assert.equal(failed.arrived,false);
+ console.log('✓ NPC-транспорт безопасно останавливается при повреждённых участках без ложного прибытия');
+}
 const heading=Math.atan2(b.x-n.x,b.z-n.z), fx=Math.sin(heading),fz=Math.cos(heading);
-const vehicle=()=>({x:n.x,z:n.z,heading,speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
+const vehicle=()=>({x:n.x,y:0,z:n.z,heading,speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
 function target(pedestrians:{x:number;z:number}[]){const v=vehicle(),ai=new AIDriver();ai.route=[n.id,edge.n];ai.mode='route';ai.obeyLights=false;const ctx:AICtx={L,vehicles:[v],player:{x:1e6,z:1e6,inVehicle:null},lightState:()=> 'green',rand:()=>0.5,pedestrians};return ai.step(v,1/30,ctx).target;}
 assert(target([{x:n.x+fx*5,z:n.z+fz*5}])<target([]),'водитель не тормозит перед пешеходом');
 console.log('✓ NPC: обход препятствия, стоящей машины, игрока и пешехода; водитель тормозит перед пешеходом');
@@ -74,7 +108,7 @@ console.log('✓ припаркованные легковые и грузови
 // запрещают манёвр; внезапная опасность на встречной полосе вызывает тормоз.
 {
  const a=L.nodes.find(n=>n.gi===2&&n.gj===2)!, b=L.nodes.find(n=>n.gi===3&&n.gj===2)!, c=L.nodes.find(n=>n.gi===4&&n.gj===2)!;
- const makeCar=(x:number,z:number,heading=Math.PI/2)=>({x,z,heading,speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
+ const makeCar=(x:number,z:number,heading=Math.PI/2)=>({x,y:0,z,heading,speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
  const setup=(parkHeading:number,parkSide:number)=>{
   const v=makeCar(a.x+4,a.z+3), parked=makeCar(a.x+25,a.z+parkSide,parkHeading);v.speed=6;
   const ai=new AIDriver();ai.route=[a.id,b.id,c.id];ai.mode='route';ai.obeyLights=false;
@@ -121,6 +155,24 @@ console.log('✓ припаркованные легковые и грузови
   ai.step(v,.5,cx);
   if(blocked) assert(Math.abs((ai as any).passingOffset)<.01,'начал манёвр сквозь препятствие');
   else assert((ai as any).passingOffset<-.1,'высокое или удалённое препятствие ошибочно запретило объезд');
+ }
+ // Проверка препятствий относительно уровня машины, в том числе на мосту.
+ for(const [y0,y1,blocked] of [[5,8,true],[0,3,false],[8,9,false]] as const) {
+  const {v,ai,cx}=setup(Math.PI/2,3);v.y=5;
+  const lane=(ai as any).lanePt(L,a.id,b.id,false);
+  cx.col=new Collision([{x0:v.x+7,x1:v.x+8,z0:lane.z-2.4,z1:lane.z-2.1,y0,y1}]);
+  ai.step(v,.5,cx);
+  if(blocked) assert(Math.abs((ai as any).passingOffset)<.01,'объезд сквозь стену на уровне моста');
+  else assert((ai as any).passingOffset<-.1,'стена другого уровня запретила объезд на мосту');
+ }
+ for(const [y0,y1,blocked] of [[5,8,true],[0,3,false],[8,9,false]] as const) {
+  const {v,ai,cx}=setup(Math.PI/2,3);v.y=5;cx.vehicles=[v];
+  const lane=(ai as any).lanePt(L,a.id,b.id,false);
+  v.z=lane.z-4.5;(ai as any).passingOffset=-4.5;(ai as any).passingT=0;
+  cx.col=new Collision([{x0:v.x-.25,x1:v.x+.25,z0:lane.z-2.4,z1:lane.z-2.1,y0,y1}]);
+  ai.step(v,.1,cx);
+  if(blocked) assert.equal((ai as any).passingOffset,-4.5,'возврат сквозь стену на мосту');
+  else assert((ai as any).passingOffset>-4.5,'стена другого уровня запретила возврат на мосту');
  }
  {
   const {v,ai,cx}=setup(Math.PI/2,3);
@@ -175,7 +227,7 @@ console.log('✓ припаркованные легковые и грузови
  const edge=L.edges.find(e=>e.kind==='village' && e.w===8 && Math.hypot(L.nodes[e.a].x-L.nodes[e.b].x,L.nodes[e.a].z-L.nodes[e.b].z)>90)!;
  assert(edge,'нет тестовой деревенской дороги');
  const a=L.nodes[edge.a],b=L.nodes[edge.b],length=Math.hypot(b.x-a.x,b.z-a.z),ux=(b.x-a.x)/length,uz=(b.z-a.z)/length,nx=-uz,nz=ux,heading=Math.atan2(ux,uz);
- const make=(f:number,s:number)=>({x:a.x+ux*f+nx*s,z:a.z+uz*f+nz*s,heading,speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
+ const make=(f:number,s:number)=>({x:a.x+ux*f+nx*s,y:0,z:a.z+uz*f+nz*s,heading,speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}}) as any;
  const sim=(start:number,parkAt:number,wide=false)=>{
   const v=make(start,2.1),p=make(parkAt,2.1);if(wide)v.spec={...v.spec,wid:4};v.speed=5;
   const ai=new AIDriver();ai.route=[a.id,b.id];ai.mode='route';ai.obeyLights=false;
@@ -210,7 +262,7 @@ console.log('✓ припаркованные легковые и грузови
   for(const kind of ['pedestrian','vehicle'] as const) for(const side of [0,-distance/2,-distance,8]) {
    const ai=new AIDriver();ai.route=[from,to];ai.mode='route';ai.obeyLights=false;
    const lane=(ai as any).lanePt(L,from,to,false);
-   const v={x:lane.x+ux*10+nx*-distance,z:lane.z+uz*10+nz*-distance,heading:Math.atan2(ux,uz),speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}} as any;
+   const v={x:lane.x+ux*10+nx*-distance,y:0,z:lane.z+uz*10+nz*-distance,heading:Math.atan2(ux,uz),speed:0,steer:0,rpm:0,shock:0,spec:{maxSpeed:28,accel:3.2,len:4.4,wid:1.9},model:{group:{visible:true}}} as any;
    const x=lane.x+ux*13+nx*side,z=lane.z+uz*13+nz*side;
    const cx:AICtx={L,vehicles:[v],player:{x:1e6,z:1e6,inVehicle:null},lightState:()=> 'green',rand:()=>.5};
    if(kind==='pedestrian')cx.pedestrians=[{x,z}];else cx.vehicles.push({...v,x,z,spec:{...v.spec},model:{group:{visible:true}}});

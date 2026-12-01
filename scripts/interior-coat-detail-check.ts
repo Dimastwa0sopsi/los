@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { coatHooks, noticeBoard, posterRow, mirrorPanel, chalkboard } from '../src/game/interiorDetail';
+import { coatHooks, noticeBoard, posterRow, mirrorPanel, chalkboard, serviceDoor, fireHose } from '../src/game/interiorDetail';
 import type { IB } from '../src/game/interiors';
 
 for (const angle of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
@@ -30,6 +30,34 @@ for (const angle of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
     assert.equal(paper[7], false);
   }
   assert.equal(signs.length, 1);
+  assert.ok(Number(signs[0][1]) * Math.sin(angle) + Number(signs[0][3]) * Math.cos(angle) > .05, 'надпись должна быть перед стеной');
+}
+for (const angle of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
+  const boxes: unknown[][] = [], planes: unknown[][] = [];
+  const ib = { f: (...args: unknown[]) => boxes.push(args), plane: (...args: unknown[]) => planes.push(args), doors: 0 } as unknown as IB;
+  serviceDoor(ib, 0, 0, angle, 'СЛУЖЕБНОЕ');
+  const facing = (a: unknown[]) => Number(a[1])*Math.sin(angle)+Number(a[3])*Math.cos(angle);
+  const handle=boxes.find(a=>a[0]==='chrome')!, detail=boxes.find(a=>a[0]==='c:#18181b')!;
+  assert.ok(facing(handle)>.06,'ручка должна быть перед дверью');
+  assert.ok(facing(detail)>.04,'деталь должна быть перед дверью');
+  assert.ok(facing(planes[0])>.06,'табличка должна смотреть внутрь');
+  assert.equal(ib.doors,1);
+  assert.ok(boxes.every(a=>a[7]===false),'служебная дверь не перекрывает проход');
+}
+for (const angle of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
+  const boxes: unknown[][] = [], planes: unknown[][] = [];
+  const ib = { f: (...args: unknown[]) => boxes.push(args), plane: (...args: unknown[]) => planes.push(args) } as unknown as IB;
+  fireHose(ib, 0, 0, angle);
+  const facing = (a: unknown[]) => Number(a[1])*Math.sin(angle)+Number(a[3])*Math.cos(angle);
+  const front = facing(boxes[0])+.08;
+  assert(boxes.slice(1).every(a=>facing(a)-.01>front),'белые вставки должны быть перед шкафом');
+  assert(facing(planes[0])>front,'табличка должна быть перед стеной и шкафом');
+  const brackets=boxes.slice(3);assert.equal(brackets.length,2);
+  for(const bracket of brackets){
+    assert(Math.abs(Number(bracket[2])-(Number(boxes[0][2])+Number(boxes[0][5])))<1e-9,'крепление должно касаться шкафа');
+    assert(Math.abs(Number(bracket[2])+Number(bracket[5])-(Number(planes[0][2])-Number(planes[0][5])/2))<1e-9,'крепление должно касаться таблички');
+  }
+  assert(boxes.every(a=>a[7]===false));
 }
 for (const angle of [0, Math.PI / 2, -Math.PI / 2, Math.PI]) {
   const paintings: unknown[][] = [], boxes: unknown[][] = [];

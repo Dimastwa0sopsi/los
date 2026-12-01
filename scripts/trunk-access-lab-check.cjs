@@ -32,6 +32,12 @@ const {createTrunkAccessLab,MAX_AGE_MS}=require('../server/trunk-access-lab.cjs'
   check(c=>c.vehicle.heading=NaN,'invalid');
   assert.equal((await accounts.login('alice','password-for-testing')).state.inventory.water,10,'отказы не перемещают предметы');
   reset();
+  assert.deepEqual(lab.inspect('alice','car1'),{ok:true,uid:'car1',trunk:{},count:0});
+  context.vehicle.owner='bob';assert.equal(lab.inspect('alice','car1').error,'not_owned');
+  reset();context.player.z=30;assert.equal(lab.inspect('alice','car1').error,'too_far');
+  reset();context.vehicle.open=false;assert.equal(lab.inspect('alice','car1').error,'closed');
+  assert.equal(lab.inspect('ALICE','car1').error,'invalid_actor');
+  reset();
   db.exec("CREATE TRIGGER fail_trunk_receipt BEFORE INSERT ON trunk_receipts_lab BEGIN SELECT RAISE(ABORT,'receipt failed'); END");
   assert.throws(attempt,/receipt failed/);assert.equal((await accounts.login('alice','password-for-testing')).state.inventory.water,10);
   db.exec('DROP TRIGGER fail_trunk_receipt');

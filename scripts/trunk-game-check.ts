@@ -19,6 +19,9 @@ g.sellVehicle(owned.uid);assert.equal(state.vehicles.length,1);assert(message.in
 g.sellCarCmd('');assert.equal(state.vehicles.length,1);
 g.listCar(owned.uid,0,100);assert.equal(state.vehicles.length,1);assert.equal(state.listings?.length ?? 0,0);
 g.online=true;assert(!g.transferSoloTrunk(owned.uid,'water',1,'take'));g.online=false;
+// Сетевой/чужой объект с таким же uid не получает доступ к вещам владельца.
+const realOwned=v.owned;v.owned={...owned};assert.equal(g.nearbyTrunkVehicle(),undefined);assert(!g.transferSoloTrunk(owned.uid,'water',1,'take'));v.owned=realOwned;
+state.vehicles.push({...owned});assert.equal(g.nearbyTrunkVehicle(),undefined);state.vehicles.pop();
 g.pz=100;assert(!g.transferSoloTrunk(owned.uid,'water',1,'take'));g.pz=-spec.len/2;
 const before=JSON.stringify(state);(globalThis as any).localStorage={setItem:()=>{throw Error('quota');}};
 assert(!g.transferSoloTrunk(owned.uid,'water',1,'take'));assert.equal(JSON.stringify(state),before);

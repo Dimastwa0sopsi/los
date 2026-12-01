@@ -10,7 +10,9 @@ export function parseOfflineVehicles(raw:unknown,ground:(x:number,z:number)=>num
   for(const item of entry.vehicles){
    if(!Array.isArray(item)||item.length!==8)continue;
    let y=item[4];
-   if(y===null){if(typeof item[3]!=='number'||!Number.isFinite(item[3])||typeof item[5]!=='number'||!Number.isFinite(item[5]))continue;y=ground(item[3],item[5]);}
+   // Reject out-of-world coordinates before querying the collision grid. Very
+   // large finite numbers can otherwise make its integer cell loop stall.
+   if(y===null){if(typeof item[3]!=='number'||!Number.isFinite(item[3])||Math.abs(item[3])>20000||typeof item[5]!=='number'||!Number.isFinite(item[5])||Math.abs(item[5])>20000)continue;y=ground(item[3],item[5]);}
    if(typeof y!=='number'||!Number.isFinite(y)||y< -100||y>1000)continue;
    rows.push([item[0],item[1],item[2],item[3],y,item[5],item[6],item[7]]);
   }

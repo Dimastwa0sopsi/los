@@ -29,6 +29,10 @@ function createBusinessStore(db, catalogue) {
   CREATE TABLE IF NOT EXISTS business_requests (
     actor TEXT NOT NULL, request_id TEXT NOT NULL, payload TEXT NOT NULL, result TEXT NOT NULL,
     PRIMARY KEY(actor,request_id)
+  );
+  CREATE TABLE IF NOT EXISTS business_request_cancellations (
+    actor TEXT NOT NULL, request_id TEXT NOT NULL, payload TEXT NOT NULL,
+    PRIMARY KEY(actor,request_id)
   );`);
   const history = createRevisionHistory(db);
   const getAccount = db.prepare('SELECT login_key,state_json,revision FROM accounts WHERE login_key=?');
@@ -37,6 +41,8 @@ function createBusinessStore(db, catalogue) {
   const getDelivery = db.prepare('SELECT * FROM business_deliveries WHERE id=?');
   const reqGet = db.prepare('SELECT payload,result FROM business_requests WHERE actor=? AND request_id=?');
   const reqPut = db.prepare('INSERT INTO business_requests VALUES (?,?,?,?)');
+  const stopped = db.prepare('SELECT payload FROM business_request_cancellations WHERE actor=? AND request_id=?');
+  const stop = db.prepare('INSERT INTO business_request_cancellations VALUES (?,?,?)');
   const def = id => {
     if (!validId(id) || !Object.hasOwn(catalogue,id)) fail('invalid_business');
     const d = catalogue[id];
@@ -46,7 +52,9 @@ function createBusinessStore(db, catalogue) {
   const actorKey = actor => { const key = normalizeLogin(actor); if (!key || key.length > 64) fail('invalid_actor'); return key; };
   function replay(actor, id, payload, action) {
     if (!validRequest(id)) fail('invalid_request');
-    const str = JSON.stringify(payload), old = reqGet.get(actor,id);
+    const str = JSON.stringify(payload), old = reqGet.get(actor,id), cancelled = stopped.get(actor,id);
+    if (old && cancelled) throw Error('conflicting_request_records');
+    if (cancelled) fail(cancelled.payload === str ? 'request_cancelled' : 'request_reused');
     if (old) { if (old.payload !== str) fail('request_reused'); return JSON.parse(old.result); }
     const result = action(); reqPut.run(actor,id,str,JSON.stringify(result)); return result;
   }
@@ -68,7 +76,7 @@ function createBusinessStore(db, catalogue) {
   }
   function purchaseBusiness(name, revision, id, requestId) {
     const actor = actorKey(name);
-    return db.transaction(() => replay(actor,requestId,{op:'buy_business',id},() => {
+    return db.transaction(() => replay(actor,requestId,{op:'buy_business',id,revision},() => {
       const info = def(id), account = load(actor,revision);
       const existing = getBusiness.get(id);
       if (existing?.owner) fail('owned');
@@ -79,6 +87,30 @@ function createBusinessStore(db, catalogue) {
       save(account);
       return { id, owner:actor, stock:CAPACITY, revision:account.row.revision+1 };
     })).immediate();
+  }
+  // The network adapter must authenticate actor and keep gameplay frozen until
+  // the current snapshot has been safely installed. Never expose raw account
+  // snapshots to a client-selected identity. Does not require physical presence.
+  function recoverPurchase(name, revision, id, requestId) {
+    const actor=actorKey(name);
+    if (!validRequest(requestId) || !Number.isSafeInteger(revision) || revision<0 || revision>=Number.MAX_SAFE_INTEGER || !validId(id)) fail('invalid_request');
+    return db.transaction(() => {
+      def(id);
+      const payload=JSON.stringify({op:'buy_business',id,revision});
+      const old=reqGet.get(actor,requestId), cancelled=stopped.get(actor,requestId);
+      if (old && cancelled) throw Error('conflicting_request_records');
+      if ((old && old.payload!==payload) || (cancelled && cancelled.payload!==payload)) fail('request_reused');
+      const account=load(actor);
+      if (account.row.revision<revision) fail('invalid_state');
+      let result;
+      if(old){
+        result=JSON.parse(old.result);
+        if(result.id!==id || result.owner!==actor || !Number.isSafeInteger(result.revision) ||
+           result.revision!==revision+1 || result.revision>account.row.revision) fail('invalid_receipt');
+      }else if(!cancelled) stop.run(actor,requestId,payload);
+      return {requestId,outcome:old?'committed':'cancelled',revision:account.row.revision,state:account.state,
+              ...(old?{committedRevision:result.revision,result}: {})};
+    }).immediate();
   }
   function buyItem(name, revision, id, item, quantity, requestId) {
     const actor = actorKey(name);
@@ -161,6 +193,6 @@ function createBusinessStore(db, catalogue) {
     if (!Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) fail('invalid_order');
     return db.prepare("SELECT id,business_id AS businessId,quantity,fee FROM business_deliveries WHERE status='open' OR (status='claimed' AND lease_until<=?) ORDER BY id LIMIT ?").all(now,limit);
   }
-  return { purchaseBusiness,buyItem,order,claim,complete,cancel,get,openOrders };
+  return { purchaseBusiness,recoverPurchase,buyItem,order,claim,complete,cancel,get,openOrders };
 }
 module.exports = { createBusinessStore,CAPACITY,UNIT_COST,DELIVERY_FEE,LEASE_MS };

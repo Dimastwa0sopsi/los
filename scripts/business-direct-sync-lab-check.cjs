@@ -59,10 +59,16 @@ function guardedSave(name,state,revision,request){return sync.withUnlocked(name,
  sync.prepare('buyer','buyer-2',o2.id,3,300);sync.prepare('seller','seller-3',o2.id,3,300);
  assert(sync.abort('seller','seller-3',o2.id).ok);
  fails(()=>sync.accept('seller','seller-3',o2.id,req(10),301),'both_not_ready');
+ assert.equal(sync.view('buyer','buyer-2',o2.id,301).status,'cancelled');
+ fails(()=>sync.prepare('buyer','buyer-2',o2.id,3,301),'offer_closed');
+ fails(()=>sync.prepare('seller','seller-3',o2.id,3,301),'offer_closed');
  sync.assertUnlocked('seller');sync.assertUnlocked('buyer');assert.equal(biz.get(id).owner,'buyer');
- // A cancelled offer must not strand ready locks forever.
- sync.prepare('buyer','buyer-2',o2.id,3,302);sync.prepare('seller','seller-3',o2.id,3,302);
- assert.equal(trade.cancel('buyer',o2.id,req(11)).status,'cancelled');
- assert(sync.abort('seller','seller-3',o2.id).ok);sync.assertUnlocked('buyer');sync.assertUnlocked('seller');
+ // A separately cancelled offer must not strand ready locks forever.
+ const o3=trade.create('buyer',3,'seller',id,1000,req(12),302);
+ sync.prepare('buyer','buyer-2',o3.id,3,302);sync.prepare('seller','seller-3',o3.id,3,302);
+ fails(()=>sync.view('buyer','buyer-2',o2.id,302),'sync_locked');
+ fails(()=>sync.view('seller','seller-3',o2.id,302),'sync_locked');
+ assert.equal(trade.cancel('buyer',o3.id,req(11)).status,'cancelled');
+ assert(sync.abort('seller','seller-3',o3.id).ok);sync.assertUnlocked('buyer');sync.assertUnlocked('seller');
  console.log('✓ синхронизация сделки: заморозка, разрыв, рестарт, снимки обеих сторон, отказ и поздний запрос');
  }finally{try{db?.close()}catch{}fs.rmSync(dir,{recursive:true,force:true});}})().catch(e=>{console.error(e);process.exitCode=1;});
