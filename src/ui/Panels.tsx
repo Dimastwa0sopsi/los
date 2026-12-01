@@ -78,7 +78,7 @@ function CatGuide({close}:{close:()=>void}) {
   const [topic,setTopic]=useState(0);
   return <Modal title="🐱 Котик Мурчик" onClose={close}>
     <p className="mb-2 opacity-80">Мяу! О чём тебе рассказать?</p>
-    <div className="btns" style={{flexWrap:'wrap',gap:6}}>
+    <div className="btns" style={{flexWrap:'wrap',gap:6,maxHeight:'28vh',overflowY:'auto',touchAction:'pan-y'}} aria-label="Темы разговора">
       {CAT_GUIDE_TOPICS.map((item,i)=><button key={item.id} type="button" className={`ui-btn sm ${topic===i?'main':''}`}
         aria-pressed={topic===i} onClick={()=>setTopic(i)}>{item.label}</button>)}
     </div>
@@ -225,7 +225,10 @@ function TrunkPanel({g,uid,close}:{g:Game;uid:string;close:()=>void}) {
   const inventory = Object.entries(state.inventory).filter(([id,n]) => n > 0 && ITEMS[id] && !ITEMS[id].weapon && !ITEMS[id].ammo && id !== 'mask');
   const stored = Object.entries(trunk).filter(([,n]) => Number.isSafeInteger(n) && n > 0);
   const move = (id:string, count:number, direction:'put'|'take') => { g.transferSoloTrunk(uid,id,count,direction); tick(x=>x+1); };
-  const list = (items:[string,number][],direction:'put'|'take') => items.length ? items.map(([id,n]) => <div className="lg-row" key={id}><span className="lg-ico">{ITEMS[id]?.icon ?? '📦'}</span><div className="flex-1"><b>{ITEMS[id]?.name ?? id}</b><small>Количество: {n}</small></div><button className="lg-btn sm" onClick={()=>move(id,1,direction)} aria-label={`${direction === 'put' ? 'Положить' : 'Забрать'} один: ${ITEMS[id]?.name ?? id}`}>1</button><button className="lg-btn sm" onClick={()=>move(id,n,direction)}>Все</button></div>) : <p className="opacity-70">Пусто</p>;
+  const list = (items:[string,number][],direction:'put'|'take') => items.length ? items.map(([id,n]) => {
+    const count = direction === 'put' ? Math.min(n,Math.max(0,TRUNK_CAPACITY-(used ?? TRUNK_CAPACITY))) : n;
+    return <div className="lg-row" key={id}><span className="lg-ico">{ITEMS[id]?.icon ?? '📦'}</span><div className="flex-1"><b>{ITEMS[id]?.name ?? id}</b><small>Количество: {n}</small></div><button className="lg-btn sm" disabled={count===0} onClick={()=>move(id,1,direction)} aria-label={`${direction === 'put' ? 'Положить' : 'Забрать'} один: ${ITEMS[id]?.name ?? id}`}>1</button><button className="lg-btn sm" disabled={count===0} onClick={()=>move(id,count,direction)} aria-label={`${direction === 'put' ? 'Положить' : 'Забрать'} ${count}: ${ITEMS[id]?.name ?? id}`}>{count < n ? `Влезет ${count}` : 'Все'}</button></div>;
+  }) : <p className="opacity-70">Пусто</p>;
   return <Modal title="📦 Багажник" onClose={close} wide>
     <p className="lg-money-line">Одиночная игра · занято: <b>{used === null ? 'ошибка данных' : `${used} / ${TRUNK_CAPACITY}`}</b></p>
     <p className="text-xs opacity-70 mb-3">Оружие, патроны и надетые маски пока нельзя положить. Перед продажей машины заберите вещи.</p>

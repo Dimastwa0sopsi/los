@@ -27,6 +27,9 @@ function createProtectedSaveLab(db, accounts) {
     if (!isDeepStrictEqual(parsed, trusted)) return {ok:false,error:'untrusted_change'};
     return accounts.save(key, trusted, revision, saveId);
   });
-  return {save: (name, state, revision, saveId) => save(name, state, revision, saveId)};
+  // Acquire the writer lock before reading the trusted state. A deferred WAL
+  // transaction can otherwise race a second connection between read and save,
+  // failing with SQLITE_BUSY_SNAPSHOT rather than producing a clean decision.
+  return {save: (name, state, revision, saveId) => save.immediate(name, state, revision, saveId)};
 }
 module.exports = {createProtectedSaveLab};

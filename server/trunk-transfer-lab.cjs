@@ -79,4 +79,4 @@ function createTrunkTransferLab(db,accounts,allowedItems,supportsVehicle){
   recover:(name,revision,requestId,uid,item,amount,direction)=>recover.immediate(name,revision,requestId,uid,item,amount,direction)
  };
 }
-module.exports={createTrunkTransferLab,CAPACITY};
+module.exports={createTrunkTransferLab,CAPACITY,countMap};

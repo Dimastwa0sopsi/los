@@ -12,12 +12,14 @@ import type { IB } from './interiors';
 export interface DressInfo { W: number; D: number; H: number; venue: string; seed: number }
 
 /** сетка «видимых» светильников: зал кажется освещённым, а реальных ламп остаётся мало */
-function lampGrid(ib: IB, W: number, D: number, H: number, step: number, panel: boolean) {
+export function lampGrid(ib: IB, W: number, D: number, H: number, step: number, panel: boolean) {
   const nx = Math.max(1, Math.round((W - 3) / step)), nz = Math.max(1, Math.round((D - 3) / step));
   for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
     const x = -W / 2 + 1.5 + ((W - 3) * (i + 0.5)) / nx;
     const z = -D / 2 + 1.5 + ((D - 3) * (j + 0.5)) / nz;
-    ib.lamp(x, H - (panel ? 0.2 : 0.34), z, panel);
+    // fixtureGeom's panel cap reaches y + .225; the pendant cable reaches
+    // y + .67. Keep each top at the ceiling rather than through it.
+    ib.lamp(x, H - (panel ? 0.225 : 0.67), z, panel);
   }
 }
 
@@ -33,9 +35,10 @@ function cornice(ib: IB, W: number, D: number, H: number, c = '#e7e5e4') {
 }
 
 /** тёмная вставка в пол по периметру: визуально «держит» комнату */
-function floorBorder(ib: IB, W: number, D: number, c = '#94a3b8') {
+export function floorBorder(ib: IB, W: number, D: number, c = '#94a3b8') {
   const in0 = 0.62, w = 0.16, y = 0.003;
-  const hw = W / 2 - in0 / 2;
+  // The vertical and horizontal strips meet at their centre lines.
+  const hw = W / 2 - in0;
   if (W > 6) {
     ib.f('c:' + c, 0, y, -D / 2 + in0, W - 2 * in0, 0.008, w, false);
     ib.f('c:' + c, 0, y, D / 2 - in0, W - 2 * in0, 0.008, w, false);
@@ -67,26 +70,32 @@ function duct(ib: IB, W: number, D: number, H: number, z = 0, c = '#a1a1aa') {
 /* ─────────────── настенное: таблички, плакаты, щиты, зеркала ─────────────── */
 
 /** дверь в служебное помещение: полотно, наличник, ручка, табличка */
-function serviceDoor(ib: IB, x: number, z: number, ry: number, label: string, c = '#5b3a1e') {
+export function serviceDoor(ib: IB, x: number, z: number, ry: number, label: string, c = '#5b3a1e') {
   const along = Math.abs(Math.sin(ry)) > 0.5;
   const w = 1.0;
   ib.f('c:' + c, x, 0, z, along ? 0.08 : w, 2.1, along ? w : 0.08, false);
   for (const s2 of [-1, 1]) ib.f('c:#e7e5e4', x + (along ? 0 : s2 * (w / 2 + 0.05)), 1.1, z + (along ? s2 * (w / 2 + 0.05) : 0), along ? 0.12 : 0.1, 2.2, along ? 0.1 : 0.12, false);
   ib.f('c:#e7e5e4', x, 2.16, z, along ? 0.12 : w + 0.2, 0.1, along ? w + 0.2 : 0.12, false);
-  ib.f('chrome', x + (along ? -0.07 : w / 2 - 0.14), 1.02, z + (along ? w / 2 - 0.14 : -0.07), 0.1, 0.05, 0.1, false);
-  ib.f('c:#18181b', x + (along ? -0.05 : 0), 1.62, z + (along ? 0 : -0.05), 0.09, 0.12, 0.04, false);
-  ib.plane(`sign:${label}|#334155`, x + (along ? (Math.sin(ry) > 0 ? 0.06 : -0.06) : 0), 2.36, z + (along ? 0 : 0.07), 0.94, 0.26, ry);
+  // Front-facing details follow the wall normal, including the negative axes.
+  const nx=Math.sin(ry), nz=Math.cos(ry), tx=nz, tz=-nx;
+  ib.f('chrome', x + tx * (w / 2 - .14) + nx * .07, 1.02, z + tz * (w / 2 - .14) + nz * .07, 0.1, 0.05, 0.1, false);
+  ib.f('c:#18181b', x + nx * .05, 1.62, z + nz * .05, along ? .04 : .09, 0.12, along ? .09 : .04, false);
+  ib.plane(`sign:${label}|#334155`, x + nx * .07, 2.36, z + nz * .07, 0.94, 0.26, ry);
   ib.doors++;
 }
 
 /** пожарный щит: красный шкаф, огнетушитель, багор, табличка */
-function fireHose(ib: IB, x: number, z: number, ry: number) {
+export function fireHose(ib: IB, x: number, z: number, ry: number) {
   const along = Math.abs(Math.sin(ry)) > 0.5;
   const out = (along ? Math.sin(ry) : Math.cos(ry)) >= 0 ? 0.03 : -0.03;
   ib.f('c:#b91c1c', x + (along ? out : 0), 0.35, z + (along ? 0 : out), along ? 0.16 : 1.3, 0.95, along ? 1.3 : 0.16, false);
-  ib.f('c:#f8fafc', x + (along ? out * 3 : 0), 0.66, z + (along ? 0 : out * 3), along ? 0.02 : 1.1, 0.28, along ? 1.1 : 0.02, false);
-  ib.f('c:#f8fafc', x + (along ? out * 3 : 0), 1.02, z + (along ? 0 : out * 3), along ? 0.02 : 1.1, 0.1, along ? 1.1 : 0.02, false);
-  ib.plane('sign:ПОЖАРНЫЙ ЩИТ · 01|#b91c1c', x + (along ? out * 2 : 0), 1.5, z + (along ? 0 : out * 2), 1.2, 0.24, ry);
+  // The cabinet front is .11 m from the wall; overlays must sit in front of it.
+  const front=out / .03 * .125;
+  ib.f('c:#f8fafc', x + (along ? front : 0), 0.66, z + (along ? 0 : front), along ? 0.02 : 1.1, 0.28, along ? 1.1 : 0.02, false);
+  ib.f('c:#f8fafc', x + (along ? front : 0), 1.02, z + (along ? 0 : front), along ? 0.02 : 1.1, 0.1, along ? 1.1 : 0.02, false);
+  // The sign's lower edge is 1.38; bridge the gap to the cabinet top at 1.30.
+  for (const side of [-1,1]) ib.f('c:#b91c1c', x + (along ? front : side*.45), 1.3, z + (along ? side*.45 : front), along ? .02 : .04, .08, along ? .04 : .02, false);
+  ib.plane('sign:ПОЖАРНЫЙ ЩИТ · 01|#b91c1c', x + (along ? front : 0), 1.5, z + (along ? 0 : front), 1.2, 0.24, ry);
 }
 
 /** доска объявлений: рамка, пробка, бумажки */
@@ -99,7 +108,7 @@ export function noticeBoard(ib: IB, x: number, z: number, ry: number, w = 1.5) {
     const t = -w / 2 + 0.24 + (i * (w - 0.5)) / 4;
     ib.f('c:' + ['#f8fafc', '#fef3c7', '#fde68a', '#e0f2fe', '#fecaca'][i], x + (along ? out * 2 : t), 1.32 + (i % 2) * 0.09, z + (along ? t : out * 2), along ? 0.01 : 0.20, 0.24, along ? 0.20 : 0.01, false);
   }
-  ib.plane('sign:ОБЪЯВЛЕНИЯ|#334155', x, 1.8, z, Math.min(w, 1.2), 0.2, ry);
+  ib.plane('sign:ОБЪЯВЛЕНИЯ|#334155', x + (along ? out * 2 : 0), 1.8, z + (along ? 0 : out * 2), Math.min(w, 1.2), 0.2, ry);
 }
 
 /** ряд плакатов в рамах вдоль стены */
@@ -150,12 +159,14 @@ function bin(ib: IB, x: number, z: number, c = '#334155') {
 }
 
 /** вешалка-стойка */
-function coatRack(ib: IB, x: number, z: number) {
+export function coatRack(ib: IB, x: number, z: number) {
   ib.cyl('chrome', x, 0, z, 0.2, 0.04, true);
   ib.cyl('chrome', x, 0.04, z, 0.035, 1.72);
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * Math.PI * 2;
-    ib.f('chrome', x + Math.cos(a) * 0.16, 1.56, z + Math.sin(a) * 0.16, 0.05, 0.05, 0.3, false, a);
+    // Boxes rotate their local +Z axis by a; align the midpoint and long
+    // axis so each hook actually reaches the central pole.
+    ib.f('chrome', x + Math.sin(a) * 0.15, 1.56, z + Math.cos(a) * 0.15, 0.05, 0.05, 0.3, false, a);
   }
   ib.f('c:#1e3a8a', x + 0.16, 1.0, z, 0.3, 0.56, 0.22, false);
 }
@@ -231,15 +242,18 @@ export function chalkboard(ib: IB, x: number, z: number, ry: number, text: strin
   const out = (along ? Math.sin(ry) : Math.cos(ry)) >= 0 ? 0.05 : -0.05;
   ib.f('c:#78350f', x, 1.5, z, along ? 0.06 : 1.15, 0.95, along ? 1.15 : 0.06, false);
   ib.f('c:#1c1917', x + (along ? out : 0), 1.5, z + (along ? 0 : out), along ? 0.02 : 1.02, 0.82, along ? 1.02 : 0.02, false);
-  ib.plane(`sign:${text}|${color}`, x + (along ? out * 2 : 0), 1.5, z + (along ? 0 : out * 2), 0.98, 0.76, ry);
+  // Planes are centred vertically, while furniture boxes use their bottom y.
+  ib.plane(`sign:${text}|${color}`, x + (along ? out * 2 : 0), 1.5 + 0.95 / 2, z + (along ? 0 : out * 2), 0.98, 0.76, ry);
   ib.f('c:#92400e', x, 1.06, z, along ? 0.11 : 1.2, 0.05, along ? 1.2 : 0.11, false);
 }
 
 /** подвесная табличка-указатель под потолком */
-function hangSign(ib: IB, x: number, y: number, z: number, text: string, ry = 0, w = 1.8) {
+export function hangSign(ib: IB, x: number, y: number, z: number, text: string, ry: number, w: number, ceiling: number) {
   ib.plane(`sign:${text}|#0f172a`, x, y, z, w, 0.34, ry);
   ib.f('c:#0f172a', x, y + 0.19, z, w + 0.06, 0.05, 0.06, false, ry);
-  for (const s of [-1, 1]) ib.f('c:#52525b', x + (Math.abs(Math.sin(ry)) > 0.5 ? 0 : s * w * 0.4), y + 0.42, z + (Math.abs(Math.sin(ry)) > 0.5 ? s * w * 0.4 : 0), 0.02, 0.42, 0.02, false);
+  // The support rods start at the top of the frame and reach the ceiling.
+  const bottom=y + .24, height=Math.max(0,ceiling-bottom);
+  if (height > 0) for (const s of [-1, 1]) ib.f('c:#52525b', x + Math.cos(ry)*s*w*.4, bottom, z - Math.sin(ry)*s*w*.4, 0.02, height, 0.02, false);
 }
 
 /** огнетушитель на полу */
@@ -256,9 +270,12 @@ export function baskets(ib: IB, x: number, z: number) {
 }
 
 /** скамья у стены */
-function bench(ib: IB, x: number, z: number, w: number, ry = 0) {
-  ib.f('c:#78350f', x, 0, z, Math.abs(Math.sin(ry)) > 0.5 ? 0.5 : w, 0.44, Math.abs(Math.sin(ry)) > 0.5 ? w : 0.5, true, ry);
-  ib.f('c:#92400e', x, 0.44, z, Math.abs(Math.sin(ry)) > 0.5 ? 0.12 : w, 0.42, Math.abs(Math.sin(ry)) > 0.5 ? w : 0.12, false);
+export function bench(ib: IB, x: number, z: number, w: number, ry = 0) {
+  // Use local dimensions once; IB rotates both geometry and collider.
+  ib.f('c:#78350f', x, 0, z, w, 0.44, 0.5, true, ry);
+  // Backrest sits at the rear edge instead of through the middle of the seat.
+  const rear=.19;
+  ib.f('c:#92400e', x-Math.sin(ry)*rear, 0.44, z-Math.cos(ry)*rear, w, 0.42, 0.12, false, ry);
 }
 
 export function dressInterior(ib: IB, kind: string, o: DressInfo): void {
@@ -321,7 +338,7 @@ export function dressInterior(ib: IB, kind: string, o: DressInfo): void {
     case 'supermarket': {
       baskets(ib, W / 2 - 1.5, D / 2 - 1.9);
       queue(ib, -7.4, 4.9, -5.2, 4.9, 3);
-      hangSign(ib, 0, H - 1.15, 0.6, 'ПРОДУКТЫ · МЯСО · РЫБА · ХЛЕБ', 0, 4.4);
+      hangSign(ib, 0, H - 1.15, 0.6, 'ПРОДУКТЫ · МЯСО · РЫБА · ХЛЕБ', 0, 4.4, H);
       chalkboard(ib, -W / 2 + 0.14, 1.0, Math.PI / 2, 'СВЕЖИЕ ОВОЩИ КАЖДЫЙ ДЕНЬ', '#166534');
       wetFloor(ib, -0.8, 3.4);
       bin(ib, 1.0, D / 2 - 1.6);
@@ -350,8 +367,8 @@ export function dressInterior(ib: IB, kind: string, o: DressInfo): void {
     }
     case 'clothes': {
       mirrorPanel(ib, -2.0, -D / 2 + 0.14, 0, 1.2, 1.9, 1.4);
-      hangSign(ib, 0, H - 0.9, 3.4, 'ПРИМЕРОЧНЫЕ · КАССА', Math.PI, 3.2);
-      bench(ib, 1.4, D / 2 - 1.7, 1.6);
+      hangSign(ib, 0, H - 0.9, 3.4, 'ПРИМЕРОЧНЫЕ · КАССА', Math.PI, 3.2, H);
+      bench(ib, 1.4, D / 2 - 1.7, 1.6, Math.PI);
       ib.npc(6.6, 2.6, 3.6, 'shopper');
       ib.plant(-1.6, D / 2 - 1.9);
       break;
@@ -364,82 +381,82 @@ export function dressInterior(ib: IB, kind: string, o: DressInfo): void {
       break;
     }
     case 'bar': {
-      hangSign(ib, 0, H - 1.2, 1.6, 'ТАНЦПОЛ · БАР · DJ', Math.PI, 4.2);
+      hangSign(ib, 0, H - 1.2, 1.6, 'ТАНЦПОЛ · БАР · DJ', Math.PI, 4.2, H);
       chalkboard(ib, W / 2 - 0.14, 1.4, -Math.PI / 2, 'КОКТЕЙЛИ · ПИВО · ШОТЫ', '#a855f7');
       bin(ib, -W / 2 + 1.4, D / 2 - 2.0);
       break;
     }
     case 'casino': {
-      hangSign(ib, 0, H - 1.7, 4.0, 'СТОЛ «БОМБА» →', Math.PI, 3.2);
-      hangSign(ib, 0, H - 1.7, -3.4, 'КАССА · ОБМЕН ФИШЕК', 0, 3.6);
+      hangSign(ib, 0, H - 1.7, 4.0, 'СТОЛ «БОМБА» →', Math.PI, 3.2, H);
+      hangSign(ib, 0, H - 1.7, -3.4, 'КАССА · ОБМЕН ФИШЕК', 0, 3.6, H);
       bin(ib, 9.0, 8.6);
       break;
     }
     case 'police': {
-      hangSign(ib, 0, H - 1.0, 2.2, 'ДЕЖУРНАЯ ЧАСТЬ · КАМЕРЫ · РОЗЫСК', 0, 4.6);
+      hangSign(ib, 0, H - 1.0, 2.2, 'ДЕЖУРНАЯ ЧАСТЬ · КАМЕРЫ · РОЗЫСК', 0, 4.6, H);
       queue(ib, -2.0, -0.6, 2.0, -0.6, 3);
       posterRow(ib, W / 2 - 0.14, 3.0, -Math.PI / 2, 2, 2.0);
       serviceDoor(ib, -W / 2 + 0.14, 0.4, Math.PI / 2, 'ОРУЖЕЙКА', '#334155');
       break;
     }
     case 'hospital': {
-      hangSign(ib, 0, H - 0.95, 0.6, 'РЕГИСТРАТУРА ← · КАБИНЕТ ВРАЧА ↑', 0, 4.4);
+      hangSign(ib, 0, H - 0.95, 0.6, 'РЕГИСТРАТУРА ← · КАБИНЕТ ВРАЧА ↑', 0, 4.4, H);
       queue(ib, -1.6, 3.2, -1.6, 4.6, 2);
       chalkboard(ib, 8.4, -D / 2 + 0.14, 0, 'ПРИЁМ ПО ЗАПИСИ · БАХИЛЫ', '#0e7490');
       serviceDoor(ib, W / 2 - 0.14, 1.2, -Math.PI / 2, 'СКЛАД · ЛЕКАРСТВА', '#e2e8f0');
       break;
     }
     case 'office': {
-      hangSign(ib, 0, H - 0.95, 0.6, 'ОТДЕЛЫ · ПЕРЕГОВОРНАЯ · КУХНЯ', 0, 4.2);
+      hangSign(ib, 0, H - 0.95, 0.6, 'ОТДЕЛЫ · ПЕРЕГОВОРНАЯ · КУХНЯ', 0, 4.2, H);
       chalkboard(ib, -W / 2 + 0.14, 1.2, Math.PI / 2, 'ПЛАН НЕДЕЛИ · ПЛАНЁРКА 10:00', '#1d4ed8');
       coatRack(ib, W / 2 - 1.2, D / 2 - 1.8);
       break;
     }
     case 'mall': {
-      hangSign(ib, 0, H - 1.5, 4.0, 'ЭСКАЛАТОР · 1 ЭТАЖ', Math.PI, 3.4);
-      hangSign(ib, 0, H - 1.5, -4.0, 'ФУД-КОРТ · КИНО', 0, 3.4);
+      hangSign(ib, 0, H - 1.5, 4.0, 'ЭСКАЛАТОР · 1 ЭТАЖ', Math.PI, 3.4, H);
+      hangSign(ib, 0, H - 1.5, -4.0, 'ФУД-КОРТ · КИНО', 0, 3.4, H);
       posterRow(ib, -W / 2 + 0.14, 0.6, Math.PI / 2, 3, 2.4);
       break;
     }
     case 'hall': {
-      hangSign(ib, 0, 3.45, 1.2, 'КВАРТИРЫ 1–2 · ЛИФТ', Math.PI, 2.6);
+      hangSign(ib, 0, 3.45, 1.2, 'КВАРТИРЫ 1–2 · ЛИФТ', Math.PI, 2.6, H);
       extinguisher(ib, -W / 2 + 0.5, 1.0);
       break;
     }
     case 'cityhall': {
-      hangSign(ib, 0, H - 1.3, 2.2, 'ПРИЁМНАЯ · АРХИВ · КАБИНЕТ МЭРА', Math.PI, 5.2);
+      hangSign(ib, 0, H - 1.3, 2.2, 'ПРИЁМНАЯ · АРХИВ · КАБИНЕТ МЭРА', Math.PI, 5.2, H);
       posterRow(ib, W / 2 - 0.14, -2.6, -Math.PI / 2, 3, 2.2);
       break;
     }
     case 'bank': {
-      hangSign(ib, 0, H - 1.0, 1.6, 'КАССА · СЕЙФ · БАНКОМАТ', Math.PI, 4.2);
+      hangSign(ib, 0, H - 1.0, 1.6, 'КАССА · СЕЙФ · БАНКОМАТ', Math.PI, 4.2, H);
       queue(ib, -2.4, 0.6, 0.6, 0.6, 3);
       serviceDoor(ib, W / 2 - 0.14, -4.0, -Math.PI / 2, 'СЕЙФОВАЯ КОМНАТА', '#6b7280');
       break;
     }
     case 'vadmin': {
-      hangSign(ib, 0, H - 0.9, 2.0, 'ПРИЁМНАЯ · АРХИВ', Math.PI, 3.4);
-      bench(ib, 2.6, D / 2 - 1.9, 1.6);
+      hangSign(ib, 0, H - 0.9, 2.0, 'ПРИЁМНАЯ · АРХИВ', Math.PI, 3.4, H);
+      bench(ib, 2.6, D / 2 - 1.9, 1.6, Math.PI);
       break;
     }
     case 'service': {
-      hangSign(ib, 0, H - 1.1, 3.0, 'ПОДЪЁМНИК · ШИНЫ · КАССА', Math.PI, 4.4);
+      hangSign(ib, 0, H - 1.1, 3.0, 'ПОДЪЁМНИК · ШИНЫ · КАССА', Math.PI, 4.4, H);
       wetFloor(ib, -1.0, 2.4);
       extinguisher(ib, W / 2 - 0.9, -3.0);
       posterRow(ib, W / 2 - 0.14, 0.4, -Math.PI / 2, 2, 2.2);
       break;
     }
     case 'fire': {
-      hangSign(ib, 0, H - 1.1, 3.0, 'ВЫЕЗД · СКЛАД РУКАВОВ', Math.PI, 4.0);
+      hangSign(ib, 0, H - 1.1, 3.0, 'ВЫЕЗД · СКЛАД РУКАВОВ', Math.PI, 4.0, H);
       wetFloor(ib, 1.0, 2.0);
       break;
     }
     case 'checkpoint': {
-      hangSign(ib, 0, H - 0.9, 1.2, 'ТУРНИКЕТ · ПРОПУСКА', Math.PI, 2.8);
+      hangSign(ib, 0, H - 0.9, 1.2, 'ТУРНИКЕТ · ПРОПУСКА', Math.PI, 2.8, H);
       break;
     }
     case 'dealer': {
-      hangSign(ib, 0, H - 1.4, 4.0, 'ТЕСТ-ДРАЙВ · КРЕДИТ · ТРЕЙД-ИН', Math.PI, 5.0);
+      hangSign(ib, 0, H - 1.4, 4.0, 'ТЕСТ-ДРАЙВ · КРЕДИТ · ТРЕЙД-ИН', Math.PI, 5.0, H);
       break;
     }
     case 'scootershop': {

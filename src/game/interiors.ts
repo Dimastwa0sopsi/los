@@ -6,6 +6,7 @@ import type { Box } from './worldgen';
 import { INTERIOR_ORIGIN } from './config';
 import { dressInterior } from './interiorDetail';
 import { HomeTv } from './homeTv';
+import { mat } from './textures';
 import { memeIndex, memeSeed } from './memePictures';
 
 export interface Interact { x: number; z: number; r: number; label: string; action: string; y?: number }
@@ -19,6 +20,8 @@ export interface Interior {
   bed?: { x: number; z: number; y: number; a: number }; doorSpots: Record<string, { x: number; z: number; a: number; y: number }>;
   pots?: { x: number; z: number }[];
   homeTv?: HomeTv;
+  /** Дверь санузла: локальное состояние и подвижный коллайдер проёма. */
+  bathDoor?: { pivot: THREE.Group; box: Box; open: boolean };
   /** динамические объекты интерьера (анимируются игрой): вагонетки шахты */
   carts?: THREE.Object3D[];
   /** что получилось при сборке: пригодится проверкам и отладке */
@@ -43,6 +46,7 @@ export class IB {
   seats: InteriorSeat[] = [];
   bed?: Interior['bed']; pots: { x: number; z: number }[] = []; carts: THREE.Object3D[] = [];
   homeTv?: HomeTv;
+  bathDoor?: Interior['bathDoor'];
   /** сколько вывесок, светильников и дверей нарисовали — для проверок */
   signs = 0; fixtures = 0; doors = 0; windows = 0;
   residential = false; retail = false;
@@ -85,8 +89,7 @@ export class IB {
     }
     for (const [vx, vz] of [[-W * 0.28, -D * 0.28], [W * 0.28, D * 0.24]] as const)
       this.f('c:#9ca3af', vx, H - 0.05, vz, 0.7, 0.04, 0.45, false);
-    this.plane('sign:ПЛАН ЭВАКУАЦИИ|#0e7490', -W / 2 + 0.5, 1.7, D / 2 - 1.9, 0.7, 0.5, Math.PI);
-    void kind;
+    if (kind !== 'hall') this.plane('sign:ПЛАН ЭВАКУАЦИИ|#0e7490', -W / 2 + 0.5, 1.7, D / 2 - 1.9, 0.7, 0.5, Math.PI);
   }
   /** мебель: y — низ */
   f(mk: string, x: number, y: number, z: number, w: number, h: number, d: number, collide = true, ry = 0) {
@@ -260,15 +263,26 @@ export class IB {
     // салфетки и вазочка
     this.cyl('c:#f1f5f9', x, 0.77, z, 0.07, 0.12); this.cyl('c:#0f766e', x + 0.3, 0.77, z - 0.25, 0.05, 0.18);
   }
+  /** Local door at a horizontal bathroom doorway. The closed collider is
+   * installed dynamically by Game, so opening it does not rebuild the grid. */
+  bathroomDoor(x: number,z: number) {
+    const width=1.2, pivot=new THREE.Group();pivot.name='bathroom-door';
+    pivot.position.set(this.ox+x-width/2,0,this.oz+z);
+    const leaf=new THREE.Mesh(new THREE.BoxGeometry(width,2.1,.08),mat('c:#d6c3a5'));
+    leaf.position.set(width/2,1.05,0);pivot.add(leaf);
+    const handle=new THREE.Mesh(new THREE.BoxGeometry(.09,.07,.16),mat('chrome'));
+    handle.position.set(width-.16,1.03,0);pivot.add(handle);this.group.add(pivot);
+    this.bathDoor={pivot,open:false,box:{x0:this.ox+x-width/2,x1:this.ox+x+width/2,z0:this.oz+z-.08,z1:this.oz+z+.08,y0:0,y1:2.1,tag:'bathroom-door'}};
+    this.act(x,z,1.55,'Дверь ванной','bathroom_door');this.doors++;
+  }
   sofa(x: number, z: number, w: number, ry: number, c = '#475569') {
-    const along = Math.abs(Math.sin(ry)) < 0.5;
-    // сиденье: габарит по факту (w вдоль оси, 0.9 глубина) — коллайдер считаем сами,
-    // иначе повёрнутый диван получал коллайдер с двойным поворотом
-    this.f('c:' + c, x, 0, z, along ? w : 0.9, 0.45, along ? 0.9 : w, false, ry);
-    this.col(x - (along ? w / 2 : 0.45), z - (along ? 0.45 : w / 2), x + (along ? w / 2 : 0.45), z + (along ? 0.45 : w / 2), 0, 0.45);
-    this.f('c:' + c, x - Math.sin(ry) * 0.38, 0.45, z - Math.cos(ry) * 0.38, along ? w : 0.2, 0.45, along ? 0.2 : w, false, ry);
-    for (const s of [-1, 1]) this.f('c:' + c, x + (along ? s * (w / 2 - 0.1) : 0), 0.3, z + (along ? 0 : s * (w / 2 - 0.1)), 0.16, 0.35, 0.86, false, ry);
-    for (let i = 0; i < Math.max(1, Math.floor(w / 0.9)); i++) this.f('c:#e2e8f0', x + (along ? -w / 2 + 0.5 + i * 0.9 : 0), 0.46, z + (along ? 0 : -w / 2 + 0.5 + i * 0.9), along ? 0.4 : 0.55, 0.12, along ? 0.55 : 0.4, false, ry);
+    // Dimensions are in local sofa coordinates; IB rotates both the mesh and
+    // the collider once. Offsets follow the same tangent as the seat.
+    const tx=Math.cos(ry),tz=-Math.sin(ry);
+    this.f('c:' + c, x, 0, z, w, 0.45, 0.9, true, ry);
+    this.f('c:' + c, x - Math.sin(ry) * 0.38, 0.45, z - Math.cos(ry) * 0.38, w, 0.45, 0.2, false, ry);
+    for (const s of [-1, 1]) { const off=s*(w/2-.1); this.f('c:' + c, x+tx*off, 0.3, z+tz*off, 0.16, 0.35, 0.86, false, ry); }
+    for (let i = 0; i < Math.max(1, Math.floor(w / 0.9)); i++) { const off=-w/2+.5+i*.9; this.f('c:#e2e8f0', x+tx*off, 0.46, z+tz*off, 0.4, 0.12, 0.55, false, ry); }
   }
   tv(x: number, z: number, w: number, ry: number, shelf = false) {
     const sideways = Math.abs(Math.sin(ry)) > 0.5;
@@ -407,7 +421,7 @@ export class IB {
     return {
       group: g, seats: this.seats, colliders: this.cols, acts: this.acts, npcs: this.npcs, spawn: { ...spawn, x: this.ox + spawn.x, z: this.oz + spawn.z },
       bounds: { x0: this.ox + bounds.x0, x1: this.ox + bounds.x1, z0: this.oz + bounds.z0, z1: this.oz + bounds.z1, h: bounds.h },
-      bed: this.bed, doorSpots: this.doorSpots, pots: this.pots.map((p) => ({ x: this.ox + p.x, z: this.oz + p.z })), lights: this.lights, carts: this.carts, homeTv: this.homeTv,
+      bed: this.bed, doorSpots: this.doorSpots, pots: this.pots.map((p) => ({ x: this.ox + p.x, z: this.oz + p.z })), lights: this.lights, carts: this.carts, homeTv: this.homeTv, bathDoor: this.bathDoor,
       stats: { meshes: g.children.length, signs: this.signs, fixtures: this.fixtures, doors: this.doors, windows: this.windows },
       dispose: () => { this.homeTv?.dispose(); g.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.geometry.dispose(); if (o.userData.steam) (m.material as THREE.Material).dispose(); } }); g.parent?.remove(g); },
     };
@@ -1353,10 +1367,7 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.light(-2.0, 2.75, -3.4, 1.0, 0xfff3d6, 10);
       ib.light(-1.4, 6.1, -4.4, 1.2, 0xfff3d6, 12);
       ib.light(2.6, 6.1, 0.6, 1.0, 0xfff3d6, 11);
-      // ---- бытовые мелочи подъезда: велосипед, коляска, скамейка, доска объявлений ----
-      ib.f('chrome', -4.4, 0, 1.7, 0.1, 1.0, 1.5, false); ib.cyl('c:#111827', -4.1, 0, 1.7, 0.32, 0.08);
-      ib.f('c:#f8fafc', -3.7, 0, 5.2, 1.4, 0.9, 0.55, false); ib.f('c:#94a3b8', -3.7, 0.9, 5.2, 1.4, 0.3, 0.55, false);
-      ib.f('c:#78350f', -1.2, 0, 4.6, 1.6, 0.45, 0.5); ib.f('c:#78350f', -1.2, 0.45, 4.85, 1.6, 0.5, 0.1, false);
+      // Свободный подъезд: убраны скамья и бытовые предметы у входа.
       ib.f('c:#166534', W / 2 - 0.22, 1.35, 2.6, 0.06, 1.0, 1.8, false);
       ib.plant(-4.4, -5.9); ib.plant(3.4, -6.2);
       break;
@@ -1401,6 +1412,7 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.floor(bathX + 0.1, back + 0.1, right - 0.1, bathZ - 0.1, 'tex:floortile', 1.5, 0.012);
       ib.wall(bathX, back, bathX, bathZ, H, WALLS.white);
       ib.wall(bathX, bathZ, right, bathZ, H, WALLS.white, [[right - 1.5, 1.35]]);
+      if (!house) ib.bathroomDoor(right - 1.5, bathZ);
       ib.f('c:#f8fafc', right - 0.6, 0, back + 0.9, 0.65, 0.43, 0.9);
       ib.f('c:#f8fafc', right - 0.6, 0.43, back + 0.54, 0.62, 0.62, 0.24, false);
       ib.seat(right - 0.6, back + 0.95, 0, 'toilet', 'туалет');
@@ -1422,9 +1434,9 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.table(0.0, -1.5, 2, village ? '#92400e' : '#a8a29e');
       ib.rug(0, -1.5, 2.4, 2.3, village ? '#b98c6b' : '#d6d3d1');
       // Гостиная справа: диван смотрит к телевизору, центральный путь свободен.
-      ib.sofa(right - 1.25, 1.35, 2.2, -Math.PI / 2, house ? '#40251f' : '#64748b');
-      for (const z of [0.85, 1.85]) ib.seat(right - 1.25, z, -Math.PI / 2, 'sofa', 'диван');
-      ib.tv(right - 3.25, 1.35, 1.35, Math.PI / 2, house);
+      ib.sofa(right - 1.25, 1.35, house ? 2.0 : 2.2, -Math.PI / 2, house ? '#735342' : '#64748b');
+      for (const z of [0.9, 1.8]) ib.seat(right - 1.25, z, -Math.PI / 2, 'sofa', 'диван');
+      ib.tv(right - 3.25, 1.35, 1.35, Math.PI / 2, true);
       ib.rug(right - 2.25, 1.35, 2.5, 2.7, house ? '#87664c' : '#94a3b8');
       ib.plant(right - 0.55, front - 0.7);
       // Обновлённая домашняя мебель: фасады, ручки, детали и мягкий текстиль.
@@ -1434,7 +1446,7 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
         ib.f('c:#57534e', x, 0.65, back + 0.74, 0.18, 0.035, 0.025, false);
       }
       ib.f('c:#f5efe5', left + 1.65, 0.59, back + 2.1, 1.35, 0.06, 0.6, false);
-      ib.f('c:#d6b99a', right - 1.22, 0.48, 1.35, 0.65, 0.08, 1.4, false);
+      if (!house) ib.f('c:#d6b99a', right - 1.22, 0.48, 1.35, 0.65, 0.08, 1.4, false);
       ib.f('c:#e7e5e4', bathX - 0.5, 1.22, back + 1.66, 0.6, 0.025, 0.025, false);
       ib.f('c:#a8a29e', -1.9, 0, front - 0.65, 0.65, 0.5, 0.45); // обувница
       ib.f('c:#78350f', -1.4, 1.3, front - 0.16, 0.8, 0.08, 0.07, false); // крючки

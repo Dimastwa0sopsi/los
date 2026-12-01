@@ -1,0 +1,47 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const Database=require('better-sqlite3');
+const {createImpactLedgerLab}=require('../server/vehicle-impact-ledger-lab.cjs');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'impact-ledger-')),file=path.join(dir,'test.db');
+let db,other;
+try {
+ db=new Database(file);db.pragma('journal_mode = WAL');const ledger=createImpactLedgerLab(db);
+ db.prepare('INSERT INTO impact_lab_health(id,hp) VALUES (?,?)').run('bob',100);
+ db.prepare('INSERT INTO impact_lab_health(id,hp) VALUES (?,?)').run('car-B',100);
+ db.prepare('INSERT INTO impact_lab_health(id,hp) VALUES (?,?)').run('car-A',100);
+ const e={eventId:'event-1',driver:'alice',session:'session-A',world:'street',frame:7,kind:'player',vehicleId:'car-A',targetId:'bob',damage:30};
+ assert.deepEqual(ledger.commit(e),{status:'committed',before:100,after:70,revision:1,replayed:false});
+ assert.deepEqual(ledger.commit(e),{status:'committed',before:100,after:70,revision:1,replayed:true});
+ assert.equal(ledger.commit({...e,damage:31}).reason,'event_conflict');
+ assert.equal(ledger.commit({...e,eventId:'other'}).reason,'pair_frame_already_processed');
+ assert.equal(db.prepare('SELECT hp FROM impact_lab_health WHERE id=?').get('bob').hp,70);
+ const cars={eventId:'cars-1',driver:'alice',session:'session-A',world:'street',frame:9,kind:'vehicle',vehicleId:'car-A',targetId:'car-B',damage:15};
+ assert.equal(ledger.commit(cars).after,85);
+ assert.equal(ledger.commit({...cars,eventId:'cars-2',vehicleId:'car-B',targetId:'car-A'}).reason,'pair_frame_already_processed');
+ assert.equal(db.prepare('SELECT hp FROM impact_lab_health WHERE id=?').get('car-A').hp,100);
+ assert.equal(ledger.commit({...e,eventId:'unknown',targetId:'missing'}).reason,'target_unavailable');
+ assert.equal(ledger.commit({...e,eventId:'invalid',damage:Infinity}).reason,'invalid');
+ // Failure after the health write must roll back the whole transaction.
+ db.exec("CREATE TRIGGER impact_lab_failure BEFORE INSERT ON impact_lab_events WHEN NEW.event_id='failure' BEGIN SELECT RAISE(ABORT,'injected failure'); END");
+ assert.throws(()=>ledger.commit({...e,eventId:'failure',frame:8}),/injected failure/);
+ assert.deepEqual(ledger.readCurrent('bob'),{status:'current',hp:70,revision:1});
+ assert.equal(db.prepare('SELECT count(*) n FROM impact_lab_events WHERE event_id=?').get('failure').n,0);
+ db.exec('DROP TRIGGER impact_lab_failure');
+ other=new Database(file,{timeout:10});const ledger2=createImpactLedgerLab(other);
+ db.exec('BEGIN IMMEDIATE');assert.throws(()=>ledger2.commit({...e,eventId:'busy',frame:10}),/locked|busy/i);db.exec('ROLLBACK');
+ assert.equal(ledger2.commit({...e,eventId:'busy',frame:10}).after,40);
+ other.close();other=null;db.close();db=null;
+ db=new Database(file);const reopened=createImpactLedgerLab(db);
+ assert.deepEqual(reopened.commit(e),{status:'committed',before:100,after:70,revision:1,replayed:true});
+ assert.deepEqual(reopened.recover({eventId:e.eventId,driver:e.driver,session:e.session}),{status:'committed',before:100,after:70,revision:1,replayed:true});
+ assert.deepEqual(reopened.recover({eventId:e.eventId,driver:'eve',session:e.session}),reopened.recover({eventId:'missing',driver:'eve',session:e.session}));
+ assert.deepEqual(reopened.recover({eventId:e.eventId,driver:e.driver,session:'new-session'}),{status:'committed',before:100,after:70,revision:1,replayed:true});
+ assert.equal(reopened.commit({...e,eventId:'after-restart'}).reason,'pair_frame_already_processed');
+ assert.deepEqual(reopened.readCurrent('bob'),{status:'current',hp:40,revision:2});
+ assert.deepEqual(reopened.recover({eventId:e.eventId,driver:e.driver,session:'new-session'}),{status:'committed',before:100,after:70,revision:1,replayed:true},'историческая квитанция не должна выдаваться за текущее здоровье');
+ assert.equal(reopened.readCurrent('missing').reason,'not_found');
+ db.prepare('INSERT INTO impact_lab_health(id,hp,revision) VALUES (?,?,?)').run('limit',100,Number.MAX_SAFE_INTEGER);
+ assert.equal(reopened.commit({...e,eventId:'limit',targetId:'limit'}).reason,'invalid_revision');
+ assert.equal(reopened.readCurrent('limit').revision,Number.MAX_SAFE_INTEGER);
+ console.log('✓ SQLite-лаборатория: один результат, обратная пара, откат, блокировка и повтор после рестарта');
+} finally {if(other)other.close();if(db)db.close();fs.rmSync(dir,{recursive:true,force:true});}

@@ -40,10 +40,8 @@ export const PED_EYE: Omit<Eye, 'x' | 'z' | 'y' | 'yaw'> = { range: 34, half: Ma
 function relAngle(eye: Eye, tx: number, tz: number) {
   const dx = tx - eye.x, dz = tz - eye.z;
   const want = Math.atan2(dx, dz);
-  let d = want - eye.yaw;
-  while (d > Math.PI) d -= Math.PI * 2;
-  while (d < -Math.PI) d += Math.PI * 2;
-  return Math.abs(d);
+  const d = want - eye.yaw;
+  return Math.abs(Math.atan2(Math.sin(d),Math.cos(d)));
 }
 
 /**
@@ -51,22 +49,27 @@ function relAngle(eye: Eye, tx: number, tz: number) {
  * Укрытие за углом действительно ломает обзор — в этом весь смысл.
  */
 export function eyeSees(col: Collision, eye: Eye, tx: number, tz: number, targetEyeY = 1.2): boolean {
-  const dx = tx - eye.x, dz = tz - eye.z;
-  const dist = Math.hypot(dx, dz);
-  if (dist > eye.range) return false;
+  if (![eye.x,eye.y,eye.z,eye.yaw,eye.range,eye.half,eye.close,tx,tz,targetEyeY].every(Number.isFinite)) return false;
+  const dx = tx - eye.x, dy=targetEyeY-eye.y, dz = tz - eye.z;
+  const dist = Math.hypot(dx, dz), len=Math.hypot(dx,dy,dz);
+  if (len > eye.range) return false;
   if (dist > eye.close && relAngle(eye, tx, tz) > eye.half) return false;
-  if (dist < 0.4) return true;
-  const len = dist;
-  const hit = col.ray(eye.x, eye.y, eye.z, dx / len, (targetEyeY - eye.y) / len, dz / len, len);
-  return hit >= len - 0.6;      // стена ближе цели — не видит
+  if (len < 1e-6) return true;
+  const hit = col.ray(eye.x,eye.y,eye.z,dx/len,dy/len,dz/len,len);
+  // Do not let the tolerance make short walls completely transparent.
+  return hit >= len - Math.min(.6,len*.1);
 }
 
 /** Близость для задержания не должна проходить сквозь стену. */
 export function clearPoliceContact(col: Collision, from: {x:number; y:number; z:number}, to: {x:number; y:number; z:number}): boolean {
-  const dx = to.x - from.x, dz = to.z - from.z;
-  const distance = Math.hypot(dx, dz);
-  if (distance < 0.05) return Math.abs(to.y - from.y) < 2;
-  return col.ray(from.x, from.y, from.z, dx / distance, (to.y - from.y) / distance, dz / distance, distance) >= distance - 0.05;
+  if (![from.x,from.y,from.z,to.x,to.y,to.z].every(Number.isFinite)) return false;
+  const dx = to.x-from.x, dy=to.y-from.y, dz=to.z-from.z;
+  // Height is needed even if the collision model lacks the floor of a bridge.
+  if (Math.abs(dy)>=2) return false;
+  const distance=Math.hypot(dx,dy,dz);
+  if(distance<1e-6)return true;
+  const hit=col.ray(from.x,from.y,from.z,dx/distance,dy/distance,dz/distance,distance);
+  return hit >= distance - Math.min(.05,distance*.1);
 }
 
 /** Маска затрудняет распознавание пешего разыскиваемого, но не скрывает его вблизи. */

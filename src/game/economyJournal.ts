@@ -10,6 +10,10 @@ function isRequest(x: any): x is EconomyRequest {
     !x.payload || typeof x.payload !== 'object' || Array.isArray(x.payload)) return false;
   // Hamster request carries no actor, clock or coordinates supplied by a client.
   if (x.action === 'hamster') return Object.keys(x.payload).length === 0;
+  // Only the server catalogue identifies a business; no client price, actor,
+  // coordinates, or timestamp are part of the recovery request.
+  if (x.action === 'buy_business') return Object.keys(x.payload).join(',') === 'id' &&
+    typeof x.payload.id === 'string' && /^(kiosk|building):(?:0|[1-9]\d{0,8})$/.test(x.payload.id) && x.revision<Number.MAX_SAFE_INTEGER;
   if (x.action === 'bid') return Object.keys(x.payload).sort().join(',') === 'bid,id' && Number.isSafeInteger(x.payload.id) && x.payload.id > 0 && Number.isSafeInteger(x.payload.bid) && x.payload.bid > 0 && x.payload.bid <= 2147483647;
   if (x.action === 'list') return Object.keys(x.payload).sort().join(',') === 'key,kind,price' && ['vehicle','business','apartment','house'].includes(x.payload.kind) && typeof x.payload.key === 'string' && x.payload.key.length > 0 && x.payload.key.length <= 128 && Number.isSafeInteger(x.payload.price) && x.payload.price > 0 && x.payload.price <= 2147483647;
   if (x.action === 'trunk') {
@@ -20,7 +24,7 @@ function isRequest(x: any): x is EconomyRequest {
   }
   return false;
 }
-function journalKey(server: string, nick: string): string | null {
+export function economyJournalKey(server: string, nick: string): string | null {
   try {
     const url = new URL(server), name = nick.normalize('NFKC').trim().toLowerCase();
     if (!['ws:','wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !/^[\p{L}\p{N} _.-]{2,16}$/u.test(name)) return null;
@@ -29,7 +33,7 @@ function journalKey(server: string, nick: string): string | null {
 }
 export class EconomyJournal {
   private key: string | null;
-  constructor(private storage: Store, server: string, nick: string) { this.key=journalKey(server,nick); }
+  constructor(private storage: Store, server: string, nick: string) { this.key=economyJournalKey(server,nick); }
   read(): ReadResult {
     if (!this.key) return {ok:false,error:'invalid_identity'};
     try {

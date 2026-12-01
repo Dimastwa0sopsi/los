@@ -9,7 +9,7 @@ import { generateSpeedCameras, cameraDetects, cameraFine, type SpeedCamera } fro
 // Игровой движок «Лос-Город»: цикл, игрок, транспорт, интерьеры, работа, полиция, такси, автопилот
 import * as THREE from 'three';
 import { CITY_SIZE, CHUNK, SAVE_KEY, clamp, angleDiff, RNG, type Settings, resolveMobile, LANE_OFF, saveSettings, qualityPreset } from './config';
-import { generateLayout, nearestRoadPoint, astar, type WorldLayout, type Building } from './worldgen';
+import { generateLayout, nearestRoadPoint, astar, validRoadLink, type WorldLayout, type Building } from './worldgen';
 import { NetClient, genderColor, type RemoteState, type NetEvent, type Listing, type ChatMsg, type ServerPlayer } from './net';
 import { sendTicket } from './support';
 import { Combat } from './combat';
@@ -22,8 +22,8 @@ import { availableInMode, auctionBoxes, setAuctionMode } from './auctionMode';
 import { EconomyBarrier, type EconomyRequest, type EconomyRecovery } from './economyBarrier';
 import { EconomyJournal } from './economyJournal';
 import { Character, type Pose } from './character';
-import { Vehicle, AIDriver, playerDrive, damagedSpeedLimit, heliLanded, nearestNodeFast, trafficCrash, trafficSpawnOverlap, type AICtx, type DriveResult } from './vehicles';
-import { PedSystem, randomLook, type Ped } from './npc';
+import { Vehicle, AIDriver, playerDrive, damagedSpeedLimit, heliLanded, nearestNodeFast, trafficCrash, trafficSpawnOverlap, vehicleAxisContact, vehicleSweepContact, laneOff, type AICtx, type DriveResult } from './vehicles';
+import { PedSystem, randomLook, pedestrianObstacle, type Ped, type PedVehicle, type PedVehicleMotion } from './npc';
 import { buildInterior, interiorForBuilding, MALL_SHOP_KINDS, type Interior, type InteriorKind, type InteriorSeat } from './interiors';
 import { Sound } from './audio';
 import { Input } from './input';
@@ -36,7 +36,7 @@ import { eyeSees, recognitionEye, clearPoliceContact, policePedCanAct, policePat
 import { Radio } from './radio';
 import { hamsterSpot, isHamsterSpot, makeHamster } from './hamster';
 import {makeSpawnCat} from './spawnCatModel';
-import {spawnCatBench,CAT_TALK_DISTANCE} from './spawnCatGuide';
+import {spawnCatBench,CAT_TALK_DISTANCE,CAT_SCALE} from './spawnCatGuide';
 import { petHamsterSolo, HAMSTER_PET_MS, HAMSTER_RUN_MS } from './hamsterReward';
 import {parseHamsterWorld,hamsterWorldPose,type HamsterWorld} from './hamsterOnlineWorld';
 import {applyHamsterPetVisual,remoteHamsterPetActive} from './hamsterPetVisual';
@@ -207,9 +207,9 @@ export class Game {
   rideOn: { id: string; name: string; t: number; dur: number } | null = null;
   lying = false; carrying = false; autopilot = false; destination: { x: number; z: number } | null = null;
   job: Job | null = null; taxi: { v: Vehicle; stage: 'coming' | 'waiting' | 'riding' | 'arrived' | 'leaving'; dist: number; t: number } | null = null;
-  service: { v: Vehicle; kind: 'police' | 'ambulance'; t: number } | null = null;
+  service: { v: Vehicle; kind: 'police' | 'ambulance'; t: number; treated?: boolean; done?: boolean } | null = null;
   debris: Debris[] = []; marker!: THREE.Mesh; flash!: THREE.PointLight; headlight!: THREE.SpotLight; neonLight!: THREE.PointLight;
-  bustT = 0; noPoliceT = 0; robbedAt = new Map<number, number>();
+  bustT = 0; noPoliceT = 0; private policeSpawnT = 0; robbedAt = new Map<number, number>();
   intro: { t: number; dur: number } | null = null;
   private raf = 0; private last = 0; private hudT = 0; private chunkT = 0; private lightT = 0; private saveT = 0; private promptT = 0; private slowT = 0; private envT = 0; private aiT = 0;
   /** доставка еды: осталось секунд и что везут */
@@ -390,7 +390,7 @@ export class Game {
     if (this.disposed) return;
     this.scene.add(this.W.root);
     const catBench=spawnCatBench(this.L.playerSpawn);
-    this.spawnCat=makeSpawnCat();this.spawnCat.position.set(catBench.x,.49,catBench.z);this.spawnCat.rotation.y=catBench.r;
+    this.spawnCat=makeSpawnCat();this.spawnCat.position.set(catBench.x,.485,catBench.z);this.spawnCat.rotation.y=catBench.r;this.spawnCat.scale.setScalar(CAT_SCALE);
     this.W.root.add(this.spawnCat);
     const hamsterLocation = hamsterSpot(this.L, this.col);
     this.hamster = makeHamster();
@@ -576,7 +576,8 @@ export class Game {
   }
   private roadSpotNear(x: number, z: number) {
     const r = nearestRoadPoint(this.L, x, z);
-    const e = this.L.edges[r.e]; const a = this.L.nodes[e.a], b = this.L.nodes[e.b];
+    const e = this.L.edges[r.e]; if (!e) return null;
+    const a = this.L.nodes[e.a], b = this.L.nodes[e.b];
     const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
     const off = e.w / 2 - 1.4;
     return { x: r.x + (-dz / l) * off, z: r.z + (dx / l) * off, a: Math.atan2(dx, dz) };
@@ -595,8 +596,9 @@ export class Game {
       const d = Math.hypot(n.x - this.px, n.z - this.pz);
       if (d > 260 || (!near && d < 90) || d < 25 || this.suppressed(n.x, n.z)) continue;
       const opts = (L.adj[n.id] ?? []).filter((x) => {
+        if(!validRoadLink(L,n.id,x)) return false;
         const edge = L.edges[x.e], next = L.nodes[x.n];
-        return edge && edge.kind !== 'dirt' && next && Number.isFinite(next.x) && Number.isFinite(next.z) && Math.hypot(next.x - n.x, next.z - n.z) > 0.01;
+        return edge.kind !== 'dirt' && Math.hypot(next.x - n.x, next.z - n.z) > 0.01;
       });
       if (!opts.length) continue;
       const nb = opts[Math.floor(this.rng.next() * opts.length)];
@@ -674,6 +676,7 @@ export class Game {
     this.interior = it; this.interiorKind = kind;
     this.scene.add(it.group);
     this.activeCol = new Collision(it.colliders, 4);
+    if (it.bathDoor && !it.bathDoor.open) this.activeCol.dynamic.push(it.bathDoor.box);
     this.W.root.visible = false; this.vehGroup.visible = false; this.marker.visible = false;
     const p = spot ?? it.spawn;
     this.px = p.x; this.pz = p.z; this.py = p.y ?? 0; this.pa = p.a; this.camYaw = p.a; this.camPitch = 0.3; this.pvy = 0;
@@ -883,24 +886,45 @@ export class Game {
     const detained = this.soloDetained();
     if (!detained) this.survival(dt);
     if (this.intro) { this.updateIntro(dt); this.updateWorldSystems(dt); this.emitHud(dt); return; }
+    // Capture local vehicles before both player and NPC movement in this frame.
+    const pedVehicleStarts = this.interior ? undefined : this.capturePedVehicleMotion();
     if (!this.panel && !detained) this.handleInput(dt);
     if (detained && this.state.soloCustody?.phase === 'jailed') {
       this.player.root.position.set(this.px, this.py, this.pz); this.player.root.rotation.set(0, this.pa, 0); this.player.pose('idle', performance.now()/1000);
     } else this.updatePlayer(dt);
     this.updateSoloCustody(dt);
     this.enforceWorldBounds();
-    this.updateWorldSystems(dt);
+    this.updateWorldSystems(dt, pedVehicleStarts);
     if (!this.interior) this.updateGates(dt);
     this.updateCamera(dt);
     this.updateUnderwater();
     this.emitHud(dt);
     this.saveT += dt; if (this.saveT > 15) { this.saveT = 0; this.save(); }
   }
-  private updateWorldSystems(dt: number) {
+  private capturePedVehicleMotion(): Map<Vehicle, PedVehicleMotion> {
+    const result = new Map<Vehicle, PedVehicleMotion>();
+    for (const v of this.vehicles) {
+      // Interpolated remote snapshots cannot establish a reliable travelled path.
+      if (v.role === 'remote' || v.role === 'npcpuppet' || !v.model.group.visible) continue;
+      result.set(v,{x:v.x,y:v.y,z:v.z,heading:v.heading,speed:v.speed});
+    }
+    return result;
+  }
+  private pedestrianVehicles(starts?: Map<Vehicle, PedVehicleMotion>): PedVehicle[] {
+    if (this.interior) return [];
+    return this.vehicles.filter(v=>v.model.group.visible && Math.abs(v.x-this.px)+Math.abs(v.z-this.pz)<160).map(v=>({
+      x:v.x,y:v.role==='npcpuppet' ? undefined : v.y,z:v.z,height:v.spec.hei,speed:v.speed,r:v.spec.len/2,
+      heading:v.heading,length:v.spec.len,width:v.spec.wid,mine:v===this.inVeh && !this.passenger,
+      canHit:v.role!=='remote' && v.role!=='npcpuppet',previous:starts?.get(v),
+    }));
+  }
+  private updateWorldSystems(dt: number, pedVehicleStarts?: Map<Vehicle, PedVehicleMotion>) {
     const inside = !!this.interior;
     this.updateHamster(Date.now());
     for (const [v, animation] of this.testTrunks) {
       if (!this.vehicles.includes(v)) { this.testTrunks.delete(v); continue; }
+      const f=v.forward();
+      if (animation.opening && (inside || this.inVeh || this.rideOn || this.rideRemote || !v.model.group.visible || Math.abs(v.speed)>=.3 || Math.hypot(this.px-(v.x-f.x*v.spec.len/2),this.pz-(v.z-f.z*v.spec.len/2))>=3.5)) animation.opening=false;
       animation.elapsed = stepTrunkMotion(animation.kind, animation.elapsed, animation.opening, dt);
       v.model.setExperimentalTrunkElapsed(animation.elapsed);
     }
@@ -944,14 +968,14 @@ export class Game {
     }
     // пешеходы
     // Стоящие машины тоже препятствия; скорость по-прежнему учитывается отдельно для наезда.
-    const vehs = this.interior ? [] : this.vehicles.filter((v) => v.model.group.visible && Math.abs(v.x - this.px) + Math.abs(v.z - this.pz) < 160).map((v) => ({ x: v.x, z: v.z, speed: v.speed, r: v.spec.len / 2, heading: v.heading, length: v.spec.len, width: v.spec.wid, mine: v === this.inVeh && !this.passenger }));
+    const vehs = this.pedestrianVehicles(pedVehicleStarts);
     this.peds.update(dt, performance.now() / 1000, {
       px: this.px, pz: this.pz, py: this.py, playerVisible: !this.inVeh && !this.rideRemote && this.state.health > 0, otherPlayers: this.nearbyRemotePedestrians(), inside, viewDist: this.drawDist(),
       suppress: (x, z) => this.suppressed(x, z), lightState: (n, ew) => this.lightState(n, ew),
       hitPlayer: (d, fx, fz, heavy) => { this.trafficPanic(fx, fz, 45); return this.combat.takeHit(d, fx, fz, { heavy }); },
       foePos: (id) => { const r = this.remotes.get(id); return r && r.visible && r.hp > 0 && !r.inVeh ? { x: r.x, z: r.z } : null; },
       hitFoe: (id, d, fx, fz, heavy) => this.net?.sendEvent({ e: 'hit', t: id, d: Math.round(d), k: 'fist', hx: r2(fx), hz: r2(fz), heavy }),
-      obstacles: (x, z) => this.activeCol.query(x, z, 0.3).some((b) => b.y1 > 0.5), vehicles: vehs,
+      obstacles: (x, z, y) => pedestrianObstacle(this.activeCol,x,z,y), vehicles: vehs,
     });
     this.updateDebris(dt);
     this.combat.updateFx(dt);
@@ -969,7 +993,13 @@ export class Game {
     const mv = this.inVeh;
     // авто-свет: в темноте и в дождь фары включаются сами
     if (mv && !this.passenger && !mv.model.lightsOn && !mv.lightsUserOff && Math.abs(mv.speed) > 1 && this.isNight()) mv.model.setLights(true);
-    if (mv?.model.tuning.rainbow) mv.model.updateRainbow(performance.now() / 1000);
+    // Each vehicle has its own headlight material; animate visible parked and
+    // remote vehicles too rather than relying on an accidentally shared colour.
+    const lightsTime=performance.now()/1000;
+    for (const vehicle of this.vehicles) if (vehicle.model.group.visible) {
+      if (vehicle.model.tuning.rainbow) vehicle.model.updateRainbow(lightsTime);
+      if (vehicle.model.hazards) vehicle.model.updateHazard(lightsTime);
+    }
     this.gpsT += dt; if (this.gpsT > 0.7) { this.gpsT = 0; this.updateGps(); }
     this.slowT += dt;
     if (this.slowT > 0.25) {
@@ -1411,6 +1441,7 @@ export class Game {
       if (this.taxi.stage === 'waiting' || this.taxi.stage === 'coming') { this.taxi.stage = 'waiting'; v.ai!.mode = 'idle'; v.speed = 0; this.seat(v, true); this.openPanel({ type: 'map', mode: 'taxi' }); this.toast('Выберите на карте, куда ехать'); }
       return;
     }
+    if (this.service?.v === v) { this.toast('Машина службы занята вызовом'); return; }
     if (v.role === 'remote') { const lst = this.remoteListingOf(v); if (lst) { this.toast('Это машина на продажу — нажмите E, чтобы купить'); return; } const r = this.remoteOwnerOf(v); if (r) this.startRide(r); return; }
     if (!canDrive(this.state.documents, v.spec.body)) { this.toast('Нужна водительская лицензия — получите её в мэрии. Без неё можно ездить только на электросамокате'); return; }
     if (v.owned && this.listingOfUid(v.owned.uid)) { this.toast('Машина выставлена на продажу. Снимите объявление (E)'); return; }
@@ -1426,9 +1457,10 @@ export class Game {
       if (v.role === 'police') this.addWanted(2, 'Угон полицейской машины'); else if (this.policeWitness(60)) this.addWanted(1, 'Угон автомобиля');
       v.ai = null; v.role = 'traffic'; v.sirens = false; v.speed = 0;
       if (v.dummy) { // водитель выброшен из машины
+        const look=v.dummyCharacter?.look;
         v.removeDummy();
         const ped = this.peds.peds.find((p) => p.kind === 'city' && p.state !== 'gone' && p.state !== 'down' && Math.hypot(p.x - this.px, p.z - this.pz) > 25) ?? this.peds.peds.find((p) => p.kind === 'city');
-        if (ped) { const f = v.forward(); ped.x = v.x + f.z * (v.spec.wid / 2 + 0.9); ped.z = v.z - f.x * (v.spec.wid / 2 + 0.9); ped.state = ped.brave ? 'fight' : 'flee'; ped.timer = 8; ped.foe = undefined; ped.attackCd = 1; }
+        if (ped) { if (look) ped.char.setLook(look); const f = v.forward(); ped.x = v.x + f.z * (v.spec.wid / 2 + 0.9); ped.z = v.z - f.x * (v.spec.wid / 2 + 0.9); ped.state = ped.brave ? 'fight' : 'flee'; ped.timer = 8; ped.foe = undefined; ped.attackCd = 1; }
         this.toast('🚗 Вы угнали машину!');
       }
     }
@@ -1556,6 +1588,7 @@ export class Game {
       if (v.isHeli) return;
       return;
     }
+    const previous = {x:v.x,z:v.z,y:v.y,heading:v.heading};
     const mv = I.move();
     let throttle = Math.max(0, Math.max(mv.y, I.vDown('gas') ? 1 : 0, I.down(K.forward) || I.down('ArrowUp') ? 1 : 0));
     const brake = Math.max(0, Math.max(-mv.y, I.vDown('brake') ? 1 : 0));
@@ -1601,7 +1634,6 @@ export class Game {
     const steerIn = clamp((this.driftAssist ? steer * 1.25 : steer) + buzzWobble, -1, 1);
     if (!this.autopilot) res = playerDrive(v, { throttle, brake, steer: steerIn, handbrake: hbKey || assistHb, wheelie, up }, dt, this.col, this.settings.transmission === 'manual', (x, z) => this.isWater(x, z));
     if (v.isHeli) v.hasDriver = true;
-    if (v.model.hazards) v.model.updateHazard(performance.now() / 1000);
     v.sync();
     // столкновения
     if (res.impact > 6) this.crash(v, res.impact);
@@ -1619,7 +1651,8 @@ export class Game {
       // трюки больше не приносят денег — только отметка в HUD
       this.toast(`${res.stunt.kind === 'Дрифт' ? '💨' : '🏍'} ${res.stunt.kind}: ${res.stunt.t.toFixed(1)} с · ${Math.round(res.stunt.dist)} м`);
     }
-    this.vehicleCollisions(v, dt);
+    this.vehicleCollisions(v, dt, previous);
+    v.sync();
     this.px = v.x; this.pz = v.z; this.py = v.y; this.pa = v.heading;
     if (this.job?.type === 'combine' && v.role === 'job') this.harvest(v);
     // поза
@@ -1635,7 +1668,7 @@ export class Game {
       const f = v.forward();
       this.headlight.position.set(v.x + f.x * v.spec.len * 0.5, v.y + 0.9, v.z + f.z * v.spec.len * 0.5);
       this.headlight.target.position.set(v.x + f.x * 20, v.y, v.z + f.z * 20);
-      this.headlight.color.set(v.model.tuning.lights); this.headlight.intensity = 30;
+      this.headlight.color.set(v.model.headlightColor()); this.headlight.intensity = 30;
     } else this.headlight.intensity = 0;
     if (v.model.tuning.neon) { this.neonLight.color.set(v.model.tuning.neon); this.neonLight.position.set(v.x, v.y + 0.2, v.z); this.neonLight.intensity = this.isNight() ? 3 : 1; } else this.neonLight.intensity = 0;
     // звук
@@ -1685,39 +1718,69 @@ export class Game {
       }
     }
   }
-  private vehicleCollisions(v: Vehicle, dt: number) {
-    for (const o of this.vehicles) {
-      if (o === v || !o.model.group.visible) continue;
-      const dx = o.x - v.x, dz = o.z - v.z;
-      if (Math.abs(dx) + Math.abs(dz) > 16) continue;
-      if (v.isHeli && v.y - o.y > o.spec.hei) continue;
-      // ближайшие точки осей
-      const f1 = v.forward(), f2 = o.forward();
-      let best = Infinity, bx = 0, bz = 0;
-      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-        const ax = v.x + f1.x * i * (v.spec.len / 2 - v.spec.wid / 2), az = v.z + f1.z * i * (v.spec.len / 2 - v.spec.wid / 2);
-        const cx = o.x + f2.x * j * (o.spec.len / 2 - o.spec.wid / 2), cz = o.z + f2.z * j * (o.spec.len / 2 - o.spec.wid / 2);
-        const d = Math.hypot(cx - ax, cz - az); if (d < best) { best = d; bx = cx - ax; bz = cz - az; }
+  private vehicleCollisions(v: Vehicle, dt: number, previous?: {x:number;z:number;y:number;heading:number}) {
+    if(previous) {
+      const end={x:v.x,z:v.z,y:v.y,heading:v.heading};
+      let first=1;
+      for(const o of this.vehicles) {
+        // Remote/puppet positions are interpolated and not authoritative;
+        // do not treat this new local sweep as an online impact protocol.
+        if(o===v || o.role==='remote' || o.role==='npcpuppet' || !o.model.group.visible)continue;
+        const t=vehicleSweepContact({...previous,len:v.spec.len,wid:v.spec.wid,hei:v.spec.hei},end,
+          {x:o.x,z:o.z,y:o.y,heading:o.heading,len:o.spec.len,wid:o.spec.wid,hei:o.spec.hei});
+        if(t!==null && t<first)first=t;
       }
+      if(first<1) {
+        v.x=previous.x+(end.x-previous.x)*first;v.z=previous.z+(end.z-previous.z)*first;v.y=previous.y+(end.y-previous.y)*first;
+        const angle=end.heading-previous.heading;
+        v.heading=previous.heading+Math.atan2(Math.sin(angle),Math.cos(angle))*first;
+      }
+    }
+    for (const o of this.vehicles) {
+      // Network copies, including offline parked snapshots, are visual and
+      // interpolated. Never move or damage them as if this client owned them.
+      if (o === v || o.role === 'remote' || o.role === 'npcpuppet' || !o.model.group.visible) continue;
+      const dx = o.x - v.x, dz = o.z - v.z;
+      const reach=Math.hypot(v.spec.len,v.spec.wid)/2+Math.hypot(o.spec.len,o.spec.wid)/2;
+      if (Math.hypot(dx,dz)>reach) continue;
+      if (v.y >= o.y+o.spec.hei || o.y >= v.y+v.spec.hei) continue;
+      // Exact nearest points of the two horizontal centre-line segments, not
+      // just three samples per car (which miss the middle of long bodies).
+      const f1 = v.forward(), f2 = o.forward();
+      const contact=vehicleAxisContact({x:v.x,z:v.z,fx:f1.x,fz:f1.z,len:v.spec.len,wid:v.spec.wid},
+        {x:o.x,z:o.z,fx:f2.x,fz:f2.z,len:o.spec.len,wid:o.spec.wid});
+      const best=contact.distance,bx=contact.dx,bz=contact.dz;
       const minD = (v.spec.wid + o.spec.wid) / 2 * 0.95;
       if (best >= minD) continue;
-      const nx = bx / (best || 1), nz = bz / (best || 1), push = minD - best;
+      // Perfectly overlapping samples have no normal. Use the centre offset,
+      // then relative motion, then the vehicle's forward axis so the cars
+      // separate instead of remaining stuck with a zero push vector.
+      let nx: number, nz: number;
+      if (best > 1e-6) { nx=bx/best; nz=bz/best; }
+      else {
+        let fx=dx, fz=dz, length=Math.hypot(fx,fz);
+        if (length<1e-6) { fx=f1.x*v.speed-f2.x*o.speed; fz=f1.z*v.speed-f2.z*o.speed; length=Math.hypot(fx,fz); }
+        if (length<1e-6) { fx=f1.x; fz=f1.z; length=Math.hypot(fx,fz)||1; }
+        nx=fx/length; nz=fz/length;
+      }
+      const push = minD - best;
       const movable = o.role === 'traffic' || o.role === 'police' || o.role === 'taxi' || o.role === 'service';
       if (movable) { v.x -= nx * push * 0.5; v.z -= nz * push * 0.5; o.x += nx * push * 0.5; o.z += nz * push * 0.5; }
       else { v.x -= nx * push; v.z -= nz * push; o.x += nx * push * 0.15; o.z += nz * push * 0.15; }
       o.sync();
-      const rel = Math.abs((f1.x * v.speed - f2.x * o.speed) * nx + (f1.z * v.speed - f2.z * o.speed) * nz);
+      // A separating overlap still needs positional correction, but must not
+      // cause a fresh crash, damage or wanted stars while driving away.
+      const rel = Math.max(0, (f1.x * v.speed - f2.x * o.speed) * nx + (f1.z * v.speed - f2.z * o.speed) * nz);
       if (rel > 3) {
         v.speed *= 0.4; o.speed *= 0.3;
         if (o.role === 'traffic' && o.ai && o !== this.inVeh) {
           // После удара игроком водитель пытается выехать, не исчезая.
           o.shock = 0; o.ai.panic(v.x, v.z, 5);
-          const n = nearestNodeFast(this.L, o.x, o.z), next = this.L.adj[n]?.[0];
-          if (next) { o.ai.route = [n, next.n]; o.ai.k = 0; o.ai.mode = 'wander'; }
+          this.setWanderRoute(o,o.ai);
         } else o.shock = 3;
         if (rel > 8) {
           this.crash(v, rel);
-          if (!o.unbreakable) o.condition -= rel * 0.0032;
+          if (!o.unbreakable) o.condition = Math.max(0, o.condition - rel * 0.0032);
           if (!o.unbreakable && rel > 12) this.spawnDebris(o);
         }
         if (o.role === 'police' || o.spec.service === 'police' || o.spec.service === 'ambulance') this.addWanted(1, 'Столкновение со служебным автомобилем');
@@ -1737,25 +1800,46 @@ export class Game {
     const L = this.L;
     const cur = nearestRoadPoint(L, v.x, v.z);
     const ce = L.edges[cur.e];
+    if (!ce) return null;
     const A = L.nodes[ce.a], B = L.nodes[ce.b];
     const f = v.forward();
     const toB = (B.x - A.x) * f.x + (B.z - A.z) * f.z;
     const ahead = toB >= 0 ? ce.b : ce.a, behind = toB >= 0 ? ce.a : ce.b;
     const dr = nearestRoadPoint(L, dest.x, dest.z);
     const de = L.edges[dr.e];
+    if (!de) return null;
     const ai = new AIDriver();
-    let bestRoute: number[] | null = null; let bestEnd = 0;
+    // A destination ahead on the same segment does not require driving to the
+    // intersection and then doubling back on the opposite lane.
+    const towardAhead = toB >= 0 ? dr.t >= cur.t : dr.t <= cur.t;
+    if (cur.e === dr.e && towardAhead) {
+      const N=L.nodes[behind], M=L.nodes[ahead], dx=M.x-N.x, dz=M.z-N.z, len=Math.hypot(dx,dz);
+      const off=laneOff(de.kind);
+      ai.route=[behind,ahead]; ai.k=0; ai.mode='route'; ai.arrived=false;
+      ai.final={x:dr.x-dz/len*off,z:dr.z+dx/len*off};
+      return ai;
+    }
+    let bestRoute: number[] | null = null; let bestEnd = 0; let bestDistance = Infinity;
     for (const end of [de.a, de.b]) {
       if (!ai.setRoute(L, ahead, end, null)) continue;
-      if (!bestRoute || ai.route.length < bestRoute.length) { bestRoute = [...ai.route]; bestEnd = end; }
+      // Fewer road nodes do not necessarily mean a shorter journey: roads
+      // vary in length and the destination can be near either end of its edge.
+      let distance = Math.hypot(L.nodes[end].x-dr.x,L.nodes[end].z-dr.z);
+      for (let i=1;i<ai.route.length;i++) {
+        const a=L.nodes[ai.route[i-1]], b=L.nodes[ai.route[i]];
+        distance += Math.hypot(b.x-a.x,b.z-a.z);
+      }
+      if (distance < bestDistance) { bestRoute = [...ai.route]; bestEnd = end; bestDistance = distance; }
     }
     if (!bestRoute) return null;
     const other = bestEnd === de.a ? de.b : de.a;
     const E = L.nodes[bestEnd], O = L.nodes[other];
     const dx = O.x - E.x, dz = O.z - E.z, l = Math.hypot(dx, dz) || 1;
-    const off = de.kind === 'highway' ? 4 : de.kind === 'city' || de.kind === 'avenue' ? LANE_OFF : 2.1;
+    const off = laneOff(de.kind);
     const final = { x: dr.x + (-dz / l) * off, z: dr.z + (dx / l) * off };
-    ai.route = [behind, ...bestRoute]; ai.k = 0; ai.mode = 'route'; ai.final = final; ai.arrived = false;
+    // Include the destination edge so the driver approaches the point along
+    // the lane instead of reaching an endpoint and then turning across it.
+    ai.route = [behind, ...bestRoute, other]; ai.k = 0; ai.mode = 'route'; ai.final = final; ai.arrived = false;
     if (ai.route.length >= 2 && ai.route[0] === ai.route[1]) ai.route.shift();
     if (ai.route.length < 2) ai.route = [behind, ahead];
     return ai;
@@ -1771,9 +1855,9 @@ export class Game {
   private nearbyRemotePedestrians() {
     if (!this.online) return [];
     const key = this.interiorKey();
-    return [...this.remotes.values()].filter(r => r.visible && r.ikey === key && !r.inVeh && r.hp > 0 && Math.abs(r.x-this.px)+Math.abs(r.z-this.pz)<180).map(r => ({x:r.x,z:r.z}));
+    return [...this.remotes.values()].filter(r => r.visible && r.ikey === key && !r.inVeh && r.hp > 0 && Math.abs(r.x-this.px)+Math.abs(r.z-this.pz)<180).map(r => ({x:r.x,y:r.y,z:r.z}));
   }
-  private aiCtx(): AICtx { return { L: this.L, vehicles: this.vehicles, player: { x: this.px, z: this.pz, inVehicle: this.inVeh }, lightState: (n, ew) => this.lightState(n, ew), rand: () => this.rng.next(), col: this.col, pedestrians: this.interior ? [] : [...this.peds.peds.filter(p => p.kind !== 'static' && p.state !== 'gone' && p.state !== 'down' && p.state !== 'knocked' && p.active && (!this.peds.onlineMode || p.kind === 'puppet' || p.role === 'police')).map(p => ({x:p.x,z:p.z})), ...this.nearbyRemotePedestrians()] }; }
+  private aiCtx(): AICtx { return { L: this.L, vehicles: this.vehicles, player: { x: this.px, y: this.py, z: this.pz, inVehicle: this.inVeh }, lightState: (n, ew) => this.lightState(n, ew), rand: () => this.rng.next(), col: this.col, pedestrians: this.interior ? [] : [...this.peds.peds.filter(p => p.kind !== 'static' && p.state !== 'gone' && p.state !== 'down' && p.state !== 'knocked' && p.active && (!this.peds.onlineMode || p.kind === 'puppet' || p.role === 'police')).map(p => ({x:p.x,y:p.kind === 'puppet' ? undefined : p.y,z:p.z})), ...this.nearbyRemotePedestrians()] }; }
   // ================= ТРАФИК =================
   private updateVehicleSinking(dt: number) {
     for (const v of this.vehicles) {
@@ -1808,13 +1892,18 @@ export class Game {
       }
       if (d > 300 && v.role !== 'taxi' && v.role !== 'service' && !v.sirens) continue; // далеко — заморожен
       v.ai.step(v, dt, ctx);
+      if (v.role === 'police' && v.sirens) { const p = { x: v.x, z: v.z }; const h = this.col.pushCircle(p, v.spec.wid * 0.55, v.y, v.spec.hei, 0.55); if (h) { v.x = p.x; v.z = p.z; } }
+      v.y += (this.col.groundAt(v.x, v.z, v.y, 0.6, 0.4) - v.y) * Math.min(1, dt * 8);
       // Убираем только обычный NPC-трафик; машины с игроками и служебные не исчезают.
       if (v.role === 'traffic' && v !== this.inVeh && v.ai && v.model.group.visible) {
-        const other = this.vehicles.find(o => o !== v && o !== this.inVeh && o.role === 'traffic' && o.ai && o.model.group.visible && Math.abs(o.x - v.x) + Math.abs(o.z - v.z) < 14 && trafficCrash(v, o));
+        const other = this.vehicles.find(o => {
+          if(o === v || o === this.inVeh || o.role !== 'traffic' || !o.ai || !o.model.group.visible) return false;
+          // Circumscribed radii cover diagonal and long vehicles too.
+          const reach=Math.hypot(v.spec.len,v.spec.wid)/2+Math.hypot(o.spec.len,o.spec.wid)/2;
+          return Math.hypot(o.x-v.x,o.z-v.z) < reach && trafficCrash(v,o);
+        });
         if (other) { this.removeVehicle(other); this.removeVehicle(v); continue; }
       }
-      if (v.role === 'police' && v.sirens) { const p = { x: v.x, z: v.z }; const h = this.col.pushCircle(p, v.spec.wid * 0.55, 0, 1.6, 0.55); if (h) { v.x = p.x; v.z = p.z; } }
-      v.y += (this.col.groundAt(v.x, v.z, v.y, 0.6, 0.4) - v.y) * Math.min(1, dt * 8);
       if (d < 200) { v.model.animate(v.speed * dt, v.steer * 0.6); v.sync(); if (v.sirens) v.model.sirens(performance.now() / 1000); }
     }
     this.aiT += dt;
@@ -1869,19 +1958,20 @@ export class Game {
     if (this.soloDetained()) { this.sound.sirenSound(false); return; }
     const s = this.state;
     const chasers = this.vehicles.filter(policePatrolCanDetain);
-    if (!s.wanted) this.lastSeen = null;
+    if (!s.wanted) { this.lastSeen = null; this.policeSpawnT = 0; }
     // что полиция видит прямо сейчас: это и есть «поле зрения как в GTA V»
     this.seenNow = s.wanted > 0 ? this.policeSees() : false;
     if (s.wanted > 0 && !this.lastSeen) this.lastSeen = { x: this.px, z: this.pz, t: 0 };
     if (s.wanted > 0 && this.seenNow) this.lastSeen = { x: this.px, z: this.pz, t: 0 };
     if (this.lastSeen) this.lastSeen.t += dt;
     if (s.wanted > 0 && !this.interior) {
-      if (chasers.length < s.wanted) {
-        const nodes = this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.lastSeen!.x, n.z - this.lastSeen!.z); return d > 110 && d < 220 && (this.L.adj[n.id]?.length ?? 0) > 0; });
-        if (nodes.length) {
-          const n = nodes[Math.floor(this.rng.next() * nodes.length)];
-          const v = new Vehicle('police', 'police'); v.place(n.x + 3, n.z + 3, 0); v.hasDriver = true; v.addDummyDriver();
-          v.ai = new AIDriver(); v.ai.mode = 'chase'; v.ai.obeyLights = false; v.ai.route = [n.id, this.L.adj[n.id][0].n];
+      this.policeSpawnT=Math.max(0,(this.policeSpawnT ?? 0)-dt);
+      if (chasers.length < s.wanted && this.policeSpawnT<=0) {
+        this.policeSpawnT=.75;
+        const spawn=this.findDispatchSpawn(this.lastSeen!.x,this.lastSeen!.z,110,220,VEHICLES.police);
+        if (spawn) {
+          const v = new Vehicle('police', 'police'); v.place(spawn.x,spawn.z,spawn.a); v.hasDriver = true; v.addDummyDriver();
+          v.ai = new AIDriver(); v.ai.mode = 'chase'; v.ai.obeyLights = false; v.ai.route = [spawn.from,spawn.to];
           v.ai.chaseTarget = () => {
             if (this.seenNow || !this.lastSeen) return { x: this.inVeh ? this.inVeh.x : this.px, z: this.inVeh ? this.inVeh.z : this.pz };
             return { x: this.lastSeen.x, z: this.lastSeen.z };      // потеряли из виду — идём по следу
@@ -1992,73 +2082,161 @@ export class Game {
   // ================= ТАКСИ И СЛУЖБЫ =================
   /** Уехать после заказа можно только по связанной дороге. */
   private setWanderRoute(v: Vehicle, ai: AIDriver) {
-    let nearest = -1, distance = Infinity;
+    let nearest = -1, next = -1, distance = Infinity;
     for (const n of this.L.nodes) {
-      if (!this.L.adj[n.id]?.length) continue;
+      if (!n) continue;
+      const link=this.L.adj[n.id]?.find(l=>validRoadLink(this.L,n.id,l));
+      if (!link) continue;
       const d = Math.hypot(n.x - v.x, n.z - v.z);
-      if (d < distance) { distance = d; nearest = n.id; }
+      if (d < distance) { distance = d; nearest = n.id; next=link.n; }
     }
     ai.k = 0;
-    if (nearest >= 0) { ai.mode = 'wander'; ai.route = [nearest, this.L.adj[nearest][0].n]; }
+    if (nearest >= 0) { ai.mode = 'wander'; ai.route = [nearest, next]; }
     else { ai.mode = 'idle'; ai.route = []; }
+  }
+  /** Search a bounded set of connected roads and reject occupied spawn points.
+   * This is local and uses only currently visible/interpolated objects. */
+  private findDispatchSpawn(x:number,z:number,minD:number,maxD:number,spec:Vehicle['spec'], accept?: (spot:{x:number;z:number;a:number;from:number;to:number})=>boolean) {
+    if (![x,z,minD,maxD].every(Number.isFinite) || minD<0 || maxD<=minD) return null;
+    const nodes=this.L.nodes.filter(n=>{
+      if(!n || !Number.isInteger(n.id) || this.L.nodes[n.id]!==n || !Number.isFinite(n.x) || !Number.isFinite(n.z))return false;
+      const d=Math.hypot(n.x-x,n.z-z);
+      return d>minD && d<maxD && (this.L.adj[n.id]?.some(l=>validRoadLink(this.L,n.id,l)) ?? false);
+    });
+    if(!nodes.length)return null;
+    const first=Math.min(nodes.length-1,Math.max(0,Math.floor(this.rng.next()*nodes.length)||0));
+    const people=[{x:this.px,z:this.pz},...this.peds.peds.filter(p=>p.active && p.kind!=='static' && p.state!=='gone').map(p=>({x:p.x,z:p.z})),...this.nearbyRemotePedestrians()];
+    for(let i=0;i<Math.min(nodes.length,32);i++) {
+      const n=nodes[(first+i)%nodes.length];
+      for(const link of this.L.adj[n.id] ?? []) {
+        if(!validRoadLink(this.L,n.id,link))continue;
+        const next=this.L.nodes[link.n],edge=this.L.edges[link.e];
+        const dx=next.x-n.x,dz=next.z-n.z,len=Math.hypot(dx,dz),fx=dx/len,fz=dz/len,off=laneOff(edge.kind);
+        if(off+spec.wid/2>edge.w/2)continue;
+        const along=Math.min(9,len*.5),sx=n.x+fx*along-fz*off,sz=n.z+fz*along+fx*off,a=Math.atan2(dx,dz);
+        const spawn={x:sx,z:sz,heading:a,len:spec.len,wid:spec.wid};
+        if(this.vehicles.some(v=>v.model.group.visible && trafficSpawnOverlap(spawn,{x:v.x,z:v.z,heading:v.heading,len:v.spec.len,wid:v.spec.wid})))continue;
+        const reach=Math.hypot(spec.len,spec.wid)/2+.2;
+        if(this.col.query(sx,sz,reach).some(b=>b.y1>.55 && b.y0<spec.hei && trafficSpawnOverlap(spawn,{x:(b.x0+b.x1)/2,z:(b.z0+b.z1)/2,heading:0,len:b.z1-b.z0,wid:b.x1-b.x0},.15)))continue;
+        if(people.some(p=>{const px=p.x-sx,pz=p.z-sz;return Math.abs(px*fx+pz*fz)<spec.len/2+1 && Math.abs(px*fz-pz*fx)<spec.wid/2+1;}))continue;
+        // Sample the footprint, not just the corners: a narrow strip of water,
+        // a drop in support or the edge of the world may cross its middle.
+        const ground=this.col.groundAt(sx,sz,0,.6);
+        let surfaceOK=Number.isFinite(ground);
+        const forwardSteps=Math.ceil(spec.len),sideSteps=Math.ceil(spec.wid);
+        for(let f=0;surfaceOK && f<=forwardSteps;f++)for(let s=0;s<=sideSteps;s++) {
+          const along=(f/forwardSteps-.5)*spec.len,side=(s/sideSteps-.5)*spec.wid;
+          const px=sx+fx*along+fz*side,pz=sz+fz*along-fx*side;
+          const support=this.col.groundAt(px,pz,0,.6);
+          if((px-540)**2+(pz-540)**2>=WORLD_BOUND_R**2 || this.isWater(px,pz) || !Number.isFinite(support) || Math.abs(support-ground)>.45) {surfaceOK=false;break;}
+        }
+        if(!surfaceOK)continue;
+        const candidate={x:sx,z:sz,a,from:n.id,to:link.n};
+        if (!accept || accept(candidate)) return candidate;
+      }
+    }
+    return null;
+  }
+  /** Try other free locations when the first road cannot reach the destination. */
+  private prepareDispatch(type:'taxi'|'police'|'ambulance', role:'taxi'|'service', maxD:number) {
+    const spot=this.roadSpotNear(this.px,this.pz);
+    if (!spot) return null;
+    const v=new Vehicle(type,role);
+    const result:{ai:AIDriver|null}={ai:null};
+    // Bound costly path searches as well as the number of candidate nodes.
+    let remaining=24;
+    const accept=(candidate:{x:number;z:number;a:number})=>{
+      if (remaining--<=0) return false;
+      v.place(candidate.x,candidate.z,candidate.a);
+      result.ai=this.routeFor(v,spot);
+      return result.ai!==null;
+    };
+    const spawn=this.findDispatchSpawn(this.px,this.pz,90,maxD,VEHICLES[type],accept)
+      ?? (remaining>0 ? this.findDispatchSpawn(this.px,this.pz,40,maxD*2,VEHICLES[type],accept) : null);
+    if (!spawn || !result.ai) { v.dispose(); return null; }
+    v.hasDriver=true; v.addDummyDriver();
+    return {v,ai:result.ai};
   }
   callTaxi() {
     if (this.interior) { this.toast('Выйдите на улицу, чтобы вызвать такси'); return; }
-    if (this.taxi && this.taxi.stage !== 'leaving') { this.toast('Такси уже вызвано'); return; }
-    const n = this.pickSpawnNode(90, 200); if (n < 0) { this.toast('Нет свободных машин'); return; }
-    const v = new Vehicle('taxi', 'taxi'); const N0 = this.L.nodes[n]; v.place(N0.x, N0.z, 0); v.hasDriver = true; v.addDummyDriver();
-    const spot = this.roadSpotNear(this.px, this.pz);
-    const ai = this.routeFor(v, spot);
-    if (!ai) { v.dispose(); this.toast('Такси не может проехать к вам'); return; }
-    ai.onArrive = () => { if (this.taxi?.v === v && this.taxi.stage === 'coming') { this.taxi.stage = 'waiting'; v.speed = 0; this.toast('Такси прибыло и ждёт вас (F — сесть)'); } };
+    if (this.taxi && (this.taxi.stage !== 'leaving' || this.inVeh === this.taxi.v)) { this.toast('Такси уже вызвано'); return; }
+    const previous=this.taxi;
+    const dispatch=this.prepareDispatch('taxi','taxi',200);
+    if (!dispatch) { this.toast('Нет свободной машины с маршрутом к вам'); return; }
+    // The old departure must not become an untracked permanent taxi when a
+    // replacement is ordered. Do this only once the new dispatch succeeded.
+    if (previous && this.vehicles.includes(previous.v)) this.removeVehicle(previous.v);
+    const {v,ai}=dispatch;
+    ai.onArrive = () => { if (this.taxi?.v === v && this.taxi.stage === 'coming' && v.ai === ai) { this.taxi.stage = 'waiting'; v.speed = 0; this.toast('Такси прибыло и ждёт вас (F — сесть)'); } };
     v.ai = ai; ai.obeyLights = true; this.addVehicle(v);
     this.taxi = { v, stage: 'coming', dist: 0, t: 0 };
     this.toast('Такси вызвано — следите за значком 🚕 на карте');
   }
   cancelTaxi() {
-    const t = this.taxi; if (!t) { this.toast('Нет активного заказа'); return; }
+    const t = this.taxi; if (!t || t.stage === 'leaving') { this.toast('Нет активного заказа'); return; }
     if (t.stage === 'riding') {
       const fare = Math.round(3 + (t.dist / 1000) * 10);
-      this.state.money -= Math.min(this.state.money, fare); t.v.ai!.mode = 'idle'; t.v.speed = 0; t.stage = 'arrived';
-      this.toast(`Поездка прервана. Оплата $${fare}. Можно выйти (E)`); return;
+      const pay=Math.min(this.state.money, fare); this.state.money -= pay; if(t.v.ai) t.v.ai.mode = 'idle'; t.v.speed = 0; t.stage = 'arrived';
+      this.destination=null; this.gpsRoute=null;
+      this.save(); this.toast(`Поездка прервана. Оплата $${pay}. Можно выйти (E)`); return;
     }
     if (this.passenger && this.inVeh === t.v) { t.stage = 'arrived'; this.exitVehicle(true); }
     t.stage = 'leaving'; t.t = 0; t.v.ai = new AIDriver(); this.setWanderRoute(t.v, t.v.ai);
     this.toast('Заказ такси отменён');
   }
   private taxiGo(dest: { x: number; z: number }) {
-    const t = this.taxi; if (!t) return;
+    const t = this.taxi;
+    if (!t || t.stage !== 'waiting' || this.inVeh !== t.v || !this.passenger) return;
     const ai = this.routeFor(t.v, dest);
     if (!ai) { this.toast('Точка недоступна — выберите другую'); this.openPanel({ type: 'map', mode: 'taxi' }); return; }
     ai.onArrive = () => {
-      if (!this.taxi || this.taxi.v !== t.v) return;
+      if (this.taxi !== t || t.stage !== 'riding' || t.v.ai !== ai || this.inVeh !== t.v || !this.passenger) return;
       const fare = Math.round(5 + (t.dist / 1000) * 12);
       const pay = Math.min(this.state.money, fare); this.state.money -= pay;
-      t.stage = 'arrived'; t.v.speed = 0; this.destination = null; this.gpsRoute = null; this.toast(`Прибыли! Стоимость поездки $${fare}. Нажмите F, чтобы выйти`); this.sound.coin();
+      t.stage = 'arrived'; t.v.speed = 0; this.destination = null; this.gpsRoute = null; this.save(); this.toast(`Прибыли! Оплата $${pay}. Нажмите F, чтобы выйти`); this.sound.coin();
     };
     t.v.ai = ai; t.stage = 'riding'; t.dist = 0; this.toast('Едем! Такси построило маршрут');
   }
   private updateTaxi(dt: number) {
     const t = this.taxi; if (!t) return;
     t.dist += Math.abs(t.v.speed * dt);
-    if (t.stage === 'leaving') { t.t += dt; if (t.t > 25 || Math.hypot(t.v.x - this.px, t.v.z - this.pz) > 250) { if (this.inVeh !== t.v) this.removeVehicle(t.v); this.taxi = null; } }
-  }
-  private pickSpawnNode(minD: number, maxD: number) {
-    const c = this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.px, n.z - this.pz); return d > minD && d < maxD && n.gi !== undefined && (this.L.adj[n.id]?.length ?? 0) > 0; });
-    const c2 = c.length ? c : this.L.nodes.filter((n) => { const d = Math.hypot(n.x - this.px, n.z - this.pz); return d > 40 && d < maxD * 2 && (this.L.adj[n.id]?.length ?? 0) > 0; });
-    return c2.length ? c2[Math.floor(this.rng.next() * c2.length)].id : -1;
+    if (t.stage === 'coming') {
+      t.t += dt;
+      if (t.t > 120 && this.inVeh !== t.v) {
+        this.taxi = null;
+        if (this.vehicles.includes(t.v)) this.removeVehicle(t.v);
+        this.toast('Такси не смогло доехать. Попробуйте вызвать его ещё раз');
+        return;
+      }
+    }
+    if (t.stage === 'leaving') {
+      t.t += dt;
+      if ((t.t > 25 || Math.hypot(t.v.x - this.px, t.v.z - this.pz) > 250) && this.inVeh !== t.v) {
+        this.taxi = null;
+        if (this.vehicles.includes(t.v)) this.removeVehicle(t.v);
+      }
+    }
   }
   callService(kind: 'police' | 'ambulance') {
     if (this.interior) { this.toast('Выйдите на улицу — машина подъедет к вам'); return; }
     if (this.service) { this.toast('Служба уже едет'); return; }
-    const n = this.pickSpawnNode(90, 220); if (n < 0) return;
-    const v = new Vehicle(kind === 'police' ? 'police' : 'ambulance', 'service'); const N0 = this.L.nodes[n]; v.place(N0.x, N0.z, 0); v.hasDriver = true; v.addDummyDriver();
-    const ai = this.routeFor(v, this.roadSpotNear(this.px, this.pz)); if (!ai) { v.dispose(); return; }
+    const type=kind === 'police' ? 'police' : 'ambulance';
+    const dispatch=this.prepareDispatch(type,'service',220);
+    if (!dispatch) { this.toast('Нет свободной машины службы с маршрутом к вам'); return; }
+    const {v,ai}=dispatch;
     ai.obeyLights = false; ai.speedMul = 1.3; v.sirens = true; v.ai = ai; this.addVehicle(v);
     ai.onArrive = () => {
-      if (kind === 'ambulance') { const fee = Math.min(this.state.money, 250); this.state.money -= fee; this.state.health = 100; this.toast(`Скорая помощь оказала помощь. Счёт: $${fee}`); }
+      const s=this.service;
+      if (!s || s.v!==v || s.treated || v.ai!==ai) return;
+      s.treated=true; s.t=0;
+      // The destination is fixed at call time. Do not treat or charge someone
+      // who has since gone indoors, moved away or changed floors.
+      const near=!this.interior && Number.isFinite(this.py) && Number.isFinite(v.y)
+        && Math.abs(this.py-v.y)<3 && Math.hypot(this.px-v.x,this.pz-v.z)<25;
+      if (!near) this.toast('Служба прибыла, но не нашла вас рядом');
+      else if (kind === 'ambulance') { const fee = Math.min(this.state.money, 250); this.state.money -= fee; this.state.health = 100; this.save(); this.toast(`Скорая помощь оказала помощь. Счёт: $${fee}`); }
       else this.toast('Патруль прибыл: всё спокойно');
-      v.sirens = false; v.model.rebuild(); if (this.service) this.service.t = 0;
+      v.sirens = false; v.model.rebuild();
     };
     this.service = { v, kind, t: 0 };
     this.toast(kind === 'police' ? 'Полиция выехала к вам' : 'Скорая выехала к вам');
@@ -2066,36 +2244,66 @@ export class Game {
   private updateService(dt: number) {
     const s = this.service; if (!s) return;
     s.t += dt;
-    if (s.v.ai?.arrived && s.t > 8) { s.v.ai = new AIDriver(); this.setWanderRoute(s.v, s.v.ai); s.t = 0; (s as { done?: boolean }).done = true; }
-    if ((s as { done?: boolean }).done && s.t > 20) { this.removeVehicle(s.v); this.service = null; }
-    if (s.t > 120) { this.removeVehicle(s.v); this.service = null; }
+    if (!s.done && s.v.ai?.arrived && s.t > 8) { s.v.ai = new AIDriver(); this.setWanderRoute(s.v, s.v.ai); s.t = 0; s.done = true; }
+    if ((s.done && s.t > 20) || s.t > 120) {
+      const timedOut=!s.done;
+      this.service = null; // invalidate callbacks before removing the vehicle
+      if (this.inVeh === s.v) { s.v.ai=null; s.v.sirens=false; }
+      else if (this.vehicles.includes(s.v)) this.removeVehicle(s.v);
+      if (timedOut) this.toast('Служба не смогла доехать. Попробуйте вызвать её ещё раз');
+    }
   }
   deliverCar(uidv: string) {
     if (this.interior) { this.toast('Выйдите на улицу'); return; }
     const v = this.vehicles.find((x) => x.owned?.uid === uidv); if (!v) return;
     if (v === this.inVeh) { this.toast('Вы уже в этой машине'); return; }
     if (this.state.money < 150) { this.toast('Доставка стоит $150'); return; }
+    const spot=this.findCarDeliverySpot(v,v);
+    if (!spot) { this.toast('Рядом нет свободного сухого места для доставки'); return; }
+    v.place(spot.x, spot.z, spot.a, spot.y); v.speed = 0; v.immersion = 0;
+    if (v.owned) v.owned.pos = {x:spot.x,z:spot.z,a:spot.a,y:spot.y};
     this.state.money -= 150;
-    const spot = v.isHeli ? this.freeSpotNear(this.px + 8, this.pz + 8) : this.roadSpotNear(this.px, this.pz);
-    v.place(spot.x, spot.z, (spot as { a?: number }).a ?? 0, this.col.groundAt(spot.x, spot.z, 2, 3)); v.speed = 0;
+    this.save();
     this.toast(`${v.spec.name} доставлен к вам ($150)`); this.sound.coin();
   }
-  /** место выдачи: рядом с игроком, не в стене и не в воде; если у дороги тесно — просто перед игроком */
-  private deliverSpotNear(x: number, z: number) {
-    const base = this.roadSpotNear(x, z);
-    const a = this.pa ?? 0;
-    const fx = Math.sin(a), fz = Math.cos(a);
-    const tries: { x: number; z: number; a: number }[] = [{ ...base }];
-    for (const r of [5, 9]) tries.push({ x: base.x + fx * r, z: base.z + fz * r, a: base.a }, { x: base.x - fx * r, z: base.z - fz * r, a: base.a });
-    for (const d of [8, 12, 16]) tries.push({ x: x + fx * d, z: z + fz * d, a });
-    for (const t of tries) {
-      const dist = Math.hypot(t.x - x, t.z - z);
-      if (dist < 3 || dist > 70) continue;                     // не на голове и не за три квартала
-      if (this.isWater(t.x, t.z)) continue;
-      if (this.col.solidAt(t.x, 1, t.z)) continue;
-      return t;
+  /** Local placement check; online positions can be stale, so this is not server authority. */
+  private findCarDeliverySpot(v: Pick<Vehicle,'spec'|'isHeli'>, exclude: Vehicle | null = null): {x:number;z:number;a:number;y:number} | null {
+    const a=this.pa ?? 0;
+    const candidates: {x:number;z:number;a:number}[]=[];
+    if (!v.isHeli) { const road=this.roadSpotNear(this.px,this.pz); if (road) candidates.push(road); }
+    for (const radius of [8,14,22,30]) for (let i=0;i<8;i++) {
+      const angle=a+i*Math.PI/4;
+      candidates.push({x:this.px+Math.sin(angle)*radius,z:this.pz+Math.cos(angle)*radius,a});
     }
-    return { x: x + fx * 8, z: z + fz * 8, a };
+    const people=[{x:this.px,y:this.py,z:this.pz},
+      ...this.peds.peds.filter(p=>p.active && p.kind!=='static' && p.state!=='gone').map(p=>({x:p.x,y:p.kind==='puppet'?undefined:p.y,z:p.z})),
+      ...this.nearbyRemotePedestrians()];
+    for (const t of candidates) {
+      const spawn={x:t.x,z:t.z,heading:t.a,len:v.spec.len,wid:v.spec.wid};
+      // Delivery is searched at street level: do not treat the top of a wall
+      // or a box as a parking surface just because it is below five metres.
+      const y=this.col.groundAt(t.x,t.z,0,.6);
+      const fx=Math.sin(t.a),fz=Math.cos(t.a),rx=Math.cos(t.a),rz=-Math.sin(t.a);
+      // Sample the entire footprint, not only centre and corners: a narrow
+      // strip of water or an unsupported edge can otherwise lie between them.
+      const stepsF=Math.max(1,Math.ceil(v.spec.len/.8)),stepsS=Math.max(1,Math.ceil(v.spec.wid/.8));
+      let surfaceOK=true;
+      for(let i=0;i<=stepsF && surfaceOK;i++) for(let j=0;j<=stepsS;j++) {
+        const f=v.spec.len*(i/stepsF-.5),s=v.spec.wid*(j/stepsS-.5);
+        const x=t.x+fx*f+rx*s,z=t.z+fz*f+rz*s;
+        if ((x-540)**2+(z-540)**2 >= WORLD_BOUND_R**2 || this.isWater(x,z) || Math.abs(this.col.groundAt(x,z,0,.6)-y)>.45) { surfaceOK=false; break; }
+      }
+      if(!surfaceOK) continue;
+      const sameLevel=(otherY:number|undefined,height:number|undefined)=>!Number.isFinite(otherY) || !Number.isFinite(height) || height!<=0 || (y<otherY!+height!+.5 && otherY!<y+v.spec.hei+.5);
+      if(this.vehicles.some(o=>o!==exclude && o.model.group.visible && sameLevel(o.role==='npcpuppet'?undefined:o.y,o.spec.hei) && trafficSpawnOverlap(spawn,{x:o.x,z:o.z,heading:o.heading,len:o.spec.len,wid:o.spec.wid}))) continue;
+      const reach=Math.hypot(v.spec.len,v.spec.wid)/2+.2;
+      if(this.col.query(t.x,t.z,reach).some(b=>b.y1>y+.55 && b.y0<y+v.spec.hei && trafficSpawnOverlap(spawn,{
+        x:(b.x0+b.x1)/2,z:(b.z0+b.z1)/2,heading:0,len:b.z1-b.z0,wid:b.x1-b.x0,
+      },.15))) continue;
+      if(people.some(p=>{if(!sameLevel(p.y,1.8))return false;const dx=p.x-t.x,dz=p.z-t.z;return Math.abs(dx*fx+dz*fz)<v.spec.len/2+1 && Math.abs(dx*rx+dz*rz)<v.spec.wid/2+1;})) continue;
+      return {...t,y};
+    }
+    return null;
   }
   /** выдать авто рядом с игроком: машина НЕ попадает в собственность и в гараж */
   /** 🎁 выдать предмет (панель Colab): сразу в инвентарь, с тостом и уведомлением сервера */
@@ -2130,9 +2338,11 @@ export class Game {
     const known = !!VEHICLES[type];
     const model = known ? type : 'lada';
     if (!known && type) this.toast(`Модели «${type}» нет — выдаём ${VEHICLES[model].name}`);
-    const spot = this.deliverSpotNear(this.px, this.pz);
+    const spec=VEHICLES[model];
+    const spot = this.findCarDeliverySpot({spec,isHeli:spec.body==='heli'});
+    if (!spot) { this.toast('Рядом нет свободного сухого места для выдачи транспорта'); return false; }
     const v = new Vehicle(model, 'service');
-    v.place(spot.x, spot.z, spot.a, this.col.groundAt(spot.x, spot.z, 2, 3));
+    v.place(spot.x, spot.z, spot.a, spot.y);
     v.speed = 0; v.fuel = 100; v.condition = 1; v.hasDriver = false; v.lightsUserOff = true;
     this.addVehicle(v);
     const d = Math.round(Math.hypot(v.x - this.px, v.z - this.pz));
@@ -2284,31 +2494,33 @@ export class Game {
   /** стоимость штрафстоянки */
   impoundFee() { return 1500; }
   impoundUid(): string | null { return this.state.svc?.impound?.uid ?? null; }
-  private deliverOwned(uidv: string) {
+  private deliverOwned(uidv: string, price: number) {
     const o = this.state.vehicles.find((x) => x.uid === uidv);
-    if (!o) return false;
-    const spot = this.deliverSpotNear(this.px, this.pz);
-    const v = this.ownedVehicleNear(uidv);
+    if (!o || !VEHICLES[o.type]) { this.toast('Машина не найдена'); return false; }
+    if (this.state.money < price) { this.toast('Недостаточно денег'); this.sound.error(); return false; }
+    const v = this.ownedVehicleNear(uidv), spec=VEHICLES[o.type];
+    const spot = this.findCarDeliverySpot(v ?? {spec,isHeli:spec.body==='heli'},v);
+    if (!spot) { this.toast('Рядом нет свободного сухого места для доставки'); return false; }
+    if (!this.pay(price)) return false;
     if (v) {
       if (this.inVeh === v) this.exitVehicle(true);
-      v.place(spot.x, spot.z, spot.a, this.col.groundAt(spot.x, spot.z, 2, 3));
-      v.speed = 0;
+      v.place(spot.x, spot.z, spot.a, spot.y);
+      v.speed = 0; v.immersion = 0;
     } else {
       // не spawnOwned: автомобиль уже есть в гараже — второй записи в списке быть не должно
       const fresh = new Vehicle(o.type, 'owned', o.color, o);
-      fresh.place(spot.x, spot.z, spot.a, this.col.groundAt(spot.x, spot.z, 2, 3));
+      fresh.place(spot.x, spot.z, spot.a, spot.y);
       this.addVehicle(fresh);
     }
-    o.pos = { x: spot.x, z: spot.z, a: spot.a };
+    o.pos = { x: spot.x, z: spot.z, a: spot.a, y:spot.y };
     return true;
   }
   /** забрать машину со штрафстоянки */
   retrieveImpound() {
     const uidv = this.impoundUid();
     if (!uidv) { this.toast('На штрафстоянке ваших машин нет'); return; }
-    if (!this.pay(this.impoundFee())) return;
+    if (!this.deliverOwned(uidv,this.impoundFee())) return;
     (this.state.svc ??= {}).impound = null;
-    this.deliverOwned(uidv);
     this.toast('🚗 Машина выдана со штрафстоянки — стоит рядом');
     this.sound.coin(); this.save();
   }
@@ -2319,9 +2531,8 @@ export class Game {
     if (!own.length) { this.toast('У вас нет машин'); return; }
     const uidv = s.impound?.uid ?? own.map((o) => ({ o, d: Math.hypot((this.ownedVehicleNear(o.uid)?.x ?? o.pos?.x ?? 0) - this.px, (this.ownedVehicleNear(o.uid)?.z ?? o.pos?.z ?? 0) - this.pz) })).sort((a, b) => a.d - b.d)[0].o.uid;
     const price = s.impound?.uid === uidv ? 1100 : 800;
-    if (!this.pay(price)) return;
+    if (!this.deliverOwned(uidv,price)) return;
     s.impound = null;
-    this.deliverOwned(uidv);
     this.toast(`🚚 Эвакуатор привёз ${VEHICLES[own.find((o) => o.uid === uidv)!.type].name} — $${price}`);
     this.sound.coin(); this.save();
   }
@@ -2982,6 +3193,15 @@ export class Game {
   private actPrompt(action: string, label: string): Prompt {
     const b = this.L.buildings[this.state.location?.b ?? 0];
     if (action === 'exit') return { text: 'E — ' + label, keys: ['E'], act: () => this.exitInterior() };
+    if (action === 'bathroom_door') return {text: this.interior?.bathDoor?.open ? 'E — закрыть дверь ванной' : 'E — открыть дверь ванной', keys:['E'], act:()=>{
+      const door=this.interior?.bathDoor;if(!door)return;
+      const b=door.box;
+      if (door.open && this.px > b.x0-.4 && this.px < b.x1+.4 && this.pz > b.z0-.4 && this.pz < b.z1+.4) {this.toast('Отойдите от дверного проёма');return;}
+      door.open=!door.open; door.pivot.rotation.y=door.open ? Math.PI/2 : 0;
+      if (door.open) this.activeCol.dynamic=this.activeCol.dynamic.filter(box=>box!==b);
+      else if (!this.activeCol.dynamic.includes(b)) this.activeCol.dynamic.push(b);
+      this.sound.door();
+    }};
     if (action === 'home_tv') return {text: this.interior?.homeTv?.isOn ? 'E — выключить телевизор' : 'E — включить телевизор', keys:['E'], act:()=>{
       const tv=this.interior?.homeTv;if(!tv)return;
       if(tv.isOn) {tv.stop();this.toast('Телевизор выключен');} else tv.start(text=>this.toast(text));
@@ -3823,7 +4043,7 @@ export class Game {
     if (this.state.promos.includes(c)) return 'Этот промокод уже активирован';
     const spawnCar = (type: string, color: string) => {
       const o = this.newOwned(type, color, { paid: 0 });
-      const spot = this.interior ? this.freeSpotNear(this.L.dealerLot.x, this.L.dealerLot.z) : this.roadSpotNear(this.px, this.pz);
+      const spot = (this.interior ? null : this.roadSpotNear(this.px, this.pz)) ?? this.freeSpotNear(this.L.dealerLot.x, this.L.dealerLot.z);
       this.spawnOwned(o, spot.x, spot.z, (spot as { a?: number }).a ?? 0);
       return o;
     };
@@ -3936,8 +4156,11 @@ export class Game {
   }
   // ================= КАРТА =================
   mapClick(x: number, z: number, mode: 'waypoint' | 'taxi' | 'autopilot') {
+    if (mode === 'taxi' && (!this.taxi || this.taxi.stage !== 'waiting' || this.inVeh !== this.taxi.v || !this.passenger)) {
+      this.toast('Выберите маршрут, находясь в ожидающем такси'); return;
+    }
     const L = this.L;
-    if (x < L.bounds.x0 || x > L.bounds.x1 || z < L.bounds.z0 || z > L.bounds.z1) { this.toast('Точка вне карты'); return; }
+    if (!Number.isFinite(x) || !Number.isFinite(z) || x < L.bounds.x0 || x > L.bounds.x1 || z < L.bounds.z0 || z > L.bounds.z1) { this.toast('Точка вне карты'); return; }
     const r = nearestRoadPoint(L, x, z);
     if (r.d > 250) { this.toast('Рядом нет дорог — выберите другую точку'); return; }
     this.destination = { x: r.x, z: r.z };
@@ -4015,12 +4238,24 @@ export class Game {
     // автопилот/такси — показываем их реальный маршрут
     const ai = this.inVeh?.ai && (this.autopilot || this.passenger) ? this.inVeh.ai : null;
     if (ai && ai.mode === 'route' && ai.route.length > 1) {
-      const pts = [{ x: p.x, z: p.z }, ...ai.route.slice(ai.k + 1).map((n) => ({ x: this.L.nodes[n].x, z: this.L.nodes[n].z }))];
-      if (ai.final) pts.push(ai.final);
-      this.gpsRoute = pts; return;
+      const remaining=ai.route.slice(ai.k);
+      const valid=Number.isInteger(ai.k) && ai.k>=0 && ai.k<ai.route.length && remaining.every((n,i)=>{
+        const node=this.L.nodes[n];
+        return !!node && Number.isFinite(node.x) && Number.isFinite(node.z) && (i===0 || (this.L.adj[remaining[i-1]] ?? []).some(link=>link?.n===n && validRoadLink(this.L,remaining[i-1],link)));
+      });
+      if (valid) {
+        // A final point may lie mid-edge; the opposite endpoint exists only
+        // to steer on that edge and must not appear beyond the destination.
+        const nodeIds=ai.final ? remaining.slice(1,-1) : remaining.slice(1);
+        const pts = [{ x: p.x, z: p.z }, ...nodeIds.map((n) => ({ x: this.L.nodes[n].x, z: this.L.nodes[n].z }))];
+        if (ai.final) pts.push(ai.final);
+        this.gpsRoute = pts; return;
+      }
+      this.gpsRoute=null; this.gpsKey=''; return;
     }
     const from = nearestNodeFast(this.L, p.x, p.z);
     const r = nearestRoadPoint(this.L, t.x, t.z); const e = this.L.edges[r.e];
+    if (!e) { this.gpsRoute = null; this.gpsKey = ''; return; }
     const to = Math.hypot(this.L.nodes[e.a].x - r.x, this.L.nodes[e.a].z - r.z) < Math.hypot(this.L.nodes[e.b].x - r.x, this.L.nodes[e.b].z - r.z) ? e.a : e.b;
     const key = from + ':' + to + ':' + Math.round(t.x) + ':' + Math.round(t.z);
     if (key === this.gpsKey && this.gpsRoute) { this.gpsRoute[0] = { x: p.x, z: p.z }; return; }
@@ -4120,10 +4355,11 @@ export class Game {
   takeTruckOrder(o: TruckOrder) {
     if (!this.state.trucker) { this.toast('Сначала устройтесь на работу в офисе «Восток-Транс»'); return; }
     if (this.job) { this.toast('Сначала завершите текущую работу'); return; }
+    const drop = this.roadSpotNear(o.x, o.z);
+    if (!drop) { this.toast('Маршрут недоступен — попробуйте позже'); return; }
     const bay = this.L.depot.bays.find((b) => !this.vehicles.some((v) => Math.hypot(v.x - b.x, v.z - b.z) < 6)) ?? this.L.depot.bays[0];
     const truck = new Vehicle(['semi', 'magistral2', 'dalnoboy', 'severyanin', 'titanxl', 'refr'][Math.floor(Math.random() * 6)], 'job', ['#9f1239', '#1e40af', '#f8fafc', '#15803d'][Math.floor(Math.random() * 4)]);
     truck.place(bay.x, bay.z, bay.a); truck.fuel = 100; this.addVehicle(truck);
-    const drop = this.roadSpotNear(o.x, o.z);
     this.job = { type: 'truck', stage: 'toTruck', order: o, drop: { x: drop.x, z: drop.z }, truck };
     this.closePanel(); this.toast(`🚚 Заказ принят: «${o.cargo}» → ${o.name}. Фура ждёт на площадке`);
   }
@@ -4329,7 +4565,7 @@ export class Game {
   }
   private nearbyTrunkVehicle(): Vehicle | undefined {
     if (this.inVeh || this.interior || this.rideRemote || this.rideOn) return undefined;
-    return this.vehicles.filter(car => car.owned && this.state.vehicles.some(o => o.uid === car.owned?.uid) && !this.listingOfUid(car.owned.uid) && car.model.group.visible && Math.abs(car.speed) < 0.3 && trunkMotionKind(car.spec.body, car.spec.variant) !== null)
+    return this.vehicles.filter(car => car.owned && this.state.vehicles.includes(car.owned) && this.state.vehicles.filter(o => o.uid === car.owned?.uid).length === 1 && !this.listingOfUid(car.owned.uid) && car.model.group.visible && Math.abs(car.speed) < 0.3 && trunkMotionKind(car.spec.body, car.spec.variant) !== null)
       .map(car => { const f = car.forward(); return { car, distance: Math.hypot(this.px - (car.x - f.x * car.spec.len / 2), this.pz - (car.z - f.z * car.spec.len / 2)) }; })
       .filter(x => x.distance < 2.5).sort((a,b) => a.distance - b.distance)[0]?.car;
   }
@@ -4592,10 +4828,10 @@ export class Game {
     for (const r of list) {
       if (!Array.isArray(r) || r.length < 7) continue;
       const [id, type, color, x, z, a, sp, sir] = r as [number, string, string, number, number, number, number, number];
-      if (!VEHICLES[type] || ![x, z, a].every(Number.isFinite)) continue;
+      if (!VEHICLES[type] || !Number.isSafeInteger(id) || id < 1 || ![x, z, a].every(Number.isFinite)) continue;
       const key = owner + ':' + id; seen.add(key);
       let e = this.npcCars.get(key);
-      if (!e) { const v = new Vehicle(type, 'npcpuppet', typeof color === 'string' ? color : undefined); v.place(x, z, a, 0); v.hasDriver = true; v.addDummyDriver(); this.addVehicle(v); e = { v, tx: x, tz: z, ta: a, ts: sp, t: now }; this.npcCars.set(key, e); }
+      if (!e) { const v = new Vehicle(type, 'npcpuppet', typeof color === 'string' ? color : undefined); v.place(x, z, a, 0); v.hasDriver = true; v.addDummyDriver(id); this.addVehicle(v); e = { v, tx: x, tz: z, ta: a, ts: sp, t: now }; this.npcCars.set(key, e); }
       e.tx = x; e.tz = z; e.ta = a; e.ts = sp; e.t = now; e.v.sirens = !!sir;
     }
     for (const [key, e] of this.npcCars) if (key.startsWith(owner + ':') && !seen.has(key)) { this.removeVehicle(e.v); this.npcCars.delete(key); }
@@ -5400,6 +5636,10 @@ export class Game {
     if (this.rideRemote) this.exitRemoteRide(true);
     this.voice.stop(); this.remoteRadios.clear(); this.net?.close(); this.net = null; this.onlineInitialMoney = null; this.pendingBuy = null; this.socialInvite = null; this.socialSent = null;
     for (const r of this.remotes.values()) this.disposeRemote(r);
+    // Offline owners have no Remote object, so their cosmetic parked models
+    // need their own cleanup before switching back to the solo save.
+    for (const owner of [...this.parkedInscribed.keys()]) this.updateParkedInscribed(owner, []);
+    this.offlineParkedOwners.clear();
     this.remotes.clear(); this.peds.clearPuppets(); this.removeCarPuppets(); this.peds.onlineMode = false; this.trade = null; this.tradeInvite = null;
     const solo = loadState(false) ?? newState(this.state.look.gender, this.L.playerSpawn);
     this.swapState(solo, false);

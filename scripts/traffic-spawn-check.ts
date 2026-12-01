@@ -12,6 +12,10 @@ const cases=[
  {name:'missing road',nodes:[node,{id:1,x:130,z:0}],adj:[[{n:1,e:3}]],edges:[]},
  {name:'zero length',nodes:[node,{id:1,x:100,z:0}],adj:[[{n:1,e:0}]],edges:[edge]},
  {name:'invalid coordinates',nodes:[node,{id:1,x:NaN,z:0}],adj:[[{n:1,e:0}]],edges:[edge]},
+ {name:'wrong endpoints',nodes:[node,{id:1,x:130,z:0}],adj:[[{n:1,e:0}]],edges:[{...edge,a:3}]},
+ {name:'zero width',nodes:[node,{id:1,x:130,z:0}],adj:[[{n:1,e:0}]],edges:[{...edge,w:0}]},
+ {name:'invalid width',nodes:[node,{id:1,x:130,z:0}],adj:[[{n:1,e:0}]],edges:[{...edge,w:NaN}]},
+ {name:'null link',nodes:[node,{id:1,x:130,z:0}],adj:[[null]],edges:[edge]},
 ];
 for(const L of cases){
  const g=Object.create(Game.prototype) as any;
@@ -19,7 +23,7 @@ for(const L of cases){
  assert.equal(g.spawnTraffic(true),null,`ошибка в сценарии ${L.name}`);
 }
 {
- const L={nodes:[node,{id:1,x:130,z:0}],adj:[[{n:1,e:0}]],edges:[edge]};
+ const L={nodes:[node,{id:1,x:130,z:0}],adj:[[{n:1,e:99},{n:1,e:0}]],edges:[edge]};
  const g=Object.create(Game.prototype) as any;
  Object.assign(g,{col:new Collision([]),L,px:0,pz:0,vehicles:[],peds:{peds:[]},nearbyRemotePedestrians:()=>[],rng:{next:()=>0},suppressed:()=>false,pickTrafficType:()=> 'lada',addVehicle:(v:any)=>v});
  const car=g.spawnTraffic(true);

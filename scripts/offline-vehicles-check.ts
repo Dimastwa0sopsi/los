@@ -7,6 +7,11 @@ const row=['saved','lada','#aabbcc',10,null,15,0,''],group={owner:2,vehicles:[ro
 assert.equal(parseOfflineVehicles([group],()=>.25)[0].vehicles[0][4],.25);
 assert.equal(parseOfflineVehicles([{...group,vehicles:[['saved','lada','#aabbcc',10,7,15,0,'']]}],()=>0)[0].vehicles[0][4],7);
 assert.equal(parseOfflineVehicles([{...group,vehicles:[['saved','lada','#aabbcc',10,Infinity,15,0,'']]}],()=>0).length,0);
+for(const [x,z] of [[Number.MAX_VALUE,0],[-Number.MAX_VALUE,0],[0,20001],[NaN,0],[0,Infinity]]) {
+ let called=false;
+ assert.equal(parseOfflineVehicles([{...group,vehicles:[['saved','lada','#aabbcc',x,null,z,0,'']]}],()=>{called=true;return 0;}).length,0);
+ assert.equal(called,false,'недопустимые координаты нельзя передавать в сетку коллизий');
+}
 const g=Object.create(Game.prototype) as any;
 Object.assign(g,{parkedInscribed:new Map(),offlineParkedOwners:new Set(),vehicles:[],px:10,pz:15,interior:null,drawDist:()=>100,col:{groundAt:()=>.25},net:{id:1,players:new Map([[1,{}]]),offlineVehicles:[group]},addVehicle:(v:Vehicle)=>g.vehicles.push(v),removeVehicle:(v:Vehicle)=>{g.vehicles.splice(g.vehicles.indexOf(v),1);v.dispose();}});
 g.updateOfflineParked();assert.equal(g.vehicles.length,1);const car=g.vehicles[0];assert.equal(car.y,.25);assert.equal(car.model.tuning.plate,'А123ВС 77');
