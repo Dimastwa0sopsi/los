@@ -125,6 +125,18 @@ except ImportError:
 
 from IPython.display import display                        # noqa: E402
 
+# Colab may have its custom widget manager disabled; without it the Python
+# display call succeeds but the interactive panel can be invisible.
+try:
+    from google.colab import output as _colab_output
+except ImportError:
+    _colab_output = None
+if _colab_output is not None:
+    try:
+        _colab_output.enable_custom_widget_manager()
+    except Exception as _widget_error:                      # noqa: BLE001
+        say('⚠️', 'Не удалось включить виджеты Colab:', _widget_error)
+
 L = W.Layout
 
 
@@ -886,8 +898,9 @@ for _w in (search, filt, sort):
 plist.observe(do_select, 'value')
 act_search.observe(lambda _c: fill_actions(), 'value')     # поиск по кнопкам — на лету
 
-display(W.VBox([header, players_bar, quick_bar, act_search,
-                W.HTML('<hr style="border-color:#1e293b">'), tabs]))
-say('🖥', 'Панель готова: 8 разделов сверху, выбранный игрок не сбрасывается.')
+admin_panel = W.VBox([header, players_bar, quick_bar, act_search,
+                      W.HTML('<hr style="border-color:#1e293b">'), tabs])
+display(admin_panel)
+say('🖥', 'Панель отправлена в вывод: если кнопок не видно, включите виджеты Colab и запустите ячейку админки снова.')
 if not initial_ok:
     say('⏳', 'Панель ждёт сервер и сама переподключится, как только он ответит.')
