@@ -258,8 +258,18 @@ def run_panel(state_alive=True):
     ipy = types.ModuleType('IPython')
     disp = types.ModuleType('IPython.display')
     shown = []
-    disp.display = lambda *a, **k: shown.append(a)
+    events = []
+    disp.display = lambda *a, **k: (events.append('display'), shown.append(a))
     ipy.display = disp
+    google = types.ModuleType('google')
+    colab = types.ModuleType('google.colab')
+    output = types.ModuleType('google.colab.output')
+    output.enable_custom_widget_manager = lambda: events.append('enable')
+    colab.output = output
+    google.colab = colab
+    sys.modules['google'] = google
+    sys.modules['google.colab'] = colab
+    sys.modules['google.colab.output'] = output
 
     urlopen, calls = make_server(state_alive)
     import urllib.request as ur
@@ -285,6 +295,7 @@ def run_panel(state_alive=True):
         ur.urlopen = real_urlopen
         raise
     g['_shown'] = shown
+    g['_events'] = events
     g['_calls'] = calls
     return g
 
@@ -302,6 +313,8 @@ w = sys.modules  # noqa: F841
 PL = g['PL']
 tabs = g['tabs']
 t('окно панели показано', len(g['_shown']) == 1)
+t('менеджер виджетов включён до вывода', g['_events'] == ['enable', 'display'], str(g['_events']))
+t('панель доступна для повторного вывода', g['_shown'][0][0] is g['admin_panel'])
 t('разделов восемь', len(tabs.children) == 8, str(len(tabs.children)))
 t('у каждого раздела есть заголовок с числом кнопок',
   all('(' in tabs.titles.get(i, '') or i in (2, 7) for i in range(8)),
