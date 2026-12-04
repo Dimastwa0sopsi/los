@@ -190,7 +190,7 @@ export class Game {
   netPose: { p: string; k: number; pt: number } = { p: 'idle', k: 0, pt: 0 };
   /** админ-заморозка из Colab-панели: персонаж не двигается, камера работает */
   admFreeze = false;
-  crouch = false; editorYaw = 0; chatFocus: (() => void) | null = null; viewOffsetOn = false;
+  crouch = false; editorYaw = 0; chatFocus: ((openingKey?: string) => void) | null = null; viewOffsetOn = false;
   rideDist = 0; private pedNetT = 0; private bazaarT = 0;
   private pendingBuy: { slot: number; price: number; seller: number; t: number } | null = null;
   /** сколько стоим на остановке (посадка пассажиров) */
@@ -409,7 +409,7 @@ export class Game {
     this.combat = new Combat(this);
     this.input = new Input(this.renderer.domElement);
     this.input.wantLock = !this.mobile; this.input.touchMode = this.mobile;
-    this.input.onKey = (c) => this.globalKey(c);
+    this.input.onKey = (c, event) => this.globalKey(c, event);
     this.peds = new PedSystem(this.L);
     this.scene.add(this.peds.group);
     this.peds.init(Math.round(4 + this.settings.peds * 26), this.state.pos.x, this.state.pos.z);
@@ -777,12 +777,19 @@ export class Game {
     this.state.location = null; this.sound.door(); this.save();
   }
   // ================= ГЛОБАЛЬНЫЕ КЛАВИШИ =================
-  private globalKey(code: string) {
+  private globalKey(code: string, event?: KeyboardEvent) {
     if (this.intro || this.onlineExitPending || (this.onlineRequired && (!this.online || !this.net?.sessionReady))) return;
     if (this.soloDetained()) { if (code === K.pause) { if (this.panel) this.closePanel(); else this.openPanel({type:'settings'}); } return; }
     if (code === K.phone) { this.togglePanel({ type: 'phone' }); return; }
     // T — чат (Enter работает только как «отправить» внутри поля ввода)
-    if (code === K.chat && !this.panel && !this.camMode) { this.input.releaseAll(); this.input.unlock(); this.chatFocus?.(); return; }
+    if (code === K.chat && !this.panel && !this.camMode) {
+      if (this.chatFocus) {
+        // The input is focused synchronously inside this keydown. Cancel the
+        // browser's default character insertion before changing focus.
+        event?.preventDefault(); this.input.releaseAll(); this.input.unlock(); this.chatFocus(code);
+      }
+      return;
+    }
     // / — танцы: быстрый доступ к 12 танцам
     if (code === K.dances && !this.camMode) {
       if (this.panel?.type === 'emotes' && this.panel.dance) { this.closePanel(); return; }

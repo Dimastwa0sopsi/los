@@ -1,7 +1,7 @@
 {
   "name": "react-vite-tailwind",
   "private": true,
-  "version": "0.6.44",
+  "version": "0.6.45",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -100,7 +100,27 @@
     "check:apartment-door": "esbuild scripts/apartment-door-check.ts --bundle --platform=node --format=cjs --outfile=.check/apartment-door-check.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/apartment-door-check.cjs",
     "check:vehicle-npc-driver": "esbuild scripts/vehicle-npc-driver-check.ts --bundle --platform=node --format=cjs --outfile=.check/vehicle-npc-driver-check.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/vehicle-npc-driver-check.cjs",
     "check:trunk-private-lab": "node scripts/trunk-private-network-lab-check.cjs",
-    "check:vehicle-bus-van": "esbuild scripts/vehicle-bus-van-geometry-check.ts --bundle --platform=node --format=cjs --outfile=.check/vehicle-bus-van-geometry-check.cjs --log-level=error --loader:.png=empty && node .check/vehicle-bus-van-geometry-check.cjs"
+    "check:vehicle-bus-van": "esbuild scripts/vehicle-bus-van-geometry-check.ts --bundle --platform=node --format=cjs --outfile=.check/vehicle-bus-van-geometry-check.cjs --log-level=error --loader:.png=empty && node .check/vehicle-bus-van-geometry-check.cjs",
+    "check:police-online-lab": "node scripts/police-custody-server-lab-check.cjs && node scripts/police-custody-coordinator-lab-check.cjs && node scripts/police-custody-action-gate-lab-check.cjs && node scripts/police-custody-network-lab-check.cjs && esbuild scripts/police-custody-client-guard-lab-check.ts --bundle --platform=node --format=cjs --outfile=.check/police-custody-client-guard.cjs --log-level=error && node .check/police-custody-client-guard.cjs",
+    "check:police-transport-lab": "node scripts/police-transport-ledger-lab-check.cjs && node scripts/police-transport-motion-lab-check.cjs && node scripts/police-transport-integration-lab-check.cjs && esbuild scripts/police-transport-route-lab-check.ts --bundle --platform=node --format=cjs --outfile=.check/police-transport-route-lab.cjs --log-level=error && node .check/police-transport-route-lab.cjs",
+    "check:police-authority-lab": "node scripts/police-walk-simulation-lab-check.cjs && node scripts/police-walk-network-lab-check.cjs && node scripts/police-wanted-ledger-lab-check.cjs && node scripts/police-authority-integration-lab-check.cjs && esbuild scripts/police-walk-collision-lab-check.ts --bundle --platform=node --format=cjs --outfile=.check/police-walk-collision-lab.cjs --log-level=error && node .check/police-walk-collision-lab.cjs",
+    "check:police-theft-lab": "node scripts/police-vehicle-theft-lab-check.cjs && node scripts/police-theft-network-lab-check.cjs && esbuild scripts/police-theft-journal-lab-check.ts --bundle --platform=node --format=cjs --outfile=.check/police-theft-journal-lab.cjs --log-level=error && node .check/police-theft-journal-lab.cjs",
+    "check:police-full-chain-lab": "node scripts/police-full-chain-lab-check.cjs",
+    "check:police-pursuit-lab": "node scripts/police-pursuit-simulation-lab-check.cjs && node scripts/police-full-chain-lab-check.cjs && esbuild scripts/police-pursuit-route-lab-check.ts --bundle --platform=node --format=cjs --outfile=.check/police-pursuit-route-lab.cjs --log-level=error && node .check/police-pursuit-route-lab.cjs",
+    "check:police-audit-lab": "node scripts/police-audit-gateway-lab-check.cjs && npm run check:police-pursuit-lab && npm run check:police-authority-lab && npm run check:police-online-lab && npm run check:police-theft-lab",
+    "check:chat-keyboard": "esbuild scripts/chat-keyboard-components.ts --bundle --platform=node --format=cjs --outfile=.check/chat-keyboard-components.cjs --external:react --external:react-dom --external:react-dom/client --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} --log-level=error && node scripts/chat-keyboard-check.cjs",
+    "check:police-vehicle-collision-lab": "esbuild scripts/police-vehicle-collision-lab-check.ts --bundle --platform=node --format=cjs --outfile=.check/police-vehicle-collision-lab.cjs --log-level=error && node .check/police-vehicle-collision-lab.cjs",
+    "check:police-server-world-lab": "npm run check:police-world-algorithm-lab && esbuild scripts/police-server-world-lab-check.ts --bundle --platform=node --format=cjs --outfile=.check/police-server-world-lab.cjs --log-level=error && node .check/police-server-world-lab.cjs && esbuild scripts/police-server-world-integration-lab-check.ts --bundle --platform=node --format=cjs --external:better-sqlite3 --outfile=.check/police-server-world-integration-lab.cjs --log-level=error && node .check/police-server-world-integration-lab.cjs",
+    "check:police-surface-lab": "esbuild scripts/police-surface-lab-check.ts --bundle --platform=node --format=cjs --outfile=.check/police-surface-lab.cjs --log-level=error && node .check/police-surface-lab.cjs",
+    "check:police-transport-origin-lab": "node scripts/police-transport-origin-lab-check.cjs && npm run check:police-server-world-lab",
+    "check:police-transport-replan-lab": "node scripts/police-transport-replan-lab-check.cjs && npm run check:police-server-world-lab && esbuild scripts/police-changed-world-replan-lab-check.ts --bundle --platform=node --format=cjs --external:better-sqlite3 --outfile=.check/police-changed-world-replan.cjs --log-level=error && node .check/police-changed-world-replan.cjs",
+    "check:police-replan-concurrency-lab": "node scripts/police-replan-concurrency-lab-check.cjs",
+    "check:police-world-algorithm-lab": "node scripts/police-world-algorithm-lab-check.cjs",
+    "check:police-world-archive-lab": "esbuild scripts/police-world-archive-lab-check.ts --bundle --platform=node --format=cjs --external:better-sqlite3 --outfile=.check/police-world-archive-lab.cjs --log-level=error && node .check/police-world-archive-lab.cjs",
+    "check:police-archived-capture-lab": "node scripts/police-archived-capture-lab-check.cjs && npm run check:police-server-world-lab",
+    "check:police-archived-authority-lab": "esbuild scripts/police-archived-authority-lab-check.ts --bundle --platform=node --format=cjs --external:better-sqlite3 --outfile=.check/police-archived-authority.cjs --log-level=error && node .check/police-archived-authority.cjs",
+    "check:police-robbery-lab": "node scripts/police-robbery-lab-check.cjs && node scripts/police-full-chain-lab-check.cjs",
+    "check:mobile-controls": "esbuild scripts/mobile-driving-check.tsx --bundle --platform=node --format=cjs --outfile=.check/mobile-driving.cjs --loader:.css=empty --log-level=error && node .check/mobile-driving.cjs"
   },
   "dependencies": {
     "clsx": "2.1.1",
@@ -117,10 +137,14 @@
     "@types/react-test-renderer": "^19.3.1",
     "@types/three": "^0.170.0",
     "@vitejs/plugin-react": "5.1.1",
+    "better-sqlite3": "11.10.0",
+    "esbuild": "0.28.2",
+    "jsdom": "^26.1.0",
     "react-test-renderer": "^19.2.6",
     "tailwindcss": "4.1.17",
     "typescript": "5.9.3",
-    "vite": "7.3.2",
-    "vite-plugin-singlefile": "2.3.0"
+    "vite": "7.3.8",
+    "vite-plugin-singlefile": "2.3.0",
+    "ws": "8.23.1"
   }
 }

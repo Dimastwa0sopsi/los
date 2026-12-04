@@ -1,0 +1,40 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),Database=require('better-sqlite3');
+const {createAccountStore}=require('../server/account-store.cjs');
+const {createPoliceCustodyStoreLab}=require('../server/police-custody-store-lab.cjs');
+const {createPoliceTransportOriginLab}=require('../server/police-transport-origin-lab.cjs');
+const {createPoliceTransportMotionLab}=require('../server/police-transport-motion-lab.cjs');
+const {createPoliceTransportReplanLab}=require('../server/police-transport-replan-lab.cjs');
+(async()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'police-replan-')),file=path.join(dir,'test.db');let db;
+ try{
+  db=new Database(file);const accounts=createAccountStore(db);for(const name of ['alice','bob'])assert((await accounts.register(name,'testing-password')).ok);let now=1000,safe=true,route=true,oldAvailable=true;
+  const makeWorld=version=>({worldVersion:version,clearVehicle:()=>safe,planTransport:(p,station)=>route?{version:1,routeReady:true,stationId:station,worldVersion:version,points:[{...p},{x:10,z:0}]}:null,verifyTransport(p,station,plan){return JSON.stringify(this.planTransport(p,station))===JSON.stringify(plan);}});
+  const old=makeWorld('old1'),next=makeWorld('new1'),base=()=>createPoliceCustodyStoreLab(db,()=>now);
+  const setup=(world)=>{const custody=base();const ledger=createPoliceTransportOriginLab({db,custody,world,clock:()=>now,resolvePatrol:(_actor,patrol)=>({id:patrol,x:0,z:0,active:true,hasDriver:true,pursuit:true,sirens:true,speed:0,updatedAt:now})});return {custody,ledger,motion:createPoliceTransportMotionLab(db,ledger,()=>true,()=>now)};};
+  let s=setup(old),p=old.planTransport({x:0,z:0},7),captured=s.ledger.capture('alice',7,'p1',p);assert(captured.ok);const id=captured.state.custodyId;
+  const early=s.ledger.capture('bob',7,'p2',p);assert(early.ok);
+  const earlyRecovery=createPoliceTransportReplanLab({db,custody:s.custody,currentWorld:next,oldWorldFor:()=>old,clock:()=>now});
+  assert(earlyRecovery.replan('bob',early.state.custodyId).ok,'контрольная точка доступна до первого шага');
+  const bobMotion=createPoliceTransportMotionLab(db,setup(next).ledger,()=>true,()=>now);assert.equal(bobMotion.step('bob').position.x,0);
+  s.motion.step('alice');now+=250;assert.equal(s.motion.step('alice').position.x,2);
+  db.close();db=new Database(file);s=setup(next);
+  let recover=createPoliceTransportReplanLab({db,custody:s.custody,currentWorld:next,oldWorldFor:v=>oldAvailable&&v===old.worldVersion?old:null,clock:()=>now});
+  assert.equal(s.ledger.readTrip('alice').error,'invalid_route');
+  assert.equal(recover.replan('alice','wrong-id-000000000').error,'unexpected_custody');
+  oldAvailable=false;assert.equal(recover.replan('alice',id).error,'old_world_unavailable');oldAvailable=true;
+  safe=false;assert.equal(recover.replan('alice',id).error,'unsafe_checkpoint');safe=true;
+  // Old and new world stubs share route flag; leave old verifier working.
+  const oldVerify=old.verifyTransport.bind(old);old.verifyTransport=(...args)=>{const was=route;route=true;try{return oldVerify(...args);}finally{route=was;}};
+  route=false;assert.equal(recover.replan('alice',id).error,'no_safe_route');route=true;
+  db.prepare('UPDATE police_motion_lab SET fraction=2 WHERE login_key=?').run('alice');assert.equal(recover.replan('alice',id).error,'invalid_checkpoint');db.prepare('UPDATE police_motion_lab SET fraction=.2 WHERE login_key=?').run('alice');
+  const before=db.prepare('SELECT * FROM police_transport_origin_lab').get(),beforeTrip=db.prepare('SELECT * FROM police_transport_lab').get(),beforeMotion=db.prepare('SELECT * FROM police_motion_lab').get();
+  db.exec("CREATE TRIGGER fail_replan_audit BEFORE INSERT ON police_transport_replan_audit_lab BEGIN SELECT RAISE(ABORT,'audit failed'); END");assert.throws(()=>recover.replan('alice',id),/audit failed/);
+  assert.deepEqual(db.prepare('SELECT * FROM police_transport_origin_lab').get(),before);assert.deepEqual(db.prepare('SELECT * FROM police_transport_lab').get(),beforeTrip);assert.deepEqual(db.prepare('SELECT * FROM police_motion_lab').get(),beforeMotion);db.exec('DROP TRIGGER fail_replan_audit');
+  const result=recover.replan('alice',id);assert(result.ok);assert(!result.replay);assert.equal(s.ledger.readTrip('alice').state.custodyId,id);assert.equal(s.custody.read('alice').state.phase,'transport');
+  const initial=s.motion.step('alice');assert.equal(initial.position.x,2);now+=250;assert.equal(s.motion.step('alice').position.x,4);
+  assert(recover.replan('alice',id).replay);assert.equal(s.motion.step('alice').position.x,4,'повтор не сбрасывает маршрут');assert.equal(db.prepare('SELECT count(*) n FROM police_transport_replan_audit_lab WHERE login_key=?').get('alice').n,1);
+  db.close();db=new Database(file);s=setup(next);assert.equal(s.ledger.readTrip('alice').state.custodyId,id);assert.equal(s.motion.step('alice').position.x,4);
+  db.prepare('DELETE FROM police_motion_lab WHERE login_key=?').run('alice');assert.equal(recover=createPoliceTransportReplanLab({db,custody:s.custody,currentWorld:next,oldWorldFor:()=>old,clock:()=>now}),recover);assert.equal(recover.replan('alice',id).error,'checkpoint_missing');
+  console.log('✓ лабораторное восстановление: старая карта, контрольная точка, новый маршрут, откат и повтор');
+ }finally{if(db)db.close();fs.rmSync(dir,{recursive:true,force:true});}
+})().catch(e=>{console.error(e);process.exitCode=1});

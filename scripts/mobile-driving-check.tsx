@@ -26,6 +26,12 @@ const ev=(pointerId:number)=>({pointerId,preventDefault(){},stopPropagation(){}}
  hud.online=null; await act(async()=>view.update(<MobileControls g={g} hud={hud}/>)); assert(!find('Включить микрофон'));
  hud.online={status:'online'}; await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
  assert(!find('Руль влево'));assert(view.root.findAll(x=>x.props.className?.includes('mui-stick')).length);
+ g.settings.moveStyle='pad';await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
+ const forward=find('Вперёд')!,leftWalk=find('Влево')!;assert(forward&&leftWalk);
+ await act(async()=>{forward.props.onPointerDown(ev(70));leftWalk.props.onPointerDown(ev(71));});assert(input.joy.x<0&&input.joy.y>0);
+ await act(async()=>forward.props.onPointerUp(ev(70)));assert(input.joy.x<0&&input.joy.y===0);
+ await act(async()=>leftWalk.props.onPointerCancel(ev(71)));assert.equal(input.joy.x,0);
+ g.settings.moveStyle='joy';await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
  await act(async()=>find('Ещё кнопки')!.props.onPointerDown(ev(30)));
  const tray=view.root.findByProps({className:'mui-tray foot'}); const reload=tray.findAllByType('button').find(x=>x.props['aria-label']==='reload'); assert(reload);
  await act(async()=>reload!.props.onPointerDown(ev(31))); assert(taps.includes('reload'));
@@ -41,8 +47,9 @@ const ev=(pointerId:number)=>({pointerId,preventDefault(){},stopPropagation(){}}
  const pedals=view.root.findByProps({className:'mui-pedals'}).findAllByType('button');
  assert.deepEqual(pedals.map(b=>b.props['aria-label']), ['Ручник','Тормоз','Газ']);
  assert.equal(view.root.findAllByType('button').filter(b=>b.props['aria-label']==='Ручник').length,1);
- await act(async()=>{pedals[0].props.onPointerDown(ev(3));pedals[2].props.onPointerDown(ev(4));});
+ await act(async()=>{pedals[0].props.onPointerDown(ev(3));pedals[2].props.onPointerDown(ev(4));pedals[2].props.onPointerDown(ev(5));});
  assert(held.has('handbrake')&&held.has('gas'));
+ await act(async()=>pedals[2].props.onPointerUp(ev(5)));assert(held.has('gas'),'второй палец не отпускает удерживаемую первым педаль');
  await act(async()=>{pedals[0].props.onPointerCancel(ev(3));pedals[2].props.onPointerUp(ev(4));});
  assert(!held.has('handbrake')&&!held.has('gas'));
  const left=find('Руль влево')!,right=find('Руль вправо')!;assert(left && right);

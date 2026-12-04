@@ -12,7 +12,7 @@ export class Input {
   vbtn = new Set<string>();
   private vOnce = new Set<string>();
   private el: HTMLElement;
-  onKey: ((code: string) => void) | null = null;
+  onKey: ((code: string, event: KeyboardEvent) => void) | null = null;
   private handlers: [EventTarget, string, EventListener, AddEventListenerOptions?][] = [];
   constructor(el: HTMLElement) {
     this.el = el;
@@ -22,7 +22,7 @@ export class Input {
       if (e.code === 'Tab' || e.code === 'Space' || e.code === 'F1' || e.code.startsWith('Arrow') || e.code === 'ControlLeft' || e.code === 'BracketRight' || e.code === 'Backquote') e.preventDefault();
       if (!this.keys.has(e.code)) this.pressedOnce.add(e.code);
       this.keys.add(e.code);
-      if (!e.repeat) this.onKey?.(e.code);
+      if (!e.repeat) this.onKey?.(e.code, e);
     }) as EventListener);
     on(window, 'keyup', ((e: KeyboardEvent) => { this.keys.delete(e.code); }) as EventListener);
     on(window, 'blur', () => this.releaseAll());

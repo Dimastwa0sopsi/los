@@ -1,0 +1,21 @@
+import {strict as assert} from 'node:assert';
+import {PoliceTheftJournalLab} from '../src/game/policeTheftJournalLab';
+let raw:string|null=null,failRead=false,failWrite=false,failRemove=false;
+const storage={getItem:()=>{if(failRead)throw Error('read');return raw;},setItem:(_k:string,v:string)=>{if(failWrite)throw Error('write');raw=v;},removeItem:()=>{if(failRemove)throw Error('remove');raw=null;}};
+let j=new PoliceTheftJournalLab(storage,'key');assert.equal(j.state(),'ready');
+failWrite=true;assert.equal(j.begin('request-test-00000001','car1'),null);assert.equal(j.state(),'blocked');assert.equal(j.recovery(),null);failWrite=false;
+j=new PoliceTheftJournalLab(storage,'key');const req=j.begin('request-test-00000001','car1')!;assert.equal(req.type,'police_theft_request');assert(raw);assert.equal(j.begin('request-test-00000002','car1'),null);
+// Restart after a lost response retains the exact request and recovers it.
+j=new PoliceTheftJournalLab(storage,'key');const recovery=j.recovery()!;assert.equal(recovery.requestId,req.requestId);assert.equal(recovery.vehicleId,req.vehicleId);
+assert(!j.resolve({ok:true,outcome:'committed',requestId:req.requestId,vehicleId:'car2'}));assert(!j.resolve({ok:false}));
+const response={ok:true,replay:true,outcome:'committed',requestId:req.requestId,vehicleId:req.vehicleId,current:{stars:2,revision:1}};
+assert(!j.resolve({...response,replay:false}));assert(!j.resolve({...response,current:{stars:4,revision:1}}));
+failRemove=true;assert(!j.resolve(response));assert.equal(j.state(),'pending');
+failRemove=false;assert(j.resolve(response));assert.equal(j.state(),'ready');
+const next=j.begin('request-test-00000002','car2')!;assert(j.resolve({ok:true,replay:true,outcome:'cancelled',requestId:next.requestId,vehicleId:next.vehicleId,current:{stars:0,revision:0}}));
+j=new PoliceTheftJournalLab(storage,'key');raw='another-intent';assert.equal(j.begin('request-test-00000003','car3'),null);assert.equal(raw,'another-intent');
+raw=null;j=new PoliceTheftJournalLab(storage,'key');const changed=j.begin('request-test-00000004','car4')!;raw='another-intent';assert(!j.resolve({ok:true,replay:true,outcome:'cancelled',requestId:changed.requestId,vehicleId:changed.vehicleId,current:{stars:0,revision:0}}));assert.equal(raw,'another-intent');assert.equal(j.state(),'blocked');
+raw='{broken';j=new PoliceTheftJournalLab(storage,'key');assert.equal(j.state(),'blocked');assert.equal(j.begin('request-test-00000003','car3'),null);
+raw=null;failRead=true;j=new PoliceTheftJournalLab(storage,'key');assert.equal(j.state(),'blocked');failRead=false;
+const silent={getItem:()=>null,setItem:()=>{},removeItem:()=>{}};j=new PoliceTheftJournalLab(silent,'key');assert.equal(j.begin('request-test-00000005','car5'),null);assert.equal(j.state(),'blocked','незаметно потерянная запись не должна отправляться');
+console.log('✓ лаборатория журнала угона: запись до отправки, потеря ответа, восстановление, отказ хранилища');

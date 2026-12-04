@@ -7,6 +7,8 @@ import {spawnCatBench,CAT_BENCH_WIDTH,CAT_BENCH_DEPTH} from './spawnCatGuide';
 export type RoadKind = 'city' | 'avenue' | 'highway' | 'village' | 'dirt' | 'industrial';
 export const AVENUE_J = 9; // главное шоссе — улица z = 9 * CELL
 export const COMFORT_TOWN = {x0:1100,x1:1260,z0:-235,z1:-32,name:'Уютный'} as const;
+/** Bounds also used by the experimental server water guard. */
+export const RIVER_CENTER_X = -310, RIVER_AMPLITUDE = 22, RIVER_PERIOD = 260, RIVER_HALF_WIDTH = 34;
 export interface RNode { id: number; x: number; z: number; light: boolean; gi?: number; gj?: number; /** узел без дорог после чистки сети (на карте не рисуется) */ dead?: boolean }
 export interface REdge { id: number; a: number; b: number; kind: RoadKind; w: number }
 export interface Box { x0: number; y0: number; z0: number; x1: number; y1: number; z1: number; tag?: string }
@@ -178,8 +180,8 @@ export function generateLayout(): WorldLayout {
   };
 
   // ---------- Река и пляж ----------
-  const riverCenter = (z: number) => -310 + 22 * Math.sin(z / 260);
-  const riverHalf = 34;
+  const riverCenter = (z: number) => RIVER_CENTER_X + RIVER_AMPLITUDE * Math.sin(z / RIVER_PERIOD);
+  const riverHalf = RIVER_HALF_WIDTH;
   const bankE = (z: number) => riverCenter(z) + riverHalf;
   /** уровень воды над землёй: поверхность реки чуть выше берегового грунта */
   const waterY = 0.06;
