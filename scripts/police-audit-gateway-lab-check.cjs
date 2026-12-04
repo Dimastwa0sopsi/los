@@ -1,0 +1,15 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {createCustodyGatewayLab}=require('../server/police-custody-gateway-lab.cjs');
+const {createPoliceVehicleTheftGatewayLab}=require('../server/police-vehicle-theft-gateway-lab.cjs');
+const socket={},session={actor:'alice',session:'s',active:true};
+let fail=false,now=1000,reads=0;
+const custody=createCustodyGatewayLab({readOwn:()=>{if(fail)throw Error('storage');return {ok:true,state:{phase:'free'}};}},()=>session);
+assert.equal(custody(socket,{type:'custody_status',actor:'bob'}).error,'invalid_operation');
+fail=true;assert.equal(custody(socket,{type:'custody_status'}).error,'unavailable');fail=false;
+const theft=createPoliceVehicleTheftGatewayLab({wanted:{read:()=>{reads++;if(fail)throw Error('storage');return {ok:true,stars:0,revision:0};}},steal:()=>({ok:true}),recover:()=>({ok:true})},()=>session,()=>now);
+for(let i=0;i<8;i++)assert(theft(socket,{type:'wanted_status'}).ok);
+assert.equal(theft(socket,{type:'wanted_status'}).error,'rate_limited');assert.equal(reads,8);
+now=999;assert.equal(theft(socket,{type:'wanted_status'}).error,'unavailable','обратный ход часов не сбрасывает лимит');
+now=2000;fail=true;assert.equal(theft(socket,{type:'wanted_status'}).error,'storage');
+console.log('✓ аудит шлюзов: лишние поля, сбой чтения, ограничение статуса и обратный ход часов');

@@ -8,15 +8,25 @@ export function ChatBox({ g, mobile, online }: { g: Game; mobile: boolean; onlin
   const [text, setText] = useState('');
   const [, tick] = useState(0);
   const inp = useRef<HTMLInputElement>(null);
+  // A held opening key must not auto-repeat into the freshly focused input.
+  const openingKey = useRef<string | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelCloseTimer = () => { if (closeTimer.current !== null) { clearTimeout(closeTimer.current); closeTimer.current = null; } };
   const list = useRef<HTMLDivElement>(null);
   const hist = useRef<string[]>([]); const hi = useRef(-1);
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 400); return () => clearInterval(t); }, []);
   // открытие синхронно внутри жеста — иначе мобильные браузеры не показывают клавиатуру
-  const openNow = () => { flushSync(() => setOpen(true)); g.input.enabled = false; g.input.releaseAll(); inp.current?.focus(); };
+  const openNow = (key?: string) => { cancelCloseTimer(); openingKey.current = key ?? null; flushSync(() => setOpen(true)); g.input.enabled = false; g.input.releaseAll(); inp.current?.focus(); };
+  useEffect(() => {
+    const release = (e: KeyboardEvent) => { if (openingKey.current === e.code) openingKey.current = null; };
+    const blur = () => { openingKey.current = null; };
+    window.addEventListener('keyup', release); window.addEventListener('blur', blur);
+    return () => { window.removeEventListener('keyup', release); window.removeEventListener('blur', blur); cancelCloseTimer(); };
+  }, []);
   useEffect(() => { g.chatFocus = openNow; return () => { g.chatFocus = null; }; });
   const msgs = g.chatLog();
   useEffect(() => { list.current?.scrollTo(0, 1e6); }, [msgs.length, open]);
-  const close = () => { setOpen(false); setText(''); hi.current = -1; inp.current?.blur(); if (!g.panel) { g.input.enabled = true; g.input.releaseAll(); } };
+  const close = () => { cancelCloseTimer(); openingKey.current = null; setOpen(false); setText(''); hi.current = -1; inp.current?.blur(); if (!g.panel) { g.input.enabled = true; g.input.releaseAll(); } };
   const send = () => { const t = text.trim(); if (t) { g.chatSubmit(t); hist.current.unshift(t); hist.current = hist.current.slice(0, 20); } close(); };
   const now = Date.now();
   const shown = open ? msgs.slice(-50) : msgs.filter((m) => now - m.t < 14000).slice(-6);
@@ -48,11 +58,12 @@ export function ChatBox({ g, mobile, online }: { g: Game; mobile: boolean; onlin
           <input ref={inp} value={text} maxLength={220} enterKeyHint="send" autoComplete="off" placeholder={online ? 'Сообщение или /команда…' : 'Команда: /help · /mycars · /sellhouse'} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (openingKey.current === e.code) { e.preventDefault(); return; }
               if (e.key === 'Enter') send();
               if (e.key === 'Escape') close();
               if (e.key === 'ArrowUp' && hist.current.length) { hi.current = Math.min(hist.current.length - 1, hi.current + 1); setText(hist.current[hi.current]); e.preventDefault(); }
               if (e.key === 'ArrowDown') { hi.current = Math.max(-1, hi.current - 1); setText(hi.current >= 0 ? hist.current[hi.current] : ''); }
-            }} onBlur={() => { if (!mobile && !text) setTimeout(close, 120); }} />
+            }} onFocus={cancelCloseTimer} onBlur={() => { if (!mobile && !text) { cancelCloseTimer(); closeTimer.current = setTimeout(close, 120); } }} />
           <button onPointerDown={(e) => { e.preventDefault(); send(); }}>➤</button>
           {mobile && <button className="x" onPointerDown={(e) => { e.preventDefault(); close(); }}>✕</button>}
         </div>

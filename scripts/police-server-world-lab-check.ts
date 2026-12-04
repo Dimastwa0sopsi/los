@@ -1,0 +1,45 @@
+import {strict as assert} from 'node:assert';
+import {generateLayout} from '../src/game/worldgen';
+import {createPoliceWorldLab,loadPoliceWorldSnapshotLab} from '../server/police-world-lab';
+import {createHash} from 'node:crypto';
+const {createPolicePursuitSimulationLab}=require('../server/police-pursuit-simulation-lab.cjs');
+const a=createPoliceWorldLab(),b=createPoliceWorldLab(),world=generateLayout();
+assert.match(a.worldVersion,/^lab3-[a-f0-9]{40}$/);assert.equal(a.worldVersion,b.worldVersion,'идентичные данные дают одинаковый отпечаток');
+const raw=a.exportSnapshot(),restored=loadPoliceWorldSnapshotLab(raw,a.worldVersion);
+assert.equal(restored.worldVersion,a.worldVersion);assert.equal(restored.exportSnapshot(),raw);
+assert.throws(()=>loadPoliceWorldSnapshotLab(raw+' ',a.worldVersion),/invalid snapshot/);
+assert.throws(()=>loadPoliceWorldSnapshotLab(raw,'lab3-'+ '0'.repeat(40)),/invalid snapshot/);
+assert.throws(()=>loadPoliceWorldSnapshotLab(raw,'lab2-'+a.worldVersion.slice(5)),/invalid snapshot/,'старая неподписанная версия не принимается');
+const incompatible=JSON.parse(raw);incompatible.algorithm='police-routing-v2';const incompatibleRaw=JSON.stringify(incompatible);
+const incompatibleId='lab3-'+createHash('sha256').update(incompatibleRaw).digest('hex').slice(0,40);
+assert.throws(()=>loadPoliceWorldSnapshotLab(incompatibleRaw,incompatibleId),/invalid snapshot/,'неизвестный алгоритм нельзя молча использовать');
+const malformed=JSON.parse(raw);malformed.colliders[0].x1=100000;const bad=JSON.stringify(malformed);
+const badVersion='lab3-'+createHash('sha256').update(bad).digest('hex').slice(0,40);
+assert.throws(()=>loadPoliceWorldSnapshotLab(bad,badVersion),/invalid snapshot/,'неограниченные коллайдеры не загружаются');
+const box=world.colliders.find(v=>v.y0<=0&&v.y1>2&&v.x1-v.x0>1&&v.z1-v.z0>1)!;assert(box);
+const inside={x:(box.x0+box.x1)/2,z:(box.z0+box.z1)/2};assert(!a.clearVehicle(inside,inside));assert(!a.clearWalk({...inside,y:0},{...inside,y:0}));
+assert.equal(a.planPursuit(inside,inside),null,'нельзя построить путь из здания');
+let start:{x:number;z:number}|null=null,target:{x:number;z:number}|null=null;
+for(const edge of world.edges){
+ const n=world.nodes[edge.a],m=world.nodes[edge.b];if(!n||!m||Math.hypot(n.x-m.x,n.z-m.z)<12)continue;
+ const x={x:n.x,z:n.z},z={x:m.x,z:m.z};
+ if(a.clearVehicle(x,z)&&a.planPursuit(x,z)){start=x;target=z;break;}
+}
+assert(start&&target,'есть безопасный отрезок реальной карты');
+let now=1000;const chase=createPolicePursuitSimulationLab({clock:()=>now,sessionActive:()=>true,patrolAvailable:()=>true,resolveTarget:()=>({ok:true,actor:'alice',session:'s',active:true,interior:false,inVehicle:false,wanted:3,player:{...target,y:0,updatedAt:now}}),planRoute:(_id:string,x:any,y:any)=>a.planPursuit(x,y),clearSegment:(_id:string,x:any,y:any)=>a.clearVehicle(x,y)});
+assert(chase.spawn('patrol',{...start,y:0}).ok);assert(chase.assign('patrol','alice','s').ok);
+for(let i=0;i<3;i++){now+=250;assert(chase.step('patrol').ok);}
+const after=chase.snapshotFor('alice').patrol;assert(after.active);assert(Math.hypot(after.x-start.x,after.z-start.z)>0);
+assert(a.clearVehicle(start,{x:after.x,z:after.z}));
+const station=world.buildings.find(v=>v.kind==='police'&&v.enter&&!v.removed)!;assert(station);
+let startTrip:{x:number;z:number}|null=null,trip:ReturnType<typeof a.planTransport>=null;
+for(const n of world.nodes.filter(n=>!n.dead&&world.adj[n.id]?.length).filter((_,i)=>i%30===0)){
+ const plan=a.planTransport(n,station.id);if(plan){startTrip={x:n.x,z:n.z};trip=plan;break;}
+}
+assert(trip&&startTrip,'есть безопасный маршрут к участку');
+assert(a.verifyTransport(startTrip,station.id,trip));assert(restored.verifyTransport(startTrip,station.id,trip),'снимок восстанавливает ту же проверку маршрута');
+assert(!a.verifyTransport(startTrip,station.id,{...trip,worldVersion:'lab1-bad'}));
+assert(!a.verifyTransport(startTrip,station.id,{...trip,points:trip.points.map((p,i)=>i===1?{...p,x:p.x+1}:p)}));
+assert(!a.verifyTransport({...startTrip,x:startTrip.x+10},station.id,trip));
+assert(!a.verifyTransport(startTrip,station.id,{...trip,clientFlag:true}));
+console.log('✓ серверная карта-лаборатория: единые дороги и коллизии, патруль, версия и проверка маршрута');

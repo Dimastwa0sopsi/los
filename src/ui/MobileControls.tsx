@@ -30,6 +30,12 @@ function Btn({ g, name, ico, sub, hold = true, cls = '', onTap, active, label }:
   g: Game; name?: string; ico: string; sub?: string; hold?: boolean; cls?: string; onTap?: () => void; active?: boolean; label?: string;
 }) {
   const [on, setOn] = useState(false);
+  const heldPointers = useRef(new Set<number>());
+  useEffect(() => () => {
+    for (const id of heldPointers.current) presses.delete(id);
+    if (name && hold && heldPointers.current.size) g.input.setV(name, false);
+    heldPointers.current.clear();
+  }, [g, name, hold]);
   const down = (e: React.PointerEvent) => {
     e.preventDefault(); e.stopPropagation();
     if (onTap) {
@@ -41,8 +47,13 @@ function Btn({ g, name, ico, sub, hold = true, cls = '', onTap, active, label }:
     buzz(6);
     if (name) {
       if (hold) {
+        if (heldPointers.current.has(e.pointerId)) return;
+        heldPointers.current.add(e.pointerId);
         g.input.setV(name, true);
-        presses.set(e.pointerId, () => { g.input.setV(name, false); setOn(false); });
+        presses.set(e.pointerId, () => {
+          heldPointers.current.delete(e.pointerId);
+          if (!heldPointers.current.size) { g.input.setV(name, false); setOn(false); }
+        });
       } else {
         g.input.tapV(name);
         setTimeout(() => setOn(false), 130);
@@ -53,7 +64,7 @@ function Btn({ g, name, ico, sub, hold = true, cls = '', onTap, active, label }:
   const up = (e: React.PointerEvent) => {
     const f = presses.get(e.pointerId);
     if (f) { presses.delete(e.pointerId); f(); }
-    setOn(false);
+    if (!heldPointers.current.size) setOn(false);
   };
   return (
     <button className={`mui-btn ${cls} ${on || active ? 'on' : ''}`} onPointerDown={down} onPointerUp={up}
@@ -91,6 +102,7 @@ function padBtn(g: Game, id: string, hud: HudState, v: HudState['vehicle'] | nul
 /** крестовина вместо джойстика: диагонали — двумя зажатыми стрелками */
 function Dpad({ g }: { g: Game }) {
   const dirs = useRef(new Set<string>());
+  const pointers = useRef(new Map<number, string>());
   const [, force] = useState(0);
   const apply = () => {
     let x = 0, y = 0;
@@ -105,26 +117,31 @@ function Dpad({ g }: { g: Game }) {
       if (!g.input.enabled) return;
       buzz(5);
       bindGlobalRelease();
-      dirs.current.add(d);
-      presses.set(e.pointerId, () => { dirs.current.delete(d); apply(); });
+      if (pointers.current.has(e.pointerId)) return;
+      pointers.current.set(e.pointerId, d); dirs.current.add(d);
+      presses.set(e.pointerId, () => {
+        pointers.current.delete(e.pointerId);
+        if (![...pointers.current.values()].includes(d)) dirs.current.delete(d);
+        apply();
+      });
     } else {
-      dirs.current.delete(d);
-      presses.delete(e.pointerId);
+      const release = presses.get(e.pointerId);
+      if (release) { presses.delete(e.pointerId); release(); }
     }
     apply();
   };
-  const Key = ({ d, ico }: { d: string; ico: string }) => (
-    <button className={`mui-btn mini dpadk ${dirs.current.has(d) ? 'on' : ''}`} aria-label={d}
+  const key = (d: string, ico: string, label: string) => (
+    <button key={d} className={`mui-btn mini dpadk ${dirs.current.has(d) ? 'on' : ''}`} aria-label={label}
       onPointerDown={press(d, true)} onPointerUp={press(d, false)} onPointerCancel={press(d, false)}>
       <span className="mui-ico">{ico}</span>
     </button>
   );
-  useEffect(() => () => { g.input.joy.x = 0; g.input.joy.y = 0; }, [g]);
+  useEffect(() => () => { for (const id of pointers.current.keys()) presses.delete(id); pointers.current.clear(); dirs.current.clear(); g.input.joy.x = 0; g.input.joy.y = 0; }, [g]);
   return (
     <div className="mui-dpad">
-      <span /><Key d="u" ico="▲" /><span />
-      <Key d="l" ico="◀" /><span className="mui-dpad-mid" /><Key d="r" ico="▶" />
-      <span /><Key d="d" ico="▼" /><span />
+      <span />{key('u','▲','Вперёд')}<span />
+      {key('l','◀','Влево')}<span className="mui-dpad-mid" />{key('r','▶','Вправо')}
+      <span />{key('d','▼','Назад')}<span />
     </div>
   );
 }
@@ -172,20 +189,22 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
   const stickMove = (e: React.PointerEvent) => {
     if (stickId.current !== e.pointerId) return;
     const el = stickRef.current;
-    if (!el || !g.input.enabled) { resetStick(); return; }
+    if (!el || !g.input.enabled) { presses.delete(e.pointerId); resetStick(); return; }
     const r = el.getBoundingClientRect();
     let dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2), dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
     const l = Math.hypot(dx, dy); if (l > 1) { dx /= l; dy /= l; }
     const dz = (x: number) => (Math.abs(x) < 0.16 ? 0 : x);
     g.input.joy.x = dz(dx); g.input.joy.y = dz(-dy);
-    setKnob({ x: dx * 46, y: dy * 46 });
+    const travel = Math.max(0, (r.width - Math.min(54, r.width * .4)) / 2);
+    setKnob({ x: dx * travel, y: dy * travel });
   };
-  const stickEnd = (e: React.PointerEvent) => { if (stickId.current !== e.pointerId) return; resetStick(); };
+  const stickEnd = (e: React.PointerEvent) => { if (stickId.current !== e.pointerId) return; presses.delete(e.pointerId); resetStick(); };
   const stickDown = (e: React.PointerEvent) => {
     e.preventDefault(); e.stopPropagation();
-    if (!g.input.enabled) return;
+    if (!g.input.enabled || stickId.current !== null) return;
     bindGlobalRelease();
     stickId.current = e.pointerId;
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* window release remains a fallback */ }
     buzz(8);
     presses.set(e.pointerId, () => { if (stickId.current === e.pointerId) resetStick(); });
     stickMove(e);
@@ -268,6 +287,7 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
       {/* обзор: свайп по правой части, щипок двумя пальцами — зум */}
       <div className="mui-look"
         onPointerDown={(e) => {
+          if (!g.input.enabled || menu || tray) return;
           const el = e.currentTarget as HTMLElement;
           try { el.setPointerCapture(e.pointerId); } catch { /* не критично */ }
           bindGlobalRelease();

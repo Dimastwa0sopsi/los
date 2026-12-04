@@ -1,0 +1,17 @@
+{
+  "algorithm": "police-routing-v1",
+  "files": {
+    "server/police-world-lab.ts": "a4ad4940f2bb84f145c80cd552cacbdfdc37025e9a40873017f9784f6639c9c7",
+    "src/game/worldgen.ts": "9b3ecd1346c46b4700114fef3ddfe30784519e22dae85f09d16089711a28661a",
+    "src/game/config.ts": "903722e811a8056b560d17b4d9d3a9117eccadb708780c5ba18e19cf38b8020d",
+    "src/game/data.ts": "041b29cc9769e434e9b5ab0cfc04865f14178024b7f676f09131ae4e2086d676",
+    "src/game/sosnovka.ts": "d10571b6a1633f101803de27353f5c18e04b8ff9a02f54e93dee36720a3336a5",
+    "src/game/spawnCatGuide.ts": "48c5621963a5550a30ad00c1fea5f54a848a852aff912ebe296295ec32d23096",
+    "src/game/collision.ts": "6ea240fc80af92e2b05ac10b2e0d3a2a61444e73aca1604f4748ba33229949d8",
+    "src/game/policeVehicleCollisionLab.ts": "743b4f333a0f242e45475ec738b87d5c99012e5e8a58e62b57452f45bad3b83c",
+    "src/game/policeWalkCollisionLab.ts": "ba2c005bfadba7f9c2cc345da265672a640b668e49d72240df8d1fa305602b4a",
+    "src/game/policeSurfaceLab.ts": "10bd7ef34ba560d4487059e8d69c2ed12a157ea61783c8ba8e74422b85d2d0b7",
+    "src/game/policeRoadRouteLab.ts": "e1e3b4974aa48c3fea949025d5bdc63769d378470cbdd10a230df9d4fb7eadd9",
+    "src/game/policeTransportRouteLab.ts": "cd36b3ffd8c46e8e107af578518c11f2f12204b174e47316c74e7c8ac34c31dc"
+  }
+}

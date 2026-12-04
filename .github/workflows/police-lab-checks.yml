@@ -1,0 +1,34 @@
+name: Police laboratory checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  police-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm run check:chat-keyboard
+      - run: npm run check:police-audit-lab
+      - run: npm run check:police-transport-lab
+      - run: npm run check:police-transport-replan-lab
+      - run: npm run check:police-world-archive-lab
+      - run: node scripts/police-archived-capture-lab-check.cjs
+      - run: npm run check:police-archived-authority-lab
+      - run: npm run check:police-robbery-lab
+      - run: npm run check:police-surface-lab
+      - run: npm run check:police-replan-concurrency-lab
+      - run: npx tsc --noEmit
