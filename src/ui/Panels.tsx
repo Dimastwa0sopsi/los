@@ -113,7 +113,7 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
         <div className="lg-card mt-3">
           <b>Бизнес</b><p>Владелец: {owner.label}</p>
           {own ? <><p>Ларёк ваш. Доход: {$(kt.income)} каждую минуту. Накоплено: <b>{$(own.acc)}</b></p><button className="lg-btn" onClick={wrap(() => g.collectKiosks(k.id))}>Забрать доход</button></>
-            : owner.kind === 'state' ? <><p>Стоимость: <b>{$(kt.price)}</b> · доход {$(kt.income)}/мин (окупаемость ≈ {Math.round(kt.price / kt.income)} мин)</p><p>{g.online ? 'Онлайн-покупка временно недоступна до внедрения безопасных сделок.' : 'Чтобы купить, используйте команду /buybiz рядом с ларьком.'}</p></> : <p>Покупка недоступна: {owner.kind === 'player' ? 'ларёк принадлежит игроку' : 'владение не подтверждено сервером'}.</p>}
+            : owner.kind === 'state' ? <><p>Стоимость: <b>{$(kt.price)}</b> · доход {$(kt.income)}/мин (окупаемость ≈ {Math.round(kt.price / kt.income)} мин)</p><p>{g.online ? 'Онлайн-покупка временно недоступна до внедрения безопасных сделок.' : `Чтобы купить именно этот ларёк, введите /buybiz ${k.id + 1} (не дальше 120 м).`}</p></> : <p>Покупка недоступна: {owner.kind === 'player' ? 'ларёк принадлежит игроку' : 'владение не подтверждено сервером'}.</p>}
         </div></Modal>);
     }
     case 'property': {

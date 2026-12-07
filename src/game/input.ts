@@ -53,7 +53,7 @@ export class Input {
   tapV(n: string) { this.vOnce.add(n); }
   /** сброс в конце кадра */
   endFrame() { this.pressedOnce.clear(); this.vOnce.clear(); this.mouseClicked = false; this.lookDX = 0; this.lookDY = 0; this.zoomDelta = 0; }
-  releaseAll() { this.releaseGeneration++; this.keys.clear(); this.vbtn.clear(); this.mouseDown = false; this.rmb = false; this.joy.x = 0; this.joy.y = 0; this.pressedOnce.clear(); this.vOnce.clear(); }
+  releaseAll() { this.releaseGeneration++; this.keys.clear(); this.vbtn.clear(); this.mouseDown = false; this.mouseClicked = false; this.rmb = false; this.dragging = false; this.lookDX = 0; this.lookDY = 0; this.zoomDelta = 0; this.joy.x = 0; this.joy.y = 0; this.pressedOnce.clear(); this.vOnce.clear(); }
   unlock() { if (document.pointerLockElement) document.exitPointerLock?.(); }
   move() {
     if (!this.enabled) return { x: 0, y: 0 };

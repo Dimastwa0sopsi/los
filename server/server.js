@@ -1298,8 +1298,11 @@ wss.on('connection', (ws) => {
     if (m.type === 'offline_vehicles_request') {
       const now=Date.now();if(ws.offlineVehiclesAt && now-ws.offlineVehiclesAt<1500)return;
       ws.offlineVehiclesAt=now;
-      try { send(ws,{type:'offline_vehicles',owners:offlineVehicles?.nearby(row.pos_x,row.pos_z,new Set(active.keys())) ?? []}); }
-      catch(e) { console.error('[vehicles] snapshot failed:',e.message);send(ws,{type:'offline_vehicles',owners:[]}); }
+      try {
+        if (!offlineVehicles) return send(ws,{type:'offline_vehicles',ok:false,owners:[]});
+        send(ws,{type:'offline_vehicles',ok:true,owners:offlineVehicles.nearby(row.pos_x,row.pos_z,new Set(active.keys()))});
+      }
+      catch(e) { console.error('[vehicles] snapshot failed:',e.message);send(ws,{type:'offline_vehicles',ok:false,owners:[]}); }
       return;
     }
 

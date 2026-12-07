@@ -49,7 +49,7 @@ import {hasSubwooferTrunk} from './data';
 import { stepTrunkMotion, TRUNK_OPEN_SECONDS, trunkMotionKind, trunkMotionPose, type TrunkMotionKind } from './trunkAnimation';
 import { parseParkedInscribed, MAX_PARKED_INSCRIBED, type ParkedInscribedVehicle } from './parkedInscribedVehicles';
 import {parseParkedTrunks,remoteTrunkHandReach, MAX_PARKED_TRUNKS, type ParkedTrunkVisual} from './parkedTrunkVisual';
-import {parseParkedVehicles,parseParkedPlates,MAX_PARKED_VEHICLES,type ParkedVehicleVisual,type ParkedVehiclePlate} from './parkedVehicleVisual';
+import {parseParkedVehicles,parseParkedPlates,selectParkedVehicles,type ParkedVehicleVisual,type ParkedVehiclePlate} from './parkedVehicleVisual';
 import {parseOfflineVehicles} from './offlineVehicles';
 import {campOutsideCity,parseCamp,makeCamp,disposeCamp,type CampPosition} from './camping';
 import { applyFishingVisual } from './fishingVisual';
@@ -62,6 +62,7 @@ import { allMaterials, disposeTextures, mat, GFX, getTex } from './textures';
 import { T, M } from './geom';
 import { LIMITED, limitedAvailable, CROPS, EMOTES, SCOOTER_RATE, HYDRO_PRICE, WEAPONS, WEAPON_ORDER, AMMO_NAMES, ITEMS, VEHICLES, TRAFFIC_TYPES, TRAFFIC_WEIGHTS, KIOSK_TYPES, KIOSK_PERIOD, KIOSK_MAX_PERIODS, SHOP_ITEMS, randomPlate, plateKey, normalizePlate, type ShopKind, type Look, type Tuning, defaultTuning, TUNE_PRICES, TUNE_CATALOG, HAIR_STYLES, TOPS, BOTTOMS, BAR_DRINKS } from './data';
 import { type GameState, newState, loadState, saveState, migrate, type OwnedVehicle, marketOffers, sellPrice, repairCost, carValue, uid, type MarketOffer } from './state';
+import { advanceKioskIncome, kioskPayout } from './kioskIncome';
 
 export interface HudState {
   money: number; health: number; food: number; water: number; energy: number; wanted: number; time: string; night: boolean;
@@ -1553,6 +1554,7 @@ export class Game {
     this.driftAssist = false;
     // музыка не глохнет при выходе из машины: радио играет и пешком (U)
     const v = this.inVeh; if (!v) return;
+    const saveParked = !force && !this.passenger && !!v.owned && this.state.vehicles.includes(v.owned);
     if (!force) {
       if (v.isHeli && !heliLanded(v, this.col)) { this.toast('Сначала посадите вертолёт'); return; }
       if (Math.abs(v.speed) > 3 && !this.passenger) { this.toast('Остановитесь, чтобы выйти'); return; }
@@ -1582,6 +1584,9 @@ export class Game {
     this.sound.engine(false, 0, 0, false); this.sound.heliSound(false, 0);
     this.player.setItem(this.weapon);
     this.sound.door();
+    // Queue the parked position promptly, rather than waiting for the periodic
+    // save. Online visibility still requires a server acknowledgement.
+    if (saveParked) { try { this.save(); } catch { /* normal autosave will retry */ } }
   }
   // ================= ВОЖДЕНИЕ =================
   private updateDriving(dt: number) {
@@ -2755,10 +2760,10 @@ export class Game {
   private updateKiosks() {
     const now = Date.now();
     for (const k of this.state.kiosks) {
-      if (k.closed) { k.last = now; continue; } // бизнес на паузе — доход не капает
-      const kt = KIOSK_TYPES[this.L.kiosks[k.id].type];
-      const periods = Math.floor((now - k.last) / (KIOSK_PERIOD * 1000));
-      if (periods > 0) { k.acc = Math.min(kt.income * KIOSK_MAX_PERIODS, k.acc + periods * kt.income); k.last += periods * KIOSK_PERIOD * 1000; }
+      if (!k) continue;
+      const kiosk = Number.isSafeInteger(k.id) && k.id >= 0 ? this.L.kiosks[k.id] : undefined;
+      const kt = kiosk && kiosk.id === k.id ? KIOSK_TYPES[kiosk.type] : undefined;
+      if (kt) advanceKioskIncome(k, kt.income, KIOSK_PERIOD * 1000, KIOSK_MAX_PERIODS, now);
     }
   }
   /** глубина воды в точке (0 — сухо): русло реки по профилю, пруды и бассейны */
@@ -3937,13 +3942,56 @@ export class Game {
     }
     return snapshot.complete ? {kind:'state',label:'государство'} : {kind:'unknown',label:'неизвестен'};
   }
-  buyKiosk(id: number) { if (this.online) { this.toast('Онлайн-покупка временно недоступна: нужна безопасная серверная сделка'); return; } const kt = KIOSK_TYPES[this.L.kiosks[id].type]; if (this.state.kiosks.some((k) => k.id === id)) return;
-    if (this.online && this.kioskOwner(id).kind !== 'state') { this.toast('Покупка недоступна: владелец уже есть или данные ещё загружаются'); return; } if (!this.pay(kt.price)) return; this.state.kiosks.push({ id, last: Date.now(), acc: 0 }); this.toast(`Ларёк «${kt.name}» ваш! Доход $${kt.income} каждую минуту`); this.save(); }
+  buyKiosk(id: number) {
+    if (this.online) { this.toast('Онлайн-покупка временно недоступна: нужна безопасная серверная сделка'); return; }
+    const kiosk = Number.isSafeInteger(id) && id >= 0 ? this.L.kiosks[id] : undefined;
+    const kt = kiosk && kiosk.id === id ? KIOSK_TYPES[kiosk.type] : undefined;
+    if (!kt) { this.toast('Ларёк не найден'); return; }
+    if (this.state.kiosks.some((k) => k.id === id)) { this.toast('Этот ларёк уже ваш'); return; }
+    if (!Number.isSafeInteger(this.state.money) || this.state.money < 0) { this.toast('Не удалось купить ларёк: повреждён баланс'); return; }
+    if (this.state.money < kt.price) { this.toast('Недостаточно денег'); this.sound.error(); return; }
+    const oldMoney = this.state.money;
+    const entry = { id, last: Date.now(), acc: 0 };
+    this.state.money -= kt.price;
+    this.state.kiosks.push(entry);
+    let saved = false;
+    try { saved = this.save(); } catch { /* подготовка или запись сохранения */ }
+    if (!saved) {
+      this.state.money = oldMoney;
+      const index = this.state.kiosks.indexOf(entry); if (index >= 0) this.state.kiosks.splice(index, 1);
+      this.toast('Покупка отменена: не удалось сохранить игру. Проверьте хранилище браузера'); return;
+    }
+    this.sound.coin(); this.toast(`Ларёк ID ${id + 1} «${kt.name}» ваш! Доход $${kt.income} каждую минуту`);
+  }
   collectKiosks(id?: number) {
     this.updateKiosks();
-    let sum = 0; for (const k of this.state.kiosks) if (id === undefined || k.id === id) { sum += k.acc; k.acc = 0; }
-    if (!sum) { this.toast('Пока нечего собирать'); return; }
-    this.state.money += sum; this.sound.coin(); this.toast(`Доход с бизнеса: +$${sum}`);
+    const result = kioskPayout(this.state.kiosks, this.state.money, id);
+    if (!result.ok) {
+      this.toast(result.reason === 'limit' ? 'Доход останется в кассе: превышен предел баланса' : 'Не удалось собрать доход: данные баланса или кассы повреждены');
+      return;
+    }
+    if (result.entries.some(k => {
+      const spot = this.L.kiosks[k.id];
+      return !spot || spot.id !== k.id || !KIOSK_TYPES[spot.type] || !Number.isSafeInteger(k.last) || k.last < 0;
+    })) { this.toast('Не удалось собрать доход: данные ларька повреждены'); return; }
+    if (!result.amount) { this.toast('Пока нечего собирать'); return; }
+    const oldMoney = this.state.money;
+    const oldAmounts = result.entries.map(k => k.acc);
+    for (const k of result.entries) k.acc = 0;
+    this.state.money += result.amount;
+    if (this.online) {
+      // The live online snapshot is not authoritative; no local rollback after sending it.
+      this.save();
+    } else {
+      let saved = false;
+      try { saved = this.save(); } catch { /* подготовка или запись сохранения */ }
+      if (!saved) {
+        this.state.money = oldMoney;
+        result.entries.forEach((k, i) => { k.acc = oldAmounts[i]; });
+        this.toast('Доход не собран: не удалось сохранить игру. Деньги остались в кассе'); return;
+      }
+    }
+    this.sound.coin(); this.toast(`Доход с бизнеса: +$${result.amount}`);
   }
   newOwned(type: string, color: string, extra?: Partial<OwnedVehicle>): OwnedVehicle {
     const spec = VEHICLES[type];
@@ -5765,19 +5813,20 @@ export class Game {
         parked.push([o.uid,car.spec.id,color,r2(car.x),r2(car.y),r2(car.z),r2(car.heading),o.sideText]);
       }
       st.vp = parseParkedInscribed(parked);
-      const parkedVehicles:ParkedVehicleVisual[]=[],parkedPlates:ParkedVehiclePlate[]=[];
+      const candidates: { vehicle: ParkedVehicleVisual; plate: ParkedVehiclePlate }[] = [];
+      const ownedVehicles = new Set(this.state.vehicles);
+      const listedVehicles = new Set((this.state.listings ?? []).map(l => l.uid));
       for(const car of this.vehicles){
-        if(parkedVehicles.length>=MAX_PARKED_VEHICLES)break;
         const o=car.owned;
-        if(!o || car===v || !this.state.vehicles.includes(o) || this.listingOfUid(o.uid))continue;
+        if(!o || car===v || !ownedVehicles.has(o) || listedVehicles.has(o.uid))continue;
         const color='#'+new THREE.Color(car.model.tuning.paint ?? car.model.color).getHexString();
         const text=['bus','truck','semi'].includes(car.spec.body)&&validVehicleSideText(o.sideText) ? (o.sideText ?? '') : '';
-        parkedVehicles.push([o.uid,car.spec.id,color,r2(car.x),r2(car.y),r2(car.z),r2(car.heading),text]);
-        const plate=normalizePlate(car.model.tuning.plate ?? '') ?? '';
-        parkedPlates.push([o.uid,plate,car.model.tuning.plateFront===false?0:1,car.model.tuning.plateBack===false?0:1]);
+        const vehicle:ParkedVehicleVisual=[o.uid,car.spec.id,color,r2(car.x),r2(car.y),r2(car.z),r2(car.heading),text];
+        const plate:ParkedVehiclePlate=[o.uid,normalizePlate(car.model.tuning.plate ?? '') ?? '',car.model.tuning.plateFront===false?0:1,car.model.tuning.plateBack===false?0:1];
+        candidates.push({vehicle,plate});
       }
-      st.pv=parseParkedVehicles(parkedVehicles);
-      st.pp=parseParkedPlates(parkedPlates).filter(p=>st.pv!.some(car=>car[0]===p[0]));
+      const selected=selectParkedVehicles(candidates,{x,z},this.state.lastCar);
+      st.pv=selected.vehicles; st.pp=selected.plates;
       const trunks:ParkedTrunkVisual[]=[];
       for(const [car,animation] of this.testTrunks){
         if(trunks.length>=MAX_PARKED_TRUNKS)break;
@@ -6449,13 +6498,14 @@ export class Game {
     return 'Пригород';
   }
   // ================= СОХРАНЕНИЕ =================
-  save() {
-    if (this.economyLabPaused || !this.state || (this.onlineRequired && !this.online)) return;
+  save(): boolean {
+    if (this.economyLabPaused || !this.state || (this.onlineRequired && !this.online)) return false;
     const s = this.state;
     if (!this.interior) { const p = this.playerWorldPos(); s.pos = { x: p.x, z: p.z, a: p.a }; }
     for (const v of this.vehicles) if (v.owned) { v.owned.pos = { x: v.x, z: v.z, a: v.heading, ...(Number.isFinite(v.y) && v.y>=-100 && v.y<=1000 ? {y:v.y} : {}) }; v.owned.condition = v.condition; v.owned.fuel = v.fuel; v.owned.mileage = Math.round(v.mileage); v.owned.missing = v.model.missingParts(); }
-    saveState(s, this.online, s.nick);
+    const saved = saveState(s, this.online, s.nick);
     if (this.online) this.net?.saveAccount(s);
+    return saved; // localStorage only; this is not an online-server acknowledgement.
   }
   private economyJournalLab(): EconomyJournal | null {
     try { return this.net ? new EconomyJournal(localStorage,this.net.url,this.net.nick) : null; } catch { return null; }

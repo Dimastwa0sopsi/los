@@ -1,7 +1,7 @@
 {
   "name": "react-vite-tailwind",
   "private": true,
-  "version": "0.6.45",
+  "version": "0.6.46",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -120,7 +120,22 @@
     "check:police-archived-capture-lab": "node scripts/police-archived-capture-lab-check.cjs && npm run check:police-server-world-lab",
     "check:police-archived-authority-lab": "esbuild scripts/police-archived-authority-lab-check.ts --bundle --platform=node --format=cjs --external:better-sqlite3 --outfile=.check/police-archived-authority.cjs --log-level=error && node .check/police-archived-authority.cjs",
     "check:police-robbery-lab": "node scripts/police-robbery-lab-check.cjs && node scripts/police-full-chain-lab-check.cjs",
-    "check:mobile-controls": "esbuild scripts/mobile-driving-check.tsx --bundle --platform=node --format=cjs --outfile=.check/mobile-driving.cjs --loader:.css=empty --log-level=error && node .check/mobile-driving.cjs"
+    "check:mobile-controls": "esbuild scripts/mobile-driving-check.tsx --bundle --platform=node --format=cjs --outfile=.check/mobile-driving.cjs --loader:.css=empty --log-level=error && node .check/mobile-driving.cjs",
+    "check:buybiz-command": "esbuild scripts/buybiz-command-check.ts --bundle --platform=node --format=cjs --outfile=.check/buybiz-command.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/buybiz-command.cjs",
+    "check:buybiz-ui": "esbuild scripts/buybiz-panel-check.tsx --bundle --platform=node --format=cjs --outfile=.check/buybiz-panel.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/buybiz-panel.cjs",
+    "check:kiosk-income": "esbuild scripts/kiosk-income-check.ts --bundle --platform=node --format=cjs --outfile=.check/kiosk-income.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/kiosk-income.cjs",
+    "check:kiosk-save": "esbuild scripts/kiosk-save-check.ts --bundle --platform=node --format=cjs --outfile=.check/kiosk-save.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/kiosk-save.cjs",
+    "check:parked-visual-priority": "esbuild scripts/parked-visual-priority-check.ts --bundle --platform=node --format=cjs --outfile=.check/parked-visual-priority.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/parked-visual-priority.cjs",
+    "check:parked-vehicle-network": "esbuild scripts/online-session-network-check.ts --bundle --platform=node --format=cjs --external:ws --outfile=.check/online-session-network.cjs --log-level=error && node .check/online-session-network.cjs",
+    "check:parked-vehicle-server": "node scripts/parked-vehicles-lab-check.cjs && npm run check:offline-vehicles-server",
+    "check:offline-vehicle-freshness": "esbuild scripts/offline-vehicles-freshness-check.ts --bundle --platform=node --format=cjs --outfile=.check/offline-vehicles-freshness.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/offline-vehicles-freshness.cjs",
+    "check:offline-vehicle-capacity": "node scripts/offline-vehicles-capacity-check.cjs",
+    "check:npc-intersection-safety": "esbuild scripts/npc-intersection-safety-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-intersection-safety.cjs --log-level=error --loader:.png=empty && node .check/npc-intersection-safety.cjs",
+    "check:npc-turning": "esbuild scripts/npc-turning-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-turning.cjs --log-level=error && node .check/npc-turning.cjs",
+    "check:npc-braking": "esbuild scripts/npc-braking-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-braking.cjs --log-level=error && node .check/npc-braking.cjs",
+    "check:npc-heavy-traffic": "esbuild scripts/npc-heavy-traffic-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-heavy-traffic.cjs --log-level=error && node .check/npc-heavy-traffic.cjs",
+    "check:npc-blocked-exit": "esbuild scripts/npc-blocked-exit-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-blocked-exit.cjs --log-level=error && node .check/npc-blocked-exit.cjs",
+    "check:npc-exit-queue": "esbuild scripts/npc-exit-queue-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-exit-queue.cjs --log-level=error && node .check/npc-exit-queue.cjs"
   },
   "dependencies": {
     "clsx": "2.1.1",

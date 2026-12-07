@@ -31,4 +31,21 @@ assert(all.every(v=>v[3]<=48),'отдалённые машины вытесни�
 for(let i=63;i<=MAX_OWNERS+5;i++)put(i,[car('id'+i,i)]);
 const restarted=createOfflineVehicles(db);restarted.load();
 const aroundOld=restarted.nearby(0,0,new Set());assert(!aroundOld.some(g=>g.owner===1 || g.owner===2 || g.owner===5));
-db.close();console.log('✓ серверные косметические машины: радиус, активные владельцы, кэш, лимиты и перезапуск');
+db.close();
+// One large garage: cache more than the wire limit, choose per observer and
+// still reserve room for other owners. The projection never exports inventory.
+const d2=new Database(':memory:');
+d2.exec('CREATE TABLE players(id INTEGER PRIMARY KEY, name TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE accounts(login_key TEXT PRIMARY KEY,display_name TEXT NOT NULL,revision INTEGER,state_json TEXT)');
+d2.prepare('INSERT INTO players VALUES(?,?,?)').run(1,'Big',1);d2.prepare('INSERT INTO players VALUES(?,?,?)').run(2,'Other',2);
+const cars=Array.from({length:40},(_,i)=>car('c'+i,i===39?1000:i));
+d2.prepare('INSERT INTO accounts VALUES(?,?,?,?)').run('big','Big',1,JSON.stringify({vehicles:cars,lastCar:'c39',inventory:{private:999}}));
+d2.prepare('INSERT INTO accounts VALUES(?,?,?,?)').run('other','Other',1,JSON.stringify({vehicles:[car('other',50)]}));
+const large=createOfflineVehicles(d2);large.load();
+const ids=(groups,owner)=>groups.find(g=>g.owner===owner)?.vehicles.map(v=>v[0]) ?? [];
+let a=large.nearby(0,0,new Set());assert.equal(ids(a,1).length,12);assert.deepEqual(ids(a,1),Array.from({length:12},(_,i)=>'c'+i));
+assert.deepEqual(ids(a,2),['other'],'один владелец не забирает все места в ответе');
+let b=large.nearby(24,0,new Set());assert(ids(b,1).includes('c24'));assert(!ids(b,1).includes('c0'),'порядок определяется положением наблюдателя');
+assert.deepEqual(ids(large.nearby(1000,0,new Set()),1),['c39'],'последний автомобиль сохранён и за пределами кэша');
+assert(!JSON.stringify(a).includes('private')&&!JSON.stringify(a).includes('secret_item'));
+assert(!large.nearby(0,0,new Set([1])).some(g=>g.owner===1));
+d2.close();console.log('✓ серверные косметические машины: радиус, выбор для наблюдателя, приватность, лимиты и перезапуск');

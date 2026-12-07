@@ -29,6 +29,11 @@ const field=()=>document.querySelector('.chat-in input');
  // Refocusing after blur must cancel its delayed close.
  act(()=>field().blur());act(()=>field().focus());await act(async()=>{await new Promise(resolve=>setTimeout(resolve,160));});assert(field(),'повторный фокус отменяет старое закрытие');
  key(field(),'keydown','Escape','Escape');
+ // Opening a panel or losing focus must discard pending look/zoom/click and dragging.
+ input.lookDX=15;input.lookDY=-5;input.zoomDelta=3;input.mouseClicked=true;
+ document.getElementById('game').dispatchEvent(new dom.window.MouseEvent('mousedown',{bubbles:true,button:0,clientX:10}));
+ input.releaseAll();assert.equal(input.lookDX,0);assert.equal(input.lookDY,0);assert.equal(input.zoomDelta,0);assert.equal(input.mouseClicked,false);
+ window.dispatchEvent(new dom.window.MouseEvent('mousemove',{bubbles:true,clientX:40}));assert.equal(input.lookDX,0,'старое перетаскивание не возобновляется после сброса');
  // No focus callback means the browser event is not consumed.
  g.chatFocus=null;assert(!key(document.body,'keydown','t','KeyT').defaultPrevented);
  assert.deepEqual(submitted,['е']);

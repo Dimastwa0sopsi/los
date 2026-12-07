@@ -5,13 +5,15 @@
  * The current account_save trusts clients: these coordinates remain untrusted. */
 const {normalizeLogin}=require('./account-store.cjs');
 const {checkChat}=require('./moderation.cjs');
-const MAX=12;
+const MAX=12, MAX_CACHE=32;
 const badIds=new Set(['__proto__','constructor','prototype']);
 const validId=id=>typeof id==='string' && /^[a-zA-Z0-9_-]{1,48}$/.test(id) && !badIds.has(id);
 const validText=v=>typeof v==='string' && v.length<=48 && v===v.replace(/\s+/g,' ').trim() && !checkChat(v);
 const validPlate=v=>v==='' || (typeof v==='string' && /^[АВЕКМНОРСТУХABEKMHOPCTYX][0-9]{3}[АВЕКМНОРСТУХABEKMHOPCTYX]{2} [0-9]{2}$/u.test(v));
-function createParkedVehiclesLab(db,catalog){
+function createParkedVehiclesLab(db,catalog,options={}){
  if(!(catalog instanceof Map))throw Error('trusted vehicle catalogue required');
+ const limit=options.limit ?? MAX;
+ if(!Number.isSafeInteger(limit) || limit<1 || limit>MAX_CACHE)throw Error('invalid parked vehicle limit');
  const read=db.prepare('SELECT revision,state_json FROM accounts WHERE login_key=?');
  function project(name){
   const key=normalizeLogin(name);if(!key)return {ok:false,error:'invalid'};
@@ -33,7 +35,13 @@ function createParkedVehiclesLab(db,catalog){
    if(!validText(text) || (text && !['bus','truck','semi'].includes(body))){complete=false;continue;}
    const plate=tuning.plate ?? '';
    if(!validPlate(plate) || (tuning.plateFront!==undefined && typeof tuning.plateFront!=='boolean') || (tuning.plateBack!==undefined && typeof tuning.plateBack!=='boolean')){complete=false;continue;}
-   if(vehicles.length>=MAX){complete=false;continue;}
+   if(vehicles.length>=limit){
+    complete=false;
+    // Keep the last driven car when it appears after the projection limit. This
+    // is an untrusted cosmetic hint, never proof of ownership.
+    if(car.uid!==state.lastCar)continue;
+    vehicles.pop();plates.pop();
+   }
    // Newer snapshots carry height; null marks a legacy snapshot whose height
    // cannot be known reliably for stacked roads or bridges. Still untrusted.
    vehicles.push({id:car.uid,type:car.type,color,x:car.pos.x,y:car.pos.y ?? null,z:car.pos.z,a:car.pos.a,text});
@@ -43,4 +51,4 @@ function createParkedVehiclesLab(db,catalog){
  }
  return {project};
 }
-module.exports={createParkedVehiclesLab,MAX_PARKED_VEHICLES:MAX};
+module.exports={createParkedVehiclesLab,MAX_PARKED_VEHICLES:MAX,MAX_CACHED_VEHICLES:MAX_CACHE};

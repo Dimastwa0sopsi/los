@@ -7,6 +7,8 @@ const row=['saved','lada','#aabbcc',10,null,15,0,''],group={owner:2,vehicles:[ro
 assert.equal(parseOfflineVehicles([group],()=>.25)[0].vehicles[0][4],.25);
 assert.equal(parseOfflineVehicles([{...group,vehicles:[['saved','lada','#aabbcc',10,7,15,0,'']]}],()=>0)[0].vehicles[0][4],7);
 assert.equal(parseOfflineVehicles([{...group,vehicles:[['saved','lada','#aabbcc',10,Infinity,15,0,'']]}],()=>0).length,0);
+assert.deepEqual(parseOfflineVehicles([group],()=>{throw Error('ground unavailable');}),[],'ошибка коллизий старой записи не ломает обновление');
+assert.equal(parseOfflineVehicles([{...group,vehicles:[row,['safe','lada','#aabbcc',9,2,15,0,'']]}],()=>{throw Error('bad ground');})[0].vehicles[0][0],'safe','остальные машины не теряются при ошибке одной записи');
 for(const [x,z] of [[Number.MAX_VALUE,0],[-Number.MAX_VALUE,0],[0,20001],[NaN,0],[0,Infinity]]) {
  let called=false;
  assert.equal(parseOfflineVehicles([{...group,vehicles:[['saved','lada','#aabbcc',x,null,z,0,'']]}],()=>{called=true;return 0;}).length,0);

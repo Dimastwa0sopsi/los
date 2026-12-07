@@ -2,7 +2,7 @@
 // Каждая команда делает что-то настоящее — без «заглушек ради галочки».
 import type { Game } from './game';
 import { KIOSK_TYPES, VEHICLES, ITEMS, SHOP_ITEMS, EMOTES } from './data';
-import { carValue, repairCost } from './state';
+import { carValue, repairCost, type KioskOwn } from './state';
 
 export type CmdCat = 'prop' | 'car' | 'biz' | 'money' | 'world';
 export interface Cmd { name: string; aliases?: string[]; args?: string; cat: CmdCat; desc: string; run: (g: Game, arg: string) => void }
@@ -46,9 +46,22 @@ function myHome(g: Game, arg: string) {
 function myBiz(g: Game, arg: string) {
   const ks = g.getState().kiosks;
   if (!ks.length) { say(g, 'У вас нет бизнеса'); return null; }
-  const n = parseInt(arg, 10);
-  if (n >= 1 && n <= ks.length) return ks[n - 1];
-  return ks[0];
+  if (!arg.trim()) return ks[0];
+  if (!/^[1-9]\d*$/.test(arg.trim())) { say(g, 'Укажите номер бизнеса из /mybiz'); return null; }
+  const n = Number(arg);
+  if (!Number.isSafeInteger(n) || n > ks.length) { say(g, 'Бизнес с таким номером не найден. Посмотрите /mybiz'); return null; }
+  return ks[n - 1];
+}
+
+function saveBizChange(g: Game, k: KioskOwn, previous: { closed: boolean | undefined; last: number }): boolean {
+  if (g.online) { g.saveGame(); return true; } // Online saves are not authoritative.
+  let saved = false;
+  try { saved = g.save(); } catch { /* failed to prepare or write local save */ }
+  if (saved) return true;
+  if (previous.closed === undefined) delete k.closed; else k.closed = previous.closed;
+  k.last = previous.last;
+  say(g, 'Изменение отменено: не удалось сохранить игру. Проверьте хранилище браузера');
+  return false;
 }
 
 export const COMMANDS: Cmd[] = [
@@ -221,14 +234,24 @@ export const COMMANDS: Cmd[] = [
   { name: 'bizcollect', cat: 'biz', desc: 'собрать доход со всего бизнеса', run: (g) => g.collectKiosks() },
   { name: 'bizopen', args: '[номер]', cat: 'biz', desc: 'открыть бизнес (доход капает)', run: (g, a) => {
     const k = myBiz(g, a); if (!k) return;
-    k.closed = false; k.last = Date.now(); g.saveGame();
-    say(g, `🏪 ${KIOSK_TYPES[g.L.kiosks[k.id].type].name} открыт`);
+    const kt = KIOSK_TYPES[g.L.kiosks[k.id]?.type];
+    if (!kt) { say(g, 'Данные ларька повреждены'); return; }
+    if (!k.closed) { say(g, `🏪 ${kt.name} уже открыт`); return; }
+    const previous = { closed: k.closed, last: k.last };
+    k.closed = false; k.last = Date.now();
+    if (!saveBizChange(g, k, previous)) return;
+    say(g, `🏪 ${kt.name} открыт`);
   } },
   { name: 'bizclose', args: '[номер]', cat: 'biz', desc: 'закрыть бизнес (доход на паузе)', run: (g, a) => {
     const k = myBiz(g, a); if (!k) return;
+    const kt = KIOSK_TYPES[g.L.kiosks[k.id]?.type];
+    if (!kt) { say(g, 'Данные ларька повреждены'); return; }
+    if (k.closed) { say(g, `🔒 ${kt.name} уже закрыт`); return; }
     g.collectKiosks(k.id);
-    k.closed = true; g.saveGame();
-    say(g, `🔒 ${KIOSK_TYPES[g.L.kiosks[k.id].type].name} закрыт — доход остановлен`);
+    const previous = { closed: k.closed, last: k.last };
+    k.closed = true;
+    if (!saveBizChange(g, k, previous)) return;
+    say(g, `🔒 ${kt.name} закрыт — доход остановлен`);
   } },
   { name: 'bizincome', cat: 'biz', desc: 'доход в минуту и окупаемость', run: (g) => {
     const ks = g.getState().kiosks;
@@ -236,17 +259,30 @@ export const COMMANDS: Cmd[] = [
     const inc = ks.reduce((a, k) => a + (k.closed ? 0 : KIOSK_TYPES[g.L.kiosks[k.id].type].income), 0);
     say(g, `💰 Доход: ${$(inc)}/мин · ${$(inc * 60)}/час · открыто ${ks.filter((k) => !k.closed).length} из ${ks.length}`);
   } },
-  { name: 'buybiz', cat: 'biz', desc: 'купить ближайший свободный ларёк', run: (g) => {
+  { name: 'buybiz', args: '[ID]', cat: 'biz', desc: 'купить свободный ларёк в пределах 120 м (только одиночная игра)', run: (g, arg) => {
+    if (g.online) { say(g, 'Онлайн-покупка бизнеса пока недоступна: нужна безопасная серверная сделка'); return; }
+    const value = arg.trim();
+    if (value && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) { say(g, 'Использование: /buybiz или /buybiz ID (ID указан в /bizlist)'); return; }
     const p = near(g);
-    const free = g.L.kiosks.map((k) => ({ k, d: Math.hypot(k.x - p.x, k.z - p.z) })).sort((a, b) => a.d - b.d)[0];
-    if (!free || free.d > 120) { say(g, 'Рядом нет свободного ларька'); return; }
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.z)) { say(g, 'Не удалось определить положение игрока'); return; }
+    const candidates = g.L.kiosks.filter(k => k && Number.isSafeInteger(k.id) && g.L.kiosks[k.id] === k && KIOSK_TYPES[k.type] && Number.isFinite(k.x) && Number.isFinite(k.z))
+      .map(k => ({ k, d: Math.hypot(k.x - p.x, k.z - p.z) }));
+    if (value) {
+      const target = candidates.find(({ k }) => k.id + 1 === Number(value));
+      if (!target) { say(g, 'Ларёк с таким ID не найден. Посмотрите /bizlist'); return; }
+      if (target.d > 120) { say(g, 'Ларёк слишком далеко: подойдите на 120 м или ближе'); return; }
+      if (g.kioskOwner(target.k.id).kind !== 'state') { say(g, 'Этот ларёк уже принадлежит вам'); return; }
+      g.buyKiosk(target.k.id); return;
+    }
+    const free = candidates.filter(({ k, d }) => d <= 120 && g.kioskOwner(k.id).kind === 'state').sort((a, b) => a.d - b.d || a.k.id - b.k.id)[0];
+    if (!free) { say(g, 'В пределах 120 м нет свободных ларьков. Посмотрите /bizlist'); return; }
     g.buyKiosk(free.k.id);
   } },
   { name: 'bizprice', cat: 'biz', desc: 'прайс ларьков', run: (g) => say(g, KIOSK_TYPES.map((k, i) => `${i + 1}) ${k.name} — ${$(k.price)} · ${$(k.income)}/мин`).join(' | ')) },
   { name: 'bizlist', cat: 'biz', desc: 'ближайшие ларьки и их статус', run: (g) => {
     const p = near(g);
-    const list = g.L.kiosks.map((k) => ({ k, d: Math.hypot(k.x - p.x, k.z - p.z) })).sort((a, b) => a.d - b.d).slice(0, 6);
-    say(g, list.map(({ k, d }) => `${KIOSK_TYPES[k.type].name} (${Math.round(d)} м) — ${g.kioskOwner(k.id).label}`).join(' · '));
+    const list = g.L.kiosks.filter(k => k && KIOSK_TYPES[k.type] && Number.isFinite(k.x) && Number.isFinite(k.z)).map((k) => ({ k, d: Math.hypot(k.x - p.x, k.z - p.z) })).sort((a, b) => a.d - b.d || a.k.id - b.k.id).slice(0, 6);
+    say(g, list.length ? list.map(({ k, d }) => `ID ${k.id + 1}: ${KIOSK_TYPES[k.type].name} (${Math.round(d)} м) — ${g.kioskOwner(k.id).label} · ${$(KIOSK_TYPES[k.type].price)}`).join(' | ') : 'Ларьки не найдены');
   } },
 
 
