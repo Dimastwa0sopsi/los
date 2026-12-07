@@ -31,6 +31,15 @@ function Btn({ g, name, ico, sub, hold = true, cls = '', onTap, active, label }:
 }) {
   const [on, setOn] = useState(false);
   const heldPointers = useRef(new Set<number>());
+  const generation = useRef(g.input.releaseGeneration);
+  const reconcile = () => {
+    if (generation.current === g.input.releaseGeneration) return true;
+    for (const id of heldPointers.current) presses.delete(id);
+    heldPointers.current.clear();
+    generation.current = g.input.releaseGeneration;
+    setOn(false);
+    return false;
+  };
   useEffect(() => () => {
     for (const id of heldPointers.current) presses.delete(id);
     if (name && hold && heldPointers.current.size) g.input.setV(name, false);
@@ -44,6 +53,7 @@ function Btn({ g, name, ico, sub, hold = true, cls = '', onTap, active, label }:
       return;
     }
     if (!g.input.enabled) return;
+    reconcile();
     buzz(6);
     if (name) {
       if (hold) {
@@ -51,6 +61,7 @@ function Btn({ g, name, ico, sub, hold = true, cls = '', onTap, active, label }:
         heldPointers.current.add(e.pointerId);
         g.input.setV(name, true);
         presses.set(e.pointerId, () => {
+          if (!reconcile()) return;
           heldPointers.current.delete(e.pointerId);
           if (!heldPointers.current.size) { g.input.setV(name, false); setOn(false); }
         });
@@ -103,7 +114,16 @@ function padBtn(g: Game, id: string, hud: HudState, v: HudState['vehicle'] | nul
 function Dpad({ g }: { g: Game }) {
   const dirs = useRef(new Set<string>());
   const pointers = useRef(new Map<number, string>());
+  const generation = useRef(g.input.releaseGeneration);
   const [, force] = useState(0);
+  const reconcile = () => {
+    if (generation.current === g.input.releaseGeneration) return true;
+    for (const id of pointers.current.keys()) presses.delete(id);
+    pointers.current.clear(); dirs.current.clear();
+    generation.current = g.input.releaseGeneration;
+    force((n) => n + 1);
+    return false;
+  };
   const apply = () => {
     let x = 0, y = 0;
     if (dirs.current.has('l')) x -= 1; if (dirs.current.has('r')) x += 1;
@@ -113,6 +133,7 @@ function Dpad({ g }: { g: Game }) {
   };
   const press = (d: string, on: boolean) => (e: React.PointerEvent) => {
     e.preventDefault(); e.stopPropagation();
+    reconcile();
     if (on) {
       if (!g.input.enabled) return;
       buzz(5);
@@ -120,9 +141,10 @@ function Dpad({ g }: { g: Game }) {
       if (pointers.current.has(e.pointerId)) return;
       pointers.current.set(e.pointerId, d); dirs.current.add(d);
       presses.set(e.pointerId, () => {
+        if (!reconcile()) return;
         pointers.current.delete(e.pointerId);
         if (![...pointers.current.values()].includes(d)) dirs.current.delete(d);
-        apply();
+        if (g.input.enabled) apply();
       });
     } else {
       const release = presses.get(e.pointerId);
@@ -156,6 +178,7 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
   const stickRef = useRef<HTMLDivElement>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
   const stickId = useRef<number | null>(null);
+  const stickGeneration = useRef(g.input.releaseGeneration);
   const [run, setRun] = useState(false);
   const [menu, setMenu] = useState(false);
   const [tray, setTray] = useState<null | 'foot' | 'drive'>(null);
@@ -165,10 +188,17 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
       return window.innerHeight > window.innerWidth;   // портрет — предложим повернуть
     } catch { return false; }
   });
-  const look = useRef(new Map<number, { x: number; y: number }>());
+  const look = useRef(new Map<number, { x: number; y: number; generation: number }>());
   const v = hud.vehicle;
 
-  useEffect(() => { bindGlobalRelease(); return releaseAll; }, []);
+  useEffect(() => {
+    bindGlobalRelease();
+    const resetRun = () => setRun(false);
+    const onVisibility = () => { if (document.hidden) resetRun(); };
+    window.addEventListener('blur', resetRun);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { window.removeEventListener('blur', resetRun); document.removeEventListener('visibilitychange', onVisibility); releaseAll(); };
+  }, []);
   // повернули в горизонталь — подсказка больше не нужна
   useEffect(() => {
     const onRot = () => { if (window.innerWidth > window.innerHeight) { setRot(false); try { localStorage.setItem(ROT_KEY, '1'); } catch { /* */ } } };
@@ -189,7 +219,7 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
   const stickMove = (e: React.PointerEvent) => {
     if (stickId.current !== e.pointerId) return;
     const el = stickRef.current;
-    if (!el || !g.input.enabled) { presses.delete(e.pointerId); resetStick(); return; }
+    if (!el || !g.input.enabled || stickGeneration.current !== g.input.releaseGeneration) { presses.delete(e.pointerId); resetStick(); return; }
     const r = el.getBoundingClientRect();
     let dx = (e.clientX - (r.left + r.width / 2)) / (r.width / 2), dy = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
     const l = Math.hypot(dx, dy); if (l > 1) { dx /= l; dy /= l; }
@@ -201,9 +231,12 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
   const stickEnd = (e: React.PointerEvent) => { if (stickId.current !== e.pointerId) return; presses.delete(e.pointerId); resetStick(); };
   const stickDown = (e: React.PointerEvent) => {
     e.preventDefault(); e.stopPropagation();
-    if (!g.input.enabled || stickId.current !== null) return;
+    if (!g.input.enabled) return;
+    if (stickId.current !== null && stickGeneration.current !== g.input.releaseGeneration) { presses.delete(stickId.current); resetStick(); }
+    if (stickId.current !== null) return;
     bindGlobalRelease();
     stickId.current = e.pointerId;
+    stickGeneration.current = g.input.releaseGeneration;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* window release remains a fallback */ }
     buzz(8);
     presses.set(e.pointerId, () => { if (stickId.current === e.pointerId) resetStick(); });
@@ -291,17 +324,20 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
           const el = e.currentTarget as HTMLElement;
           try { el.setPointerCapture(e.pointerId); } catch { /* не критично */ }
           bindGlobalRelease();
-          look.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          for (const [id, p] of look.current) if (p.generation !== g.input.releaseGeneration) { look.current.delete(id); presses.delete(id); }
+          look.current.set(e.pointerId, { x: e.clientX, y: e.clientY, generation: g.input.releaseGeneration });
           presses.set(e.pointerId, () => look.current.delete(e.pointerId));
         }}
         onPointerMove={(e) => {
           const m = look.current; const p = m.get(e.pointerId); if (!p) return;
+          if (!g.input.enabled || menu || tray || p.generation !== g.input.releaseGeneration) { m.delete(e.pointerId); presses.delete(e.pointerId); return; }
+          for (const [id, other] of m) if (other.generation !== g.input.releaseGeneration) { m.delete(id); presses.delete(id); }
           if (m.size >= 2) {
             const o = [...m.entries()].find(([id]) => id !== e.pointerId)![1];
             const before = Math.hypot(p.x - o.x, p.y - o.y), after = Math.hypot(e.clientX - o.x, e.clientY - o.y);
             g.input.zoomDelta += (before - after) * 0.03;
           } else { g.input.lookDX += e.clientX - p.x; g.input.lookDY += e.clientY - p.y; }
-          m.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          m.set(e.pointerId, { x: e.clientX, y: e.clientY, generation: p.generation });
         }}
         onPointerUp={(e) => { look.current.delete(e.pointerId); presses.delete(e.pointerId); }}
         onPointerCancel={(e) => { look.current.delete(e.pointerId); presses.delete(e.pointerId); }} />
@@ -390,7 +426,7 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
       )}
       {!v && (
         <div className="mui-run">
-          <Btn g={g} ico={run ? '🏃 бег' : '🚶 шаг'} hold={false} onTap={() => { const n = !run; setRun(n); buzz(8); g.input.setV('run', n); }} cls={`pill ${run ? 'on' : ''}`} active={run} />
+          <Btn g={g} ico={run && g.input.vbtn.has('run') ? '🏃 бег' : '🚶 шаг'} hold={false} onTap={() => { if (!g.input.enabled) return; const n = !g.input.vbtn.has('run'); setRun(n); buzz(8); g.input.setV('run', n); }} cls={`pill ${run && g.input.vbtn.has('run') ? 'on' : ''}`} active={run && g.input.vbtn.has('run')} label="Бег" />
         </div>
       )}
 

@@ -163,8 +163,9 @@ export function migrate(s: Partial<GameState>): GameState | null {
   out.vehicles = (out.vehicles ?? []).filter((v) => VEHICLES[v.type]);
   return out;
 }
-export function saveState(s: GameState, online = false, nick?: string | null) {
-  try { localStorage.setItem(online ? onlineSaveKey(nick ?? s.nick) : SAVE_KEY, JSON.stringify(s)); } catch { /* квота */ }
+export function saveState(s: GameState, online = false, nick?: string | null): boolean {
+  try { localStorage.setItem(online ? onlineSaveKey(nick ?? s.nick) : SAVE_KEY, JSON.stringify(s)); return true; }
+  catch { return false; /* квота, запрет хранилища или ошибка сериализации */ }
 }
 export function resetSave(online = false, nick?: string | null) {
   try { localStorage.removeItem(online ? onlineSaveKey(nick) : SAVE_KEY); } catch { /* */ }

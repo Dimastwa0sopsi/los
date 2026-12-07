@@ -1,0 +1,47 @@
+name: Gameplay checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gameplay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:mobile-controls
+      - run: npm run check:chat-keyboard
+      - run: npm run check:buybiz-command
+      - run: npm run check:buybiz-ui
+      - run: npm run check:kiosk-income
+      - run: npm run check:kiosk-save
+      - run: npm run check:parked-visual-priority
+      - run: npm run check:parked-vehicle-server
+      - run: npm run check:offline-vehicles
+      - run: npm run check:offline-vehicle-freshness
+      - run: npm run check:offline-vehicle-capacity
+      - run: npm run check:parked-vehicle-network
+      - run: npm run check:business-catalogue
+      - run: npm run check:game-actions
+      - run: npm run check:npc-intersection-safety
+      - run: npm run check:npc-turning
+      - run: npm run check:npc-braking
+      - run: npm run check:npc-heavy-traffic
+      - run: npm run check:npc-blocked-exit
+      - run: npm run check:npc-exit-queue
+      - run: npm run check:npc-avoidance
+      - run: npm run check:npc-level-avoidance
+      - run: npm run check:npc
+      - run: npx tsc --noEmit
+      - run: npm run build

@@ -1,7 +1,7 @@
 import {strict as assert} from 'node:assert';
 import {mkdtempSync,cpSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,delimiter} from 'node:path';
 import {spawn} from 'node:child_process';
 import {NetClient} from '../src/game/net';
 const WS=require('ws');
@@ -10,7 +10,8 @@ const WS=require('ws');
 async function main(){
  const dir=mkdtempSync(join(tmpdir(),'los-online-only-'));cpSync(join(process.cwd(),'server'),dir,{recursive:true});writeFileSync(join(dir,'package.json'),'{"type":"commonjs"}');
  const port=23000+Math.floor(Math.random()*20000);
- const proc=spawn(process.execPath,[join(dir,'server.js')],{env:{...process.env,PORT:String(port),DB_FILE:join(dir,'test.db'),ADMIN_TOKEN:'test-token'}});
+ const nodePath=[join(process.cwd(),'node_modules'),process.env.NODE_PATH].filter(Boolean).join(delimiter);
+ const proc=spawn(process.execPath,[join(dir,'server.js')],{env:{...process.env,NODE_PATH:nodePath,PORT:String(port),DB_FILE:join(dir,'test.db'),ADMIN_TOKEN:'test-token'}});
  let net:NetClient|undefined, other:NetClient|undefined;
  try {
   await new Promise<void>((resolve,reject)=>{let text='';const timer=setTimeout(()=>reject(Error('server startup timeout '+text)),10000);proc.stdout.on('data',d=>{text+=d;if(text.includes('Los-Gorod server on')){clearTimeout(timer);resolve();}});proc.stderr.on('data',d=>text+=d);proc.once('exit',code=>{clearTimeout(timer);reject(Error('server exited '+code+': '+text));});});
@@ -41,7 +42,8 @@ async function main(){
   assert.deepEqual(other.players.get(net.id!)!.st!.tr,[tr]);assert.deepEqual(other.players.get(net.id!)!.st!.pv,[pv]);assert.deepEqual(other.players.get(net.id!)!.st!.pp,[pp]);assert.equal(other.players.get(net.id!)!.st!.th,'car1');
   const socket=(net as any).ws;
   const ack=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('save timeout')),5000);socket.addEventListener('message',(e:any)=>{const m=JSON.parse(e.data);if(m.type==='account_saved'){clearTimeout(timer);assert(m.ok);resolve();}},{once:false});});
-  net.saveAccount({money:24500,inventory:{water:2},vehicles:[{uid:'saved-car',type:'lada',color:'#aabbcc',pos:{x:initial.x,z:initial.z,y:2.5,a:0},tuning:{plate:'А123ВС 77',plateFront:true,plateBack:false},trunk:{water:7}}],privateNote:'must-not-leak'});await ack;assert(net.accountSaved);
+  const olderCars=Array.from({length:12},(_,i)=>({uid:`older-${i}`,type:'lada',color:'#aabbcc',pos:{x:initial.x+100+i,z:initial.z,y:0,a:0},tuning:{}}));
+  net.saveAccount({money:24500,inventory:{water:2},lastCar:'saved-car',vehicles:[...olderCars,{uid:'saved-car',type:'lada',color:'#aabbcc',pos:{x:initial.x,z:initial.z,y:2.5,a:0},tuning:{plate:'А123ВС 77',plateFront:true,plateBack:false},trunk:{water:7}}],privateNote:'must-not-leak'});await ack;assert(net.accountSaved);
   const rejoinedWorld=eventFor(net);logged=login();const closed=new Promise<void>(resolve=>socket.once('close',()=>resolve()));socket.terminate();await closed;assert(!net.sessionReady);
   assert.equal(await logged,false);assert(net.sessionReady);assert(opens>=2,'после переподключения готовность не должна наступать до авторизации');assert(net.accountSaved);
   assert.deepEqual((await rejoinedWorld).event,ev1.event);
@@ -57,8 +59,18 @@ async function main(){
   const ownerGone=waitOther(()=>!other!.players.has(ownerId));net.close();await ownerGone;
   const offline=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('offline vehicle timeout')),5000);const sock=(other as any).ws;const handler=(data:any)=>{const m=JSON.parse(String(data));if(m.type==='offline_vehicles'){clearTimeout(timer);sock.off('message',handler);resolve();}};sock.on('message',handler);});
   other.sendMove(initial.x,initial.z,0);other.requestOfflineVehicles();await offline;
-  const parked=other.offlineVehicles as any[];assert.equal(parked.length,1);assert.equal(parked[0].owner,ownerId);assert.equal(parked[0].vehicles[0][0],'saved-car');assert.equal(parked[0].vehicles[0][4],2.5);assert.deepEqual(parked[0].plates[0],['saved-car','А123ВС 77',1,0]);
+  const parked=other.offlineVehicles as any[];assert.equal(parked.length,1);assert.equal(parked[0].owner,ownerId);
+  assert.equal(parked[0].vehicles.length,12);const saved=parked[0].vehicles.find((v:any)=>v[0]==='saved-car');
+  assert(saved,'последняя машина видна после выхода владельца даже если в аккаунте больше 12 машин');assert.equal(saved[4],2.5);
+  assert.deepEqual(parked[0].plates.find((p:any)=>p[0]==='saved-car'),['saved-car','А123ВС 77',1,0]);
   assert(!JSON.stringify(parked).includes('must-not-leak'));assert(!JSON.stringify(parked).includes('water'));
+  // Move the observer near the other twelve; the same bounded cache must pick
+  // a different set rather than the first twelve in the owner's saved array.
+  await new Promise(resolve=>setTimeout(resolve,2100));
+  const moved=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('moved observer timeout')),5000);const sock=(other as any).ws;const handler=(data:any)=>{const m=JSON.parse(String(data));if(m.type==='offline_vehicles'){clearTimeout(timer);sock.off('message',handler);resolve();}};sock.on('message',handler);});
+  other.sendMove(initial.x+110,initial.z,0);other.requestOfflineVehicles();await moved;
+  const movedCars=(other.offlineVehicles as any[])[0].vehicles;assert.equal(movedCars.length,12);
+  assert(movedCars.every((v:any)=>v[0].startsWith('older-')),'другой наблюдатель видит ближайшие машины');
   console.log('✓ реальный сервер: два клиента, общий хомяк, переподключение и машина после выхода владельца');
  } finally {net?.close();other?.close();proc.kill();await new Promise<void>(resolve=>proc.once('exit',()=>resolve()));rmSync(dir,{recursive:true,force:true});}
 }

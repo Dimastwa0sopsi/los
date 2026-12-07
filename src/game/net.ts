@@ -313,7 +313,12 @@ export class NetClient {
   private fullPlayers = false;
   private offlineVehiclesSupported = false;
   private offlineVehiclesRequestedAt = -Infinity;
+  private offlineVehiclesReceivedAt = -Infinity;
   offlineVehicles:unknown = [];
+  private resetOfflineVehicles() {
+    this.offlineVehiclesSupported=false; this.offlineVehicles=[];
+    this.offlineVehiclesRequestedAt=-Infinity; this.offlineVehiclesReceivedAt=-Infinity;
+  }
   onVoice: ((from:number, signal:VoiceSignal)=>void) | null = null;
   onVoiceDisconnect: (()=>void) | null = null;
   onPeds: ((from: number, list: number[][], vehs: (string | number)[][]) => void) | null = null;
@@ -409,7 +414,7 @@ export class NetClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       window.clearTimeout(this.connectTimer);
-      this.onVoiceDisconnect?.(); this.voiceSupported=false; this.radioSupported=false; this.hamsterWorldSupported=false; this.offlineVehiclesSupported=false;this.offlineVehicles=[];this.offlineVehiclesRequestedAt=-Infinity; this.onRadios?.([]);
+      this.onVoiceDisconnect?.(); this.voiceSupported=false; this.radioSupported=false; this.hamsterWorldSupported=false; this.resetOfflineVehicles(); this.onRadios?.([]);
       this.ws = null; this.id = null; this.authenticated = false; this.lastSaveMoney = NaN; this.kioskOwners = null; this.kioskOwnersRequested = 0;
       if (this.dead || !this.want) { this.status = 'offline'; this.onChange?.(); return; }
       this.fail();
@@ -430,6 +435,7 @@ export class NetClient {
   /** мягкий отказ: показываем причину, но не запрещаем повторную попытку входа */
   private softFail(text: string) {
     this.want = false; this.dead = false; this.status = 'offline';
+    this.resetOfflineVehicles();
     const ws = this.ws; this.ws = null; this.id = null; this.authenticated = false; this.lastSaveMoney = NaN;
     try { ws?.close(); } catch { /* */ }
     this.players.clear();
@@ -439,10 +445,11 @@ export class NetClient {
     this.onChange?.();
   }
   /** попытка снова войти после ошибки (кнопка «Повторить» в окне) */
-  retryLogin() { const ws = this.ws; this.ws = null; try { ws?.close(); } catch { /* */ } this.authenticated = false; this.dead = false; this.want = true; this.rejoin = 0; this.retry = 0; this.kicked = null; this.open(); }
+  retryLogin() { this.resetOfflineVehicles(); const ws = this.ws; this.ws = null; try { ws?.close(); } catch { /* */ } this.authenticated = false; this.dead = false; this.want = true; this.rejoin = 0; this.retry = 0; this.kicked = null; this.open(); }
   /** окончательно отключаемся: текстом бана или «сервер недоступен» */
   private die(text: string | null) {
     this.dead = true; this.want = false;
+    this.resetOfflineVehicles();
     window.clearTimeout(this.retryTimer); window.clearTimeout(this.connectTimer);
     const ws = this.ws; this.ws = null; this.id = null; this.status = 'offline'; this.authenticated = false; this.lastSaveMoney = NaN;
     try { ws?.close(); } catch { /* */ }
@@ -466,7 +473,10 @@ export class NetClient {
         if (!this.handshake || !m.caps?.accounts || !Number.isSafeInteger(m.accountRevision)) { this.die('Сервер не поддерживает безопасные аккаунты'); return; }
         this.onLoginSuccess(m, now); return;
       case 'offline_vehicles':
-        if(this.authenticated && this.offlineVehiclesSupported && Array.isArray(m.owners) && m.owners.length<=48)this.offlineVehicles=m.owners;
+        // Old servers omit ok; a marked failure is not an empty world.
+        if(this.authenticated && this.offlineVehiclesSupported && m.ok !== false && Array.isArray(m.owners) && m.owners.length<=48) {
+          this.offlineVehicles=m.owners; this.offlineVehiclesReceivedAt=now;
+        }
         return;
       case 'hamster_world':
         if (this.authenticated && this.hamsterWorldSupported) this.onHamsterWorld?.(m.world);
@@ -554,8 +564,8 @@ export class NetClient {
     this.radioSupported = m.caps?.radio === 1;
     this.hamsterWorldSupported = m.caps?.hamsterWorld === 1;
     this.fullPlayers = m.caps?.fullPlayers === 1;
+    this.resetOfflineVehicles();
     this.offlineVehiclesSupported = m.caps?.offlineVehicles === 1;
-    this.offlineVehicles=[];this.offlineVehiclesRequestedAt=-Infinity;
     const next = m.accountRevision!;
     if (this.loggedOnce && this.revision !== null) {
       const expected = this.flight?.revision ?? this.revision;
@@ -732,6 +742,8 @@ export class NetClient {
 
   requestOfflineVehicles() {
     const now=performance.now();
+    // Failed or lost updates must not keep stale cosmetic vehicles forever.
+    if(now < this.offlineVehiclesReceivedAt || now-this.offlineVehiclesReceivedAt>10000) this.offlineVehicles=[];
     if(!this.sessionReady || !this.offlineVehiclesSupported || now-this.offlineVehiclesRequestedAt<2000)return;
     this.offlineVehiclesRequestedAt=now;this.send({type:'offline_vehicles_request'});
   }
@@ -821,6 +833,7 @@ export class NetClient {
   others() { return [...this.players.values()].filter((p) => p.id !== this.id); }
   close() {
     this.want = false; this.dead = true;
+    this.resetOfflineVehicles();
     window.clearTimeout(this.retryTimer); window.clearTimeout(this.connectTimer);
     const ws = this.ws; this.ws = null; this.id = null; this.status = 'offline'; this.authenticated = false; this.lastSaveMoney = NaN;
     try { ws?.close(); } catch { /* */ }

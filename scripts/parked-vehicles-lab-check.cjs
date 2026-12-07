@@ -22,8 +22,13 @@ const {loadVehicleVisualCatalogue,parseVehicleVisualCatalogue}=require('../serve
   const changed={...alice,vehicles:[{...car('new'),pos:{x:30,y:7,z:40,a:0}}],listings:[]};assert(accounts.save('Alice',changed,1).ok);a=lab.project('Alice');assert.equal(a.revision,2);assert.equal(a.vehicles[0].id,'new');assert.equal(a.vehicles[0].x,30);assert.equal(a.vehicles[0].y,7);
   const invalid={...changed,vehicles:[car('duplicate'),car('duplicate'),{...car('bad'),sideText:'site.com'}, {...car('absent'),pos:null}, {...car('unknown'),type:'not_in_catalog'}]};assert(accounts.save('Alice',invalid,2).ok);a=lab.project('Alice');assert.equal(a.complete,false);assert.deepEqual(a.vehicles,[],'не показывать неоднозначные или некорректные записи');
   assert.deepEqual((await accounts.login('Alice','test-password-123')).state,invalid,'проекция не изменяет аккаунт');
-  const many={...changed,vehicles:Array.from({length:14},(_,i)=>car('car'+i))};assert(accounts.save('Alice',many,3).ok);a=lab.project('Alice');assert.equal(a.complete,false);assert.equal(a.vehicles.length,12);
+  const many={...changed,vehicles:Array.from({length:14},(_,i)=>car('car'+i)),lastCar:'car13'};assert(accounts.save('Alice',many,3).ok);a=lab.project('Alice');assert.equal(a.complete,false);assert.equal(a.vehicles.length,12);
+  assert(a.vehicles.some(v=>v.id==='car13'),'последняя машина включается даже за пределами первых 12');assert.equal(a.plates.length,12);assert.deepEqual(a.plates.map(p=>p.id),a.vehicles.map(v=>v.id));
+  const listed={...many,listings:[{uid:'car13'}]};assert(accounts.save('Alice',listed,4).ok);a=lab.project('Alice');assert(!a.vehicles.some(v=>v.id==='car13'),'продаваемый транспорт не появляется как припаркованный');
+  const dup={...many,vehicles:[...many.vehicles,car('car13')]};assert(accounts.save('Alice',dup,5).ok);a=lab.project('Alice');assert(!a.vehicles.some(v=>v.id==='car13'),'неоднозначный ID не получает приоритет');
   assert.throws(()=>createParkedVehiclesLab(db,{}),/trusted vehicle catalogue/);
+  for(const limit of [0,33,-1,1.5,NaN])assert.throws(()=>createParkedVehiclesLab(db,catalog,{limit}),/invalid parked vehicle limit/);
+  assert.equal(createParkedVehiclesLab(db,catalog,{limit:32}).project('Alice').vehicles.length,13,'кэш увеличен, дубликат при этом не показывается');
   console.log('✓ стенд постоянного транспорта: чтение аккаунтов, рестарт, изоляция, фильтрация и отсутствие изменений прогресса');
  }finally{db?.close();fs.rmSync(dir,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

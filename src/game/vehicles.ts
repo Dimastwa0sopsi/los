@@ -626,6 +626,34 @@ export class AIDriver {
     if (this.mode === 'chase' && !passHazard) target = v.spec.maxSpeed * 0.7;
     if (panic && !passHazard) target = Math.max(target, Math.min(this.panicSpeed, v.spec.maxSpeed));
     target = Math.min(target, v.spec.maxSpeed, speedLimit);
+    // Не занимать перекрёсток при повороте, если место на выезде уже занято
+    // человеком или почти стоящей очередью. На прямом участке остаётся действующий объезд;
+    // уже начавшийся въезд/объезд не останавливаем посреди перекрёстка.
+    if (this.k + 2 < this.route.length && !passing && segmentRemaining > Math.max(5, v.spec.len / 2) && segmentRemaining < 55) {
+      const nextId = this.route[this.k + 2], next = L.nodes[nextId], dx = next.x - junction.x, dz = next.z - junction.z, len = Math.hypot(dx, dz);
+      if (len > 0.01 && Math.abs(ux * dz - uz * dx) / len > 0.45) {
+        const ex = dx / len, ez = dz / len, out = this.lanePt(L, b, nextId, false);
+        const blockedVehicle = ctx.vehicles.some(o => {
+          if (o === v || !o.model.group.visible || !sameVehicleLevel(o) || Math.abs(o.speed) >= 1.5) return false;
+          const fx = Math.sin(o.heading), fz = Math.cos(o.heading), dot = Math.abs(fx * ex + fz * ez), cross = Math.abs(fx * ez - fz * ex);
+          const front = dot * o.spec.len / 2 + cross * o.spec.wid / 2, side = cross * o.spec.len / 2 + dot * o.spec.wid / 2;
+          const along = (o.x - junction.x) * ex + (o.z - junction.z) * ez;
+          const lateral = (o.x - out.x) * -ez + (o.z - out.z) * ex;
+          return along > 6 && along - front < 12 + v.spec.len / 2 && Math.abs(lateral) < side + v.spec.wid / 2 + 0.35;
+        });
+        const personBlocks = (p: {x:number;z:number;y?:number}) => {
+          if (!samePersonLevel(p)) return false;
+          const along = (p.x - junction.x) * ex + (p.z - junction.z) * ez;
+          const lateral = (p.x - out.x) * -ez + (p.z - out.z) * ex;
+          return along > 6 && along - 0.5 < 12 + v.spec.len / 2 && Math.abs(lateral) < v.spec.wid / 2 + 0.85;
+        };
+        const blockedPerson = (!ctx.player.inVehicle && personBlocks(ctx.player)) || (ctx.pedestrians ?? []).some(personBlocks);
+        if (blockedVehicle || blockedPerson) {
+          const stopLine = 9 + Math.max(0, (v.spec.len - 4.4) / 2);
+          target = Math.min(target, Math.sqrt(2 * 4 * Math.max(0, segmentRemaining - stopLine)) * 0.9);
+        }
+      }
+    }
     const distB = Math.hypot(B.x - v.x, B.z - v.z);
     if (this.k + 2 < this.route.length) {
       const C = L.nodes[this.route[this.k + 2]], Bn = L.nodes[b], An = L.nodes[a];
@@ -645,7 +673,10 @@ export class AIDriver {
         this.lightDecisionNode = b;
         this.ignoreThisLight = this.trafficViolations && this.mode === 'wander' && ctx.rand() < 0.03;
       }
-      const dn = Math.hypot(bn.x - v.x, bn.z - v.z) - 10.5;
+      // Длинный кузов должен останавливаться дальше от узла: иначе его
+      // передняя часть остаётся на пути поперечного транспорта на зелёный.
+      const lightExtra = Number.isFinite(v.spec.len) ? Math.max(0, (v.spec.len - 4.4) / 2) : 0;
+      const dn = Math.hypot(bn.x - v.x, bn.z - v.z) - 10.5 - lightExtra;
       if (!this.ignoreThisLight && (st === 'red' || (st === 'yellow' && dn > 4)) && dn > -1.5) target = Math.min(target, Math.sqrt(2 * 5 * Math.max(0, dn)) * 0.9);
       if (st === 'flash' && dn < 12) target = Math.min(target, 7);
     }
@@ -663,18 +694,63 @@ export class AIDriver {
   }
   private apply(v: Vehicle, dt: number, desired: number, target: number, ctx?: AICtx) {
     if (ctx && target > 0) {
-      // --- перекрёстки: кто ближе к узлу, тот и проезжает первым ---
-      const nb = this.route[this.k + 1];
-      if (nb !== undefined) {
-        const nd = ctx.L.nodes[nb];
-        const myD = Math.hypot(nd.x - v.x, nd.z - v.z);
-        if (myD > 26) { /* далеко — не мешаем */ }
-        else for (const o of ctx.vehicles) {
+      // Узел остаётся занятым и после раннего перехода водителя на следующий
+      // отрезок: иначе поперечный поток видит его свободным посреди манёвра.
+      // У длинного транспорта нос и хвост дольше занимают перекрёсток;
+      // уступающему также нужно место для размаха при повороте соседа.
+      const extraLength = (vehicle: Vehicle) => Number.isFinite(vehicle.spec.len) ? Math.max(0, (vehicle.spec.len - 4.4) / 2) : 0;
+      const nodes = [this.route[this.k + 1], this.route[this.k]];
+      for (let index = 0; index < nodes.length; index++) {
+        const nb = nodes[index], nd = ctx.L.nodes[nb];
+        if (!nd || !Number.isFinite(nd.x) || !Number.isFinite(nd.z)) continue;
+        const myD = Math.hypot(nd.x - v.x, nd.z - v.z), leaving = index === 1;
+        if (myD > (leaving ? 12 + extraLength(v) : 26 + extraLength(v))) continue;
+        for (const o of ctx.vehicles) {
           if (o === v || !o.ai || !o.model.group.visible || !aiSameLevel(v.y,v.spec.hei,o.role === 'npcpuppet' ? undefined : o.y,o.spec.hei)) continue;
-          if (o.ai.route[o.ai.k + 1] !== nb) continue;
           const od = Math.hypot(nd.x - o.x, nd.z - o.z);
-          const cross = Math.abs(Math.sin(angleDiff(o.heading, v.heading)));
-          if (od < myD - 1.2 && cross > 0.45) { target = Math.min(target, Math.max(0, (myD - 8) * 0.85)); break; }
+          const otherLeaving = o.ai.route[o.ai.k] === nb && od < 12 + extraLength(o);
+          if (!otherLeaving && o.ai.route[o.ai.k + 1] !== nb) continue;
+          if (od > 26 + extraLength(o) || !Number.isFinite(od)) continue;
+          // Встречные машины, поворачивающие на перекрёстке, могут пересечься,
+          // хотя их направления до начала манёвра противоположны. Сохраняем
+          // направление въезда и после раннего переключения отрезка.
+          const approach = (ai: AIDriver, departed: boolean) => {
+            const i = ai.k + (departed ? -1 : 0), start = ctx.L.nodes[ai.route[i]], end = ctx.L.nodes[ai.route[i + 1]], next = ctx.L.nodes[ai.route[i + 2]];
+            if (!start || !end) return null;
+            const dx = end.x - start.x, dz = end.z - start.z, len = Math.hypot(dx, dz);
+            if (!Number.isFinite(len) || len < 0.01) return null;
+            const nx = next ? next.x - end.x : dx, nz = next ? next.z - end.z : dz, nl = Math.hypot(nx, nz);
+            return { x: dx / len, z: dz / len, turn: Number.isFinite(nl) && nl > 0.01 && Math.abs(dx * nz - dz * nx) / (len * nl) > 0.45 };
+          };
+          const myApproach = approach(this, leaving), otherApproach = approach(o.ai, otherLeaving);
+          let conflicting = Math.abs(Math.sin(angleDiff(o.heading, v.heading))) > 0.45;
+          if (myApproach && otherApproach) {
+            const cross = Math.abs(myApproach.x * otherApproach.z - myApproach.z * otherApproach.x);
+            const dot = myApproach.x * otherApproach.x + myApproach.z * otherApproach.z;
+            conflicting = cross > 0.45 || (dot < -0.7 && (myApproach.turn || otherApproach.turn)) ||
+              // Следующий за автобусом не должен срезать его поворот: дождаться,
+              // пока ведущий очистит узел, даже при одинаковом направлении въезда.
+              (dot > 0.7 && (myApproach.turn || otherApproach.turn));
+          }
+          if (!conflicting) continue;
+          // Остановившийся до перекрёстка водитель на красный не блокирует
+          // зелёный поток; уже вошедшую или нарушающую машину не игнорируем.
+          const from = ctx.L.nodes[o.ai.route[o.ai.k]];
+          const safeStop = Number.isFinite(o.spec.len) && o.spec.len > 0 ? 7 + o.spec.len / 2 : Infinity;
+          if (!otherLeaving && od > Math.max(12, safeStop) && Math.abs(o.speed) < 0.3 && o.ai.mode === 'idle') continue;
+          if (!otherLeaving && od > safeStop && Math.abs(o.speed) < 0.3 && nd.light && from && o.ai.obeyLights && o.ai.panicT <= 0 && !o.ai.ignoreThisLight) {
+            const ew = Math.abs(nd.x - from.x) > Math.abs(nd.z - from.z);
+            if (ctx.lightState(nb, ew) === 'red') continue;
+          }
+          // На равной дистанции единый приоритет предотвращает одновременный
+          // старт двух машин; для старых тестовых объектов без ID — ось дороги.
+          const byId = Number.isSafeInteger(v.id) && Number.isSafeInteger(o.id) && v.id !== o.id;
+          const otherFirst = otherLeaving !== leaving ? otherLeaving :
+            leaving ? (od > myD + 1.2 ? true : od < myD - 1.2 ? false : byId ? o.id < v.id : false) :
+            od < myD - 1.2 ? true : od > myD + 1.2 ? false :
+            byId ? o.id < v.id : Math.abs(Math.sin(o.heading)) > Math.abs(Math.sin(v.heading));
+          const longPairMargin = extraLength(v) > 0 && extraLength(o) > 0 ? 2 : 0;
+          if (otherFirst) { target = Math.min(target, Math.max(0, (myD - 8 - extraLength(v) - extraLength(o) - longPairMargin) * 0.85)); break; }
         }
       }
       // Дистанция зависит от скорости и реальных габаритов соседнего кузова.
@@ -685,7 +761,10 @@ export class AIDriver {
         const look = Math.max(16, Math.abs(v.speed) * 1.6 + 8);
         if (f <= 0 || f > v.spec.len / 2 + longRadius + look || Math.abs(l) > v.spec.wid / 2 + sideRadius + 0.35) return;
         const gap = f - v.spec.len / 2 - longRadius - 2.5;
-        const safeSpeed = Math.max(0, alongSpeed) + Math.sqrt(2 * 3.5 * Math.max(0, gap - 2));
+        // Запас должен покрывать остановку обоих автомобилей, а не только
+        // разницу скоростей: впереди идущий может резко затормозить до нуля.
+        const leadSpeed = Math.max(0, alongSpeed);
+        const safeSpeed = Math.sqrt(leadSpeed * leadSpeed + 2 * 3.5 * Math.max(0, gap - 2));
         target = Math.min(target, gap < 2 ? 0 : safeSpeed);
         if (gap < 1) v.shock = Math.max(v.shock, 0.25);
       };
