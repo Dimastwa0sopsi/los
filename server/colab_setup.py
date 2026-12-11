@@ -5,9 +5,10 @@
 """
 import urllib.request
 
-GH_REPO = 'Dimastwa0sopsi/File'
+GH_REPO = 'Dimastwa0sopsi/los'
 GH_BRANCH = 'main'
 MIRRORS = [
+    'https://raw.githubusercontent.com/{repo}/{br}/server/colab_cell.py',
     'https://cdn.jsdelivr.net/gh/{repo}@{br}/server/colab_cell.py',
     'https://fastly.jsdelivr.net/gh/{repo}@{br}/server/colab_cell.py',
     'https://cdn.statically.io/gh/{repo}/{br}/server/colab_cell.py',

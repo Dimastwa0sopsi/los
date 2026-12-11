@@ -2,6 +2,7 @@ import './domstub';
 import { NetClient } from '../src/game/net';
 (globalThis as any).WebSocket = { OPEN: 1 };
 (globalThis as any).window.clearTimeout = clearTimeout;
+(globalThis as any).window.setTimeout = setTimeout;
 const storage = new Map<string, string>();
 (globalThis as any).localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) };
 const n = new NetClient('tester', 'm', 'wss://test', { mode:'login', password:'password-123' }) as any;

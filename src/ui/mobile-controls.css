@@ -176,6 +176,9 @@
 .hx.mob .hx-wanted span { font-size: 15px; }
 .hx.mob .hx-prompt span { font-size: 11px; padding: 3px 8px 3px 4px; }
 @media (orientation: portrait) {
+  /* Первое предложение повернуть экран не должно закрывать спидометр. */
+  .mui .mui-rot { top: calc(178px + var(--safe-t)); width: min(430px, calc(100vw - 24px)); }
+  .mui .mui-rot-x { width: 44px; height: 44px; }
   .mui .mui-move { bottom: calc(76px + var(--safe-b)); }
   .mui .mui-run { bottom: calc(196px + var(--safe-b)); }
   .mui .mui-ctx { bottom: calc(166px + var(--safe-b)); }

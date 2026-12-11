@@ -124,8 +124,11 @@ if '/version' not in open(srv_js, encoding='utf-8').read():
 bin_node = shutil.which('node')
 ok = False
 if bin_node:
-    try: ok = run('node -p "parseInt(process.versions.node)"', timeout=15).strip().isdigit()
+    try:
+        major = run(f'"{bin_node}" -p "parseInt(process.versions.node)"', timeout=15, quiet=True).strip()
+        ok = major.isdigit() and int(major) >= 20
     except Exception: pass
+    if not ok: say('⚠️', 'Нужен Node.js 20 или новее; использую отдельную версию на Drive.')
 if not ok:
     nd = LG + f'/node/node-{NODE_VER}-linux-x64/bin/node'
     if not os.path.exists(nd):
@@ -139,7 +142,8 @@ say('✅', 'Node.js', run(f'"{bin_node}" -v', timeout=15).strip())
 
 # ── зависимости сервера ─────────────────────────────────────────────────────
 json.dump({'name': 'los-server', 'private': True, 'type': 'commonjs',
-           'dependencies': {'better-sqlite3': '^12.0.0', 'ws': '^8.18.0'}},
+           # Same tested versions as the game repository; no surprise major upgrades.
+           'dependencies': {'better-sqlite3': '11.10.0', 'ws': '8.23.1'}},
           open(APP + '/server/package.json', 'w'))
 say('📦', 'Проверяю зависимости сервера (npm)…')
 # ставим всегда: если всё уже стоит, npm отвечает «up to date» за пару секунд

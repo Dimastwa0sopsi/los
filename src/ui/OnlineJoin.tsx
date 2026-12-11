@@ -3,21 +3,26 @@ import menuBg from '../assets/menu.jpg';
 import type { Game } from '../game/game';
 import { Modal } from './MenuScreens';
 
-/** текст, который показываем, если сервер не отвечает */
-export const SERVER_DOWN_TEXT = 'Сервер отключен, заходите позже';
+/** Не угадываем, выключен ли Colab или только пропало соединение у игрока. */
+export const SERVER_DOWN_TEXT = 'Сервер отключён или нет связи. Сейчас войти невозможно.';
 
 export type JoinLaunch = { mode: 'solo' | 'online'; nick: string; gender: 'm' | 'f'; credentials?: { mode: 'login' | 'register'; password: string; backup?: string } };
 
-/** Ошибка подключения без отдельной проверки сервера. */
-export function ServerDownModal({ text, onMenu, onRetry, onSolo }: { text?: string | null; onMenu: () => void; onRetry?: () => void; onSolo?: () => void }) {
+export function ServerDownModal({ text, onMenu, onRetry, onWalk, onSolo, retryLabel, warning }: {
+  text?: string | null; onMenu: () => void; onRetry?: () => void; onWalk?: () => void; onSolo?: () => void;
+  retryLabel?: string; warning?: string;
+}) {
   return <div className="lg-modal-back" onPointerDown={(e) => e.stopPropagation()}>
-    <div className="lg-modal" style={{ width: 'min(460px, 100%)' }}>
-      <div className="lg-modal-head"><h2>⚠️ Нет связи с сервером</h2></div>
+    <div className="lg-modal" role="dialog" aria-modal="true" aria-labelledby="server-down-title" style={{ width: 'min(460px, 100%)' }}>
+      <div className="lg-modal-head"><h2 id="server-down-title">⚠️ Нет связи с сервером</h2></div>
       <div className="lg-modal-body">
         <p>{text?.trim() || SERVER_DOWN_TEXT}</p>
-        {onRetry && <button className="lg-btn lg-btn-main w-full mt-2" onClick={onRetry}>🔄 Повторить вход</button>}
+        {onWalk && <p className="text-xs opacity-70 mt-2">Можно покататься без NPC на временной машине. Прогулка не сохраняется; связь проверяется каждые 10 секунд.</p>}
+        {warning && <p className="text-xs mt-2">{warning}</p>}
+        {onRetry && <button className="lg-btn lg-btn-main w-full mt-2" onClick={onRetry}>{retryLabel || '🔄 Переподключиться'}</button>}
+        {onWalk && <button className="lg-btn w-full mt-2" onClick={onWalk}>🚗 Прогуляться офлайн</button>}
         {onSolo && <button className="lg-btn w-full mt-2" onClick={onSolo}>🎮 Продолжить офлайн</button>}
-        <button className="lg-btn w-full mt-2" onClick={onMenu}>← Назад</button>
+        <button className="lg-btn w-full mt-2" onClick={onMenu}>← В меню</button>
       </div>
     </div>
   </div>;

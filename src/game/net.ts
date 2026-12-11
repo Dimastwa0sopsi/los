@@ -435,6 +435,7 @@ export class NetClient {
   /** мягкий отказ: показываем причину, но не запрещаем повторную попытку входа */
   private softFail(text: string) {
     this.want = false; this.dead = false; this.status = 'offline';
+    window.clearTimeout(this.retryTimer); window.clearTimeout(this.connectTimer);
     this.resetOfflineVehicles();
     const ws = this.ws; this.ws = null; this.id = null; this.authenticated = false; this.lastSaveMoney = NaN;
     try { ws?.close(); } catch { /* */ }
@@ -466,11 +467,18 @@ export class NetClient {
     try { m = JSON.parse(raw) as Msg; } catch { return; }
     const now = performance.now();
     switch (m.type) {
-      case 'hello':
+      case 'hello': {
         if (m.accounts !== 1 || this.handshake || !this.credentials) return;
-        this.handshake = true; window.clearTimeout(this.connectTimer); this.send(this.loginMsg()); return;
+        this.handshake = true; window.clearTimeout(this.connectTimer);
+        // Открытый сокет и hello не равны входу: сервер может зависнуть во
+        // время авторизации. Не оставляем игрока на вечном экране ожидания.
+        const ws = this.ws;
+        this.connectTimer = window.setTimeout(() => { if (this.ws === ws && !this.authenticated) this.die(null); }, CONNECT_TIMEOUT);
+        this.send(this.loginMsg()); return;
+      }
       case 'login_success':
         if (!this.handshake || !m.caps?.accounts || !Number.isSafeInteger(m.accountRevision)) { this.die('Сервер не поддерживает безопасные аккаунты'); return; }
+        window.clearTimeout(this.connectTimer);
         this.onLoginSuccess(m, now); return;
       case 'offline_vehicles':
         // Old servers omit ok; a marked failure is not an empty world.
@@ -511,7 +519,7 @@ export class NetClient {
           this.want = true; this.dead = false;
           const ws = this.ws; this.ws = null;
           try { ws?.close(); } catch { /* */ }
-          window.clearTimeout(this.retryTimer);
+          window.clearTimeout(this.retryTimer); window.clearTimeout(this.connectTimer);
           this.retryTimer = window.setTimeout(() => this.open(), 1200 * this.rejoin);
           return;
         }

@@ -92,7 +92,7 @@ export function ChangelogModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function Hud({ g, hud, mobile }: { g: Game; hud: HudState; mobile: boolean }) {
+export function Hud({ g, hud, mobile, offlineWalk = false }: { g: Game; hud: HudState; mobile: boolean; offlineWalk?: boolean }) {
   const mini = useRef<HTMLCanvasElement>(null);
   const [, force] = useState(0);
   const [verOpen, setVerOpen] = useState(false);
@@ -126,15 +126,15 @@ export function Hud({ g, hud, mobile }: { g: Game; hud: HudState; mobile: boolea
             <button onClick={(e) => { e.stopPropagation(); g.destination = null; g.gpsRoute = null; g.nav = null; force((x) => x + 1); }} title="Сбросить маршрут">✕</button>
           </div>
         )}
-        <div className="hx-stats">
+        {!offlineWalk && <div className="hx-stats">
           <Stat icon="❤" v={hud.health} color="#3ddc84" />
           <Stat icon="🍗" v={hud.food} color="#ffb547" />
           <Stat icon="💧" v={hud.water} color="#4cc9f0" />
           <Stat icon="⚡" v={hud.energy} color="#a78bfa" />
-        </div>
+        </div>}
       </div>
       {/* правый верх */}
-      <div className="hx-tr">
+      {!offlineWalk && <div className="hx-tr">
         <div className="hx-time">{hud.time}{hud.weather !== 'clear' && <span className="hx-wx" title={hud.weather === 'rain' ? 'дождь' : hud.weather === 'snow' ? 'снег' : 'облачно'}>{hud.weather === 'rain' ? '🌧' : hud.weather === 'snow' ? '❄️' : '☁'}</span>}</div>
         <div className="hx-money">${Math.floor(hud.money).toLocaleString('ru')}</div>
         {hud.gain > 0 && <div className="hx-gain" key={hud.gain}>+${hud.gain.toLocaleString('ru')}</div>}
@@ -144,7 +144,7 @@ export function Hud({ g, hud, mobile }: { g: Game; hud: HudState; mobile: boolea
           {hud.gun ? <><span className="ic">🔫</span><span className="wn">{hud.gun.name}</span><b>{hud.gun.reloading ? '⟳' : hud.gun.mag}</b><small>/ {hud.gun.reserve} {hud.gun.ammoName}</small></> : <><span className="ic">{hud.blocking ? '🛡' : '👊'}</span><small>{hud.blocking ? 'блок' : 'кулаки'}</small></>}
           {hud.crouch && <span className="hx-chip">присед</span>}
         </div>
-      </div>
+      </div>}
       {/* левый верх: онлайн, работа */}
       <div className="hx-tl">
         {hud.online && !mobile && <div className="hx-task hx-voice-panel">

@@ -1,6 +1,6 @@
 // Одна постоянная ссылка на игру.
 //
-// Игрок открывает https://dimastwa0sopsi.github.io/File/ и жмёт «Играть» —
+// Игрок открывает https://dimastwa0sopsi.github.io/los/ и жмёт «Играть» —
 // адрес сервера он нигде не вводит. Клиент сам находит живой сервер Colab:
 //   1) ?srv=… в ссылке (для админа) — уже сохранён в браузере модулем net.ts;
 //   2) server/live.json в репозитории, который сервер обновляет при старте
@@ -12,7 +12,7 @@
 import { getServerUrl, normalizeServerUrl, probeServer, setServerUrl } from './net';
 
 /** GitHub-репозиторий и файл с актуальным адресом сервера */
-const REPO = 'Dimastwa0sopsi/File';
+const REPO = 'Dimastwa0sopsi/los';
 const BRANCH = 'main';
 const LIVE_FILE = 'server/live.json';
 
