@@ -16,6 +16,8 @@
 import ast
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +40,13 @@ cmd = CL.deps_cmd('/usr/bin/node')
 t('одна команда грузит обе библиотеки', "require('ws')" in cmd and "require('better-sqlite3')" in cmd, cmd[:90])
 t('маркер успеха распознаётся', CL.deps_ok_output('deps-ok\n') and not CL.deps_ok_output('ECONNREFUSED'))
 t('путь к node в кавычках', cmd.startswith('"/usr/bin/node"'))
+t('проверяется реальное открытие SQLite, а не только импорт', "new Database(':memory:').close()" in cmd)
+node = shutil.which('node')
+if node:
+    result = subprocess.run(CL.deps_cmd(node), cwd=ROOT, shell=True, capture_output=True, text=True, timeout=20)
+    t('SQLite и WebSocket действительно загружаются', result.returncode == 0 and CL.deps_ok_output(result.stdout), result.stderr[-200:])
+else:
+    t('Node найден для проверки', False)
 
 print('  план туннеля:')
 plan = CL.tunnel_plan('sandbank-economic-zeppelin.ngrok-free.dev')
@@ -95,6 +104,22 @@ t('печатает ссылку в игру', 'srv=' in src)
 t('лог пишется на Drive', "'/server.log'" in src)
 t('нет отладочных заглушек', 'TODO' not in src and 'FIXME' not in src)
 t('pyngrok ставится нужной версии', re.search(r"PYN\s*=\s*'7\.2\.3'", src) is not None)
+t('слишком старый системный Node не используется', 'int(major) >= 20' in src)
+t('сервер ставит те же проверенные версии, что проект', "'better-sqlite3': '11.10.0'" in src and "'ws': '8.23.1'" in src)
+
+print('  фиксированный загрузчик:')
+loader = open(os.path.join(ROOT, 'server', 'colab_start_fixed.py'), encoding='utf-8').read()
+ast.parse(loader)
+old_domain = "STATIC_DOMAIN   = 'sandbank-economic-zeppelin.ngrok-free.dev'"
+old_plan = 'for step in CL.tunnel_plan(dom):'
+t('загрузчик находит ровно одно место замены домена и плана', src.count(old_domain) == 1 and src.count(old_plan) == 1 and old_domain in loader and old_plan in loader)
+patched = src.replace(old_domain, 'STATIC_DOMAIN   = ' + repr('test.ngrok-free.dev'), 1).replace(old_plan, "for step in (s for s in CL.tunnel_plan(dom) if s.get('domain') == dom):", 1)
+try:
+    ast.parse(patched)
+    t('после подстановки домена код остаётся корректным Python', True)
+except SyntaxError:
+    t('после подстановки домена код остаётся корректным Python', False)
+t('сервер и панель исполняются раздельно', "_los_server = {'__name__': '__los_server__'}" in loader and "_los_admin = {'__name__': '__los_admin__'}" in loader)
 
 print('\n✗ провалов: %d' % fail if fail else '\n✓ серверная ячейка в порядке: причины падений объясняются, туннель лечится')
 sys.exit(1 if fail else 0)

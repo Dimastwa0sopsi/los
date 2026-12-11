@@ -21,6 +21,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check:mobile-controls
+      - run: npm run check:offline-walk
+      - run: npm run check:admin
       - run: npm run check:chat-keyboard
       - run: npm run check:buybiz-command
       - run: npm run check:buybiz-ui
@@ -40,8 +42,30 @@ jobs:
       - run: npm run check:npc-heavy-traffic
       - run: npm run check:npc-blocked-exit
       - run: npm run check:npc-exit-queue
+      - run: npm run check:npc-exit-obstacle
+      - run: npm run check:npc-world-turns
+      - run: npm run check:npc-world-body
+      - run: npm run check:npc-road-wall
+      - run: npm run check:npc-height-manoeuvre
+      - run: npm run check:npc-direct-wall
+      - run: npm run check:autopilot-final-road
+      - run: npm run check:dispatch-lifecycle
+      - run: npm run check:dispatch-spawn-safety
       - run: npm run check:npc-avoidance
       - run: npm run check:npc-level-avoidance
       - run: npm run check:npc
       - run: npx tsc --noEmit
       - run: npm run build
+
+  colab-node20:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.18.1
+          cache: npm
+      - run: npm ci
+      - run: npm run check:admin
+      - run: npm run check:offline-walk-server

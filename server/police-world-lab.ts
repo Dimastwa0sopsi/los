@@ -7,6 +7,7 @@ import {planPolicePursuitRouteLab, type RoadPoint} from '../src/game/policeRoadR
 import {planPoliceTransportLab, type TransportPlan} from '../src/game/policeTransportRouteLab';
 import {clearPoliceSurfaceLab} from '../src/game/policeSurfaceLab';
 import {RIVER_CENTER_X,RIVER_AMPLITUDE,RIVER_PERIOD,RIVER_HALF_WIDTH} from '../src/game/worldgen';
+import {loadPoliceWorldSnapshotLab as loadV1, POLICE_WORLD_ALGORITHM as V1_ALGORITHM} from './police-world-v1-lab';
 
 /** Node-only isolated server-world experiment. No client can supply geometry,
  * vehicle dimensions or version. Not used by the live server. A fingerprint
@@ -15,7 +16,7 @@ import {RIVER_CENTER_X,RIVER_AMPLITUDE,RIVER_PERIOD,RIVER_HALF_WIDTH} from '../s
  * terrain, interiors, elevation changes or physical steering yet. */
 // Change this identifier whenever any pinned routing/collision algorithm changes.
 // The source-integrity test catches changes made without updating the manifest.
-export const POLICE_WORLD_ALGORITHM='police-routing-v1';
+export const POLICE_WORLD_ALGORITHM='police-routing-v2';
 const versionOf=(raw:string)=>'lab3-'+createHash('sha256').update(raw).digest('hex').slice(0,40);
 /** Generate a server-owned static snapshot. No client-supplied world data. */
 export function createPoliceWorldLab(){
@@ -33,6 +34,9 @@ export function createPoliceWorldLab(){
 export function loadPoliceWorldSnapshotLab(raw:string,expectedVersion:string){
  if(typeof raw!=='string'||raw.length>8_000_000||typeof expectedVersion!=='string'||!/^lab3-[a-f0-9]{40}$/.test(expectedVersion)||versionOf(raw)!==expectedVersion)throw Error('invalid snapshot');
  let d:any;try{d=JSON.parse(raw);}catch{throw Error('invalid snapshot');}
+ // V1 is restored by its frozen geometry and routing implementation, never
+ // silently reinterpreted by a new algorithm. The v1 loader validates again.
+ if(d?.algorithm===V1_ALGORITHM)return loadV1(raw,expectedVersion);
  const bounded=(n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=100000;
  const arr=(v:unknown,max:number)=>Array.isArray(v)&&v.length<=max;
  if(!d||d.schema!==3||d.algorithm!==POLICE_WORLD_ALGORITHM||JSON.stringify(d)!==raw||!arr(d.nodes,20000)||!arr(d.edges,30000)||!arr(d.adj,20000)||d.adj.length!==d.nodes.length||!arr(d.colliders,50000)||!arr(d.stations,5000)||!d.surface||d.surface.guard!=='envelope-v1'||JSON.stringify(d.surface.river)!==JSON.stringify([RIVER_CENTER_X,RIVER_AMPLITUDE,RIVER_PERIOD,RIVER_HALF_WIDTH])||!arr(d.surface.pools,5000)||!arr(d.surface.bridges,5000))throw Error('invalid snapshot');

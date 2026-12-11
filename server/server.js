@@ -15,9 +15,9 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN || crypto.randomBytes(9).toString('h
 const STRICT_DEVICE = process.env.STRICT_DEVICE === '1';
 // Постоянная ссылка на игру: сайт не меняется никогда, а адрес туннеля сервер
 // сам публикует в server/live.json репозитория — клиент читает его при запуске.
-const GAME_SITE = process.env.GAME_SITE || 'https://dimastwa0sopsi.github.io/File/';
+const GAME_SITE = process.env.GAME_SITE || 'https://dimastwa0sopsi.github.io/los/';
 const GH_TOKEN = String(process.env.GH_TOKEN || '').trim();
-const GH_REPO = String(process.env.GH_REPO || 'Dimastwa0sopsi/File').trim();
+const GH_REPO = String(process.env.GH_REPO || 'Dimastwa0sopsi/los').trim();
 const GH_BRANCH = String(process.env.GH_BRANCH || 'main').trim();
 const LIVE_PATH = 'server/live.json';
 // отпечаток кода: ячейка Colab сверяет его с файлом на Диске и понимает,
@@ -38,7 +38,7 @@ const BUILD = (() => {
   catch { return 'dev'; }
 })();
 /** версия протокола сервера: клиент показывает её в диагностике */
-const SERVER_VERSION = '0.6.2';
+const SERVER_VERSION = '0.6.3';
 const db = new Database(process.env.DB_FILE || 'game.db');
 db.pragma('journal_mode = WAL');
 // база лежит на Google Drive: записи бывают медленными — ждём блокировку, а не падаем
@@ -1230,7 +1230,8 @@ process.on('unhandledRejection', (e) => {
 const wss = new WebSocket.Server({ server, maxPayload: 1100000 });
 
 wss.on('connection', (ws) => {
-  send(ws, { type: 'hello', accounts: 1 });
+  // Availability probes can distinguish maintenance without sending credentials.
+  send(ws, { type: 'hello', accounts: 1, maintenance: MAINTENANCE });
   let me = null, account = null, authBusy = false, kioskOwnersRequestAt = 0;
   ws.on('message', async (raw) => {
     let m; try { m = JSON.parse(raw); } catch { return; }

@@ -1,9 +1,7 @@
 // Стартовая заставка: статичный фон города и ОДНА кнопка — «▶ Играть».
 //
 // Никаких подсказок, шагов «выберите режим», логинов и полей с адресом сервера.
-// По нажатию игра запускается без предварительной проверки сервера;
-// ошибка реального соединения позволяет продолжить офлайн.
-import { useState } from 'react';
+// Проверку соединения и выбор офлайн-прогулки показывает App.
 import menuBg from '../assets/menu.jpg';
 import { type JoinLaunch } from './OnlineJoin';
 import { currentAccount, updateAccount } from '../game/accounts';
@@ -24,12 +22,9 @@ function pickNick(): string {
   return nick;
 }
 
-export function AuthScreen({ onLaunch }: { onLaunch: (l: JoinLaunch) => void }) {
-  const [busy, setBusy] = useState(false);
-
-  const play = async () => {
+export function AuthScreen({ onLaunch, busy = false }: { onLaunch: (l: JoinLaunch) => void; busy?: boolean }) {
+  const play = () => {
     if (busy) return;
-    setBusy(true);
     const acc = currentAccount();
     let gender: 'm' | 'f' = 'm';
     try { gender = (localStorage.getItem(GENDER_KEY) === 'f' ? 'f' : 'm'); } catch { /* */ }

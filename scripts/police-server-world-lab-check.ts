@@ -1,16 +1,54 @@
 import {strict as assert} from 'node:assert';
 import {generateLayout} from '../src/game/worldgen';
 import {createPoliceWorldLab,loadPoliceWorldSnapshotLab} from '../server/police-world-lab';
+import {createPoliceWorldLab as createV1} from '../server/police-world-v1-lab';
 import {createHash} from 'node:crypto';
 const {createPolicePursuitSimulationLab}=require('../server/police-pursuit-simulation-lab.cjs');
 const a=createPoliceWorldLab(),b=createPoliceWorldLab(),world=generateLayout();
 assert.match(a.worldVersion,/^lab3-[a-f0-9]{40}$/);assert.equal(a.worldVersion,b.worldVersion,'идентичные данные дают одинаковый отпечаток');
 const raw=a.exportSnapshot(),restored=loadPoliceWorldSnapshotLab(raw,a.worldVersion);
 assert.equal(restored.worldVersion,a.worldVersion);assert.equal(restored.exportSnapshot(),raw);
+assert.equal(JSON.parse(raw).algorithm,'police-routing-v2');
+// The frozen v1 generator produces the same archive as the published v1
+// source, and the current loader must retain its original routing semantics.
+const legacy=createV1(),oldRaw=legacy.exportSnapshot();
+assert.equal(legacy.worldVersion,'lab3-5eebeff5b7a3777c943d24abd3db73c59cb1487b');
+assert.notEqual(legacy.worldVersion,a.worldVersion);
+assert.equal(JSON.parse(oldRaw).algorithm,'police-routing-v1');
+const restoredLegacy=loadPoliceWorldSnapshotLab(oldRaw,legacy.worldVersion);
+assert.equal(restoredLegacy.exportSnapshot(),oldRaw);
+const oldGraph=JSON.parse(oldRaw),cases:any[]=[];
+for(const e of oldGraph.edges){
+ const p=oldGraph.nodes[e.a],q=oldGraph.nodes[e.b];
+ if(!p||!q||Math.hypot(p.x-q.x,p.z-q.z)<12)continue;
+ const from={x:p.x,z:p.z},to={x:q.x,z:q.z};
+ assert.equal(restoredLegacy.clearVehicle(from,to),legacy.clearVehicle(from,to));
+ const route=legacy.planPursuit(from,to);
+ assert.deepEqual(restoredLegacy.planPursuit(from,to),route);
+ if(route)cases.push({from,to,route});
+ if(cases.length===12)break;
+}
+assert.equal(cases.length,12,'проверены непустые старые маршруты');
+const oldStation=oldGraph.stations.find((s:any)=>s.enter&&!s.removed);
+let transport:any=null;
+for(const n of oldGraph.nodes.filter((n:any)=>!n.dead&&oldGraph.adj[n.id]?.length).filter((_:any,i:number)=>i%30===0)){
+ const from={x:n.x,z:n.z},plan=legacy.planTransport(from,oldStation.id);
+ if(plan){
+  assert.deepEqual(restoredLegacy.planTransport(from,oldStation.id),plan);
+  assert(restoredLegacy.verifyTransport(from,oldStation.id,plan));
+  assert(!restoredLegacy.verifyTransport(from,oldStation.id,{...plan,stationId:oldStation.id+1}));
+  transport={from,plan,verified:legacy.verifyTransport(from,oldStation.id,plan)};break;
+ }
+}
+assert(transport?.verified,'старый маршрут до участка проверяется после восстановления');
+// Fingerprint generated from the unmodified, published v1 source, not from
+// the new handler. Protects against accidentally comparing two identical bugs.
+assert.equal(createHash('sha256').update(JSON.stringify({cases,transport})).digest('hex'),
+ '66db6aa22463a329eab9b4bcf9e0d3d1a90665ac529c4aab9bfe5f0e990f5513');
 assert.throws(()=>loadPoliceWorldSnapshotLab(raw+' ',a.worldVersion),/invalid snapshot/);
 assert.throws(()=>loadPoliceWorldSnapshotLab(raw,'lab3-'+ '0'.repeat(40)),/invalid snapshot/);
 assert.throws(()=>loadPoliceWorldSnapshotLab(raw,'lab2-'+a.worldVersion.slice(5)),/invalid snapshot/,'старая неподписанная версия не принимается');
-const incompatible=JSON.parse(raw);incompatible.algorithm='police-routing-v2';const incompatibleRaw=JSON.stringify(incompatible);
+const incompatible=JSON.parse(raw);incompatible.algorithm='police-routing-v3';const incompatibleRaw=JSON.stringify(incompatible);
 const incompatibleId='lab3-'+createHash('sha256').update(incompatibleRaw).digest('hex').slice(0,40);
 assert.throws(()=>loadPoliceWorldSnapshotLab(incompatibleRaw,incompatibleId),/invalid snapshot/,'неизвестный алгоритм нельзя молча использовать');
 const malformed=JSON.parse(raw);malformed.colliders[0].x1=100000;const bad=JSON.stringify(malformed);

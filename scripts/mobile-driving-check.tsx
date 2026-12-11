@@ -87,5 +87,20 @@ const ev=(pointerId:number)=>({pointerId,preventDefault(){},stopPropagation(){}}
  hud.vehicle=null;await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));assert(view.root.findAll(x=>x.props.className?.includes('mui-stick')).length);
  await act(async()=>{find('Меню')!.props.onPointerDown(ev(50));}); assert(view.root.findAllByProps({className:'mui-sheet'}).length===1);
  await act(async()=>{find('Меню')!.props.onPointerDown(ev(51));}); assert(view.root.findAllByProps({className:'mui-sheet'}).length===0);
- await act(async()=>view.unmount());console.log('✓ мобильное управление: пешком стик, водитель — стрелки, пассажир без руля; отпускание и переходы');
+ // Прогулка использует ту же раскладку водителя, но не предлагает выход,
+ // телефон или чат даже если кнопка выхода есть в сохранённом наборе.
+ g.offlineWalk=true;g.settings.padDrive=['exit','lights'];hud.online=null;
+ hud.vehicle={passenger:false,heli:false,name:'Искра',canAuto:false,canHydro:false};
+ let opened:any=null;g.openPanel=(p:any)=>{opened=p;};
+ await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
+ assert(find('Газ')&&find('Тормоз')&&find('Руль влево'));assert(!find('Выйти из транспорта'));assert(!find('Телефон'));assert(!find('Чат'));
+ await act(async()=>find('Газ')!.props.onPointerDown(ev(101)));assert(held.has('gas'));
+ await act(async()=>find('Газ')!.props.onPointerUp(ev(101)));assert(!held.has('gas'));
+ await act(async()=>find('Меню')!.props.onPointerDown(ev(102)));
+ const text=(n:any):string=>typeof n==='string'?n:Array.isArray(n)?n.map(text).join(' '):n?.children?text(n.children):'';
+ const sheet=view.root.findByProps({className:'mui-sheet'});
+ assert(text(sheet.children).includes('Карта'));assert(!text(sheet.children).includes('Телефон'));
+ const map=sheet.findAllByType('button').find(b=>text(b.children).includes('Карта'));assert(map);
+ await act(async()=>map!.props.onPointerDown(ev(103)));assert.equal(opened.type,'map');
+ await act(async()=>view.unmount());console.log('✓ мобильное управление: пешком, водитель, пассажир и прогулка без выхода; отпускание и переходы');
 })().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)});

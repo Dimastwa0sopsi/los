@@ -308,8 +308,8 @@ export function playerDrive(v: Vehicle, inp: DriveInput, dt: number, col: Collis
     }
   }
   if (impact > 2.5) v.speed *= -0.2; else if (impact > 0) v.speed *= 0.96;
-  // сильный удар разбивает стекло
-  if (impact > 7 && Math.random() < Math.min(0.9, impact / 22)) v.model.breakWindow();
+  // Неубиваемые машины, включая временную машину прогулки, не теряют стекло.
+  if (!v.unbreakable && impact > 7 && Math.random() < Math.min(0.9, impact / 22)) v.model.breakWindow();
   if (!isFinite(v.x) || !isFinite(v.z)) { v.x = ox; v.z = oz; v.speed = 0; }
   // высота
   const gy = col.groundAt(v.x, v.z, v.y, 0.6, 0.5);
@@ -408,6 +408,35 @@ export class AIDriver {
     const rx = (-dz / l) * o, rz = (dx / l) * o;
     return atB ? { x: B.x + rx, z: B.z + rz } : { x: A.x + rx, z: A.z + rz };
   }
+  /** Distance to solid geometry in a straight corridor, bounded by the target.
+   * Does not plan a detour; callers must stop and retry when it clears. */
+  private directWallDistance(v: Vehicle, ctx: AICtx, heading: number, distance: number): number {
+    if (!ctx.col || !Number.isFinite(v.y) || !Number.isFinite(v.spec.hei) || v.spec.hei <= 0 || !Number.isFinite(distance) || distance <= 0) return Infinity;
+    const ux = Math.sin(heading), uz = Math.cos(heading), halfL = distance / 2, halfW = v.spec.wid / 2 + .2;
+    const cx = v.x + ux * halfL, cz = v.z + uz * halfL;
+    const rx = Math.abs(ux) * halfL + Math.abs(uz) * halfW, rz = Math.abs(uz) * halfL + Math.abs(ux) * halfW;
+    let closest = Infinity;
+    for (const box of ctx.col.query(cx, cz, Math.max(rx, rz) + .01)) {
+      if (box.y1 <= v.y + .5 || box.y0 >= v.y + v.spec.hei) continue;
+      const bx = (box.x0 + box.x1) / 2, bz = (box.z0 + box.z1) / 2;
+      const hx = (box.x1 - box.x0) / 2, hz = (box.z1 - box.z0) / 2, dx = bx - v.x, dz = bz - v.z;
+      const along = dx * ux + dz * uz, side = dx * -uz + dz * ux;
+      const front = hx * Math.abs(ux) + hz * Math.abs(uz), lateral = hx * Math.abs(uz) + hz * Math.abs(ux);
+      if (along + front <= 0 || along - front >= distance || Math.abs(side) >= halfW + lateral) continue;
+      if (Math.abs(bx - cx) >= hx + rx || Math.abs(bz - cz) >= hz + rz) continue;
+      closest = Math.min(closest, along - front);
+    }
+    return closest;
+  }
+  private directTarget(v: Vehicle, ctx: AICtx, heading: number, distance: number, target: number): number {
+    const horizon = Math.min(distance, Math.max(16, Math.abs(v.speed) * 1.6 + 8) + v.spec.len / 2);
+    let nearest = this.directWallDistance(v, ctx, heading, horizon);
+    // While turning the current heading is still the immediate trajectory.
+    if (Math.abs(v.speed) > .2 && Math.abs(angleDiff(v.heading, heading)) > .15)
+      nearest = Math.min(nearest, this.directWallDistance(v, ctx, v.heading, horizon));
+    if (nearest < Infinity) target = Math.min(target, Math.sqrt(2 * 3.5 * Math.max(0, nearest - v.spec.len / 2 - 2)));
+    return target;
+  }
   step(v: Vehicle, dt: number, ctx: AICtx, speedLimit = Infinity): { desired: number; target: number } {
     const L = ctx.L;
     // паника затихает: уехали достаточно далеко от места стрельбы — снова обычная езда
@@ -431,7 +460,8 @@ export class AIDriver {
       this.replan -= dt;
       if (d < 40) {
         const desired = Math.atan2(t.x - v.x, t.z - v.z);
-        return this.apply(v, dt, desired, clamp((d - 5) * 0.6, 0, v.spec.maxSpeed * 0.6), ctx);
+        const target = Math.min(speedLimit, clamp((d - 5) * 0.6, 0, v.spec.maxSpeed * 0.6));
+        return this.apply(v, dt, desired, this.directTarget(v, ctx, desired, d, target), ctx);
       }
       if (this.replan <= 0 || this.k >= this.route.length - 1) {
         this.replan = 3;
@@ -507,6 +537,9 @@ export class AIDriver {
     const along = (x:number,z:number) => (x-v.x)*ux + (z-v.z)*uz;
     const sameVehicleLevel = (o:Vehicle) => aiSameLevel(v.y,v.spec.hei,o.role === 'npcpuppet' ? undefined : o.y,o.spec.hei);
     const samePersonLevel = (p:{y?:number}) => aiSameLevel(v.y,v.spec.hei,p.y,1.8);
+    // Некоторым старым тестовым объектам высоту не передавали; реальные
+    // машины используют габарит своей модели.
+    const vehicleHeight = Number.isFinite(v.spec.hei) && v.spec.hei > 0 ? v.spec.hei : 1.8;
     const body = (o:Vehicle) => {
       const dot = Math.cos(o.heading)*uz + Math.sin(o.heading)*ux;
       const cross = Math.sin(o.heading)*uz - Math.cos(o.heading)*ux;
@@ -556,10 +589,11 @@ export class AIDriver {
         if (ctx.col) {
           for (let i = 0; i <= lateralSteps && clearWall; i++) {
             const side = -passDistance * i / lateralSteps;
-            for (let d = 0; d <= 30; d += 2) {
+            // Хвост длинного кузова тоже проходит коридор перестроения.
+            for (let d = -v.spec.len / 2; d <= 30; d += 1) {
               const x = A2.x + ux * (lanePos + d) - uz * side;
               const z = A2.z + uz * (lanePos + d) + ux * side;
-              if (ctx.col.query(x, z, v.spec.wid/2+.4).some(box => box.y0 < v.y + 1.8 && box.y1 > v.y + .5)) { clearWall = false; break; }
+              if (ctx.col.query(x, z, v.spec.wid/2+.4).some(box => box.y0 < v.y + vehicleHeight && box.y1 > v.y + .5)) { clearWall = false; break; }
             }
           }
         }
@@ -575,7 +609,25 @@ export class AIDriver {
         Math.abs(Math.sin(angleDiff(o.heading,v.heading)))>.45 && Math.hypot(o.x-junction.x,o.z-junction.z)<28) ||
       [...(ctx.pedestrians ?? []),...(!ctx.player.inVehicle?[ctx.player]:[])].some(p=>samePersonLevel(p) && Math.hypot(p.x-junction.x,p.z-junction.z)<15)
     );
-    const passHazard = passing && (junctionHazard || ctx.vehicles.some(o => {
+    // Геометрия может появиться уже после принятия решения об объезде.
+    // Проверяем весь оставшийся переход к встречной полосе, а не только
+    // текущую позицию: иначе водитель успевает врезаться во время сдвига.
+    let passWallHazard = false;
+    if (passing && ctx.col) {
+      const current = laneSide(v.x, v.z), shift = -passDistance - current;
+      const halfL = 17.5, halfW = v.spec.wid / 2 + .35 + Math.abs(shift) / 2;
+      const cx = v.x + ux * halfL - uz * shift / 2, cz = v.z + uz * halfL + ux * shift / 2;
+      const rx = Math.abs(ux) * halfL + Math.abs(uz) * halfW, rz = Math.abs(uz) * halfL + Math.abs(ux) * halfW;
+      passWallHazard = ctx.col.query(cx, cz, Math.max(rx, rz) + .01).some(box => {
+        if (box.y1 <= v.y + .5 || box.y0 >= v.y + vehicleHeight) return false;
+        const bx = (box.x0 + box.x1) / 2, bz = (box.z0 + box.z1) / 2;
+        const hx = (box.x1 - box.x0) / 2, hz = (box.z1 - box.z0) / 2, dx = bx - cx, dz = bz - cz;
+        return Math.abs(dx) < hx + rx && Math.abs(dz) < hz + rz &&
+          Math.abs(dx * ux + dz * uz) < halfL + hx * Math.abs(ux) + hz * Math.abs(uz) &&
+          Math.abs(dx * -uz + dz * ux) < halfW + hx * Math.abs(uz) + hz * Math.abs(ux);
+      });
+    }
+    const passHazard = passing && (junctionHazard || passWallHazard || ctx.vehicles.some(o => {
       if (o === v || !o.model.group.visible || !sameVehicleLevel(o)) return false;
       const f=along(o.x,o.z), side=laneSide(o.x,o.z), size=body(o);
       return f + size.front > 0 && f - size.front < 35 && Math.abs(side + passDistance) < size.side + v.spec.wid/2 + .5 &&
@@ -598,7 +650,7 @@ export class AIDriver {
         for (const front of [-v.spec.len / 2, 0, v.spec.len / 2]) {
           const x = v.x + ux * front + (-uz) * (side - currentSide);
           const z = v.z + uz * front + ux * (side - currentSide);
-          if (ctx.col.query(x, z, v.spec.wid / 2 + .35).some(box => box.y0 < v.y + 1.8 && box.y1 > v.y + .5)) return true;
+          if (ctx.col.query(x, z, v.spec.wid / 2 + .35).some(box => box.y0 < v.y + vehicleHeight && box.y1 > v.y + .5)) return true;
         }
       }
       return false;
@@ -626,6 +678,36 @@ export class AIDriver {
     if (this.mode === 'chase' && !passHazard) target = v.spec.maxSpeed * 0.7;
     if (panic && !passHazard) target = Math.max(target, Math.min(this.panicSpeed, v.spec.maxSpeed));
     target = Math.min(target, v.spec.maxSpeed, speedLimit);
+    // На своём участке тормозим перед твёрдой геометрией, а не только перед
+    // автомобилями. За узел заглядываем только при прямом продолжении полосы.
+    if (ctx.col && segmentRemaining > 0.5 && Number.isFinite(v.y) && Number.isFinite(v.spec.hei) && v.spec.hei > 0) {
+      let corridorEnd = segmentRemaining;
+      // На прямом продолжении можно безопасно видеть за узлом: иначе стена
+      // сразу после него обнаруживается слишком поздно для торможения.
+      const nextId = this.route[this.k + 2], next = L.nodes[nextId], nextEdge = next ? this.segmentEdge(L, b, nextId) : undefined;
+      if (next && nextEdge && laneOff(nextEdge.kind) === laneOff(kind)) {
+        const dx = next.x - junction.x, dz = next.z - junction.z, len = Math.hypot(dx, dz);
+        if (len > 0 && (ux * dx + uz * dz) / len > .999 && Math.abs(ux * dz - uz * dx) / len < .045) corridorEnd = segmentRemaining + len - 5;
+      }
+      const lookAhead = Math.min(corridorEnd, Math.max(16, Math.abs(v.speed) * 1.6 + 8) + v.spec.len / 2);
+      const halfW = v.spec.wid / 2 + .2, cx = v.x + ux * lookAhead / 2, cz = v.z + uz * lookAhead / 2;
+      const rx = Math.abs(ux) * lookAhead / 2 + Math.abs(uz) * halfW, rz = Math.abs(uz) * lookAhead / 2 + Math.abs(ux) * halfW;
+      let nearest = Infinity;
+      for (const box of ctx.col.query(cx, cz, Math.max(rx, rz) + .01)) {
+        if (box.y1 <= v.y + .5 || box.y0 >= v.y + v.spec.hei) continue;
+        const bx = (box.x0 + box.x1) / 2, bz = (box.z0 + box.z1) / 2, hx = (box.x1 - box.x0) / 2, hz = (box.z1 - box.z0) / 2;
+        const dx = bx - v.x, dz = bz - v.z, along = dx * ux + dz * uz, side = dx * -uz + dz * ux;
+        const front = hx * Math.abs(ux) + hz * Math.abs(uz), lateral = hx * Math.abs(uz) + hz * Math.abs(ux);
+        if (along + front <= 0 || along - front >= lookAhead || Math.abs(side) >= halfW + lateral) continue;
+        // Дополнительные оси x/z исключают AABB за углом диагональной полосы.
+        if (Math.abs(bx - cx) >= hx + rx || Math.abs(bz - cz) >= hz + rz) continue;
+        nearest = Math.min(nearest, along - front);
+      }
+      if (nearest < Infinity) {
+        const gap = nearest - v.spec.len / 2 - 3;
+        target = Math.min(target, Math.sqrt(2 * 3.5 * Math.max(0, gap)));
+      }
+    }
     // Не занимать перекрёсток при повороте, если место на выезде уже занято
     // человеком или почти стоящей очередью. На прямом участке остаётся действующий объезд;
     // уже начавшийся въезд/объезд не останавливаем посреди перекрёстка.
@@ -648,7 +730,23 @@ export class AIDriver {
           return along > 6 && along - 0.5 < 12 + v.spec.len / 2 && Math.abs(lateral) < v.spec.wid / 2 + 0.85;
         };
         const blockedPerson = (!ctx.player.inVehicle && personBlocks(ctx.player)) || (ctx.pedestrians ?? []).some(personBlocks);
-        if (blockedVehicle || blockedPerson) {
+        // Прямоугольный коридор выходной полосы против AABB стены. Точная
+        // проверка по четырём осям не цепляет дома и встречную полосу рядом.
+        let blockedWall = false;
+        if (!blockedVehicle && !blockedPerson && ctx.col) {
+          const halfL = (12 + v.spec.len / 2 - 7) / 2, halfW = v.spec.wid / 2 + .35;
+          const cx = out.x + ex * (7 + halfL), cz = out.z + ez * (7 + halfL);
+          const rx = Math.abs(ex) * halfL + Math.abs(ez) * halfW, rz = Math.abs(ez) * halfL + Math.abs(ex) * halfW;
+          blockedWall = ctx.col.query(cx, cz, Math.max(rx, rz) + .01).some(box => {
+            if (box.y1 <= v.y + .5 || box.y0 >= v.y + v.spec.hei) return false;
+            const bx = (box.x0 + box.x1) / 2, bz = (box.z0 + box.z1) / 2;
+            const hx = (box.x1 - box.x0) / 2, hz = (box.z1 - box.z0) / 2, dx = bx - cx, dz = bz - cz;
+            return Math.abs(dx) < hx + rx && Math.abs(dz) < hz + rz &&
+              Math.abs(dx * ex + dz * ez) < halfL + hx * Math.abs(ex) + hz * Math.abs(ez) &&
+              Math.abs(dx * -ez + dz * ex) < halfW + hx * Math.abs(ez) + hz * Math.abs(ex);
+          });
+        }
+        if (blockedVehicle || blockedPerson || blockedWall) {
           const stopLine = 9 + Math.max(0, (v.spec.len - 4.4) / 2);
           target = Math.min(target, Math.sqrt(2 * 4 * Math.max(0, segmentRemaining - stopLine)) * 0.9);
         }
@@ -687,7 +785,11 @@ export class AIDriver {
     if (this.mode === 'wander') { return this.apply(v, dt, v.heading, 0, ctx); }
     if (this.mode === 'route' && this.final) {
       const d = Math.hypot(this.final.x - v.x, this.final.z - v.z);
-      if (d > 3 && !this.arrived) return this.apply(v, dt, Math.atan2(this.final.x - v.x, this.final.z - v.z), clamp(d * 0.8, 0, 8), ctx);
+      const desired = Math.atan2(this.final.x - v.x, this.final.z - v.z);
+      if (d > 3 && !this.arrived) return this.apply(v, dt, desired, this.directTarget(v, ctx, desired, d, clamp(d * 0.8, 0, 8)), ctx);
+      // Радиус прибытия не должен срабатывать через препятствие: услуги и
+      // такси завершат вызов только после освобождения прямого пути к точке.
+      if (!this.arrived && this.directWallDistance(v, ctx, desired, d) < Infinity) return this.apply(v, dt, v.heading, 0, ctx);
     }
     if (!this.arrived) { this.arrived = true; this.mode = 'idle'; this.onArrive?.(); }
     return this.apply(v, dt, v.heading, 0, ctx);

@@ -277,9 +277,16 @@ export function generateLayout(): WorldLayout {
     if (!noCollider) colliders.push({ x0: b.x - b.w / 2, x1: b.x + b.w / 2, z0: b.z - b.d / 2, z1: b.z + b.d / 2, y0: 0, y1: b.h, tag: 'b' + bb.id });
     return bb;
   };
+  // Keep a direct reference so a relocated animal cannot leave an invisible
+  // collider behind, and the temporary driving world can remove it safely.
+  const cowColliders = new Map<Prop, Box>();
   const addProp = (p: Prop, col?: { w: number; d: number; h: number }) => {
     props.push(p);
-    if (col) colliders.push({ x0: p.x - col.w / 2, x1: p.x + col.w / 2, z0: p.z - col.d / 2, z1: p.z + col.d / 2, y0: 0, y1: col.h });
+    if (col) {
+      const box: Box = { x0: p.x - col.w / 2, x1: p.x + col.w / 2, z0: p.z - col.d / 2, z1: p.z + col.d / 2, y0: 0, y1: col.h };
+      if (p.t === 'cow') { box.tag = 'animal:cow'; cowColliders.set(p, box); }
+      colliders.push(box);
+    }
   };
   const fence = (x0: number, z0: number, x1: number, z1: number, h = 1.2, c = '#8b6b4a') => {
     const w = Math.abs(x1 - x0), d = Math.abs(z1 - z0);
@@ -1980,6 +1987,8 @@ export function generateLayout(): WorldLayout {
         const px = x + ox, pz = z + oz;
         if (buildings.some(b => Math.abs(px - b.x) < b.w / 2 + 0.4 && Math.abs(pz - b.z) < b.d / 2 + 0.4)) continue;
         if (colliders.some(c => c.y1 > 0.5 && px > c.x0 - 0.3 && px < c.x1 + 0.3 && pz > c.z0 - 0.3 && pz < c.z1 + 0.3)) continue;
+        const box = cowColliders.get(p);
+        if (box) { const dx = px - p.x, dz = pz - p.z; box.x0 += dx; box.x1 += dx; box.z0 += dz; box.z1 += dz; }
         p.x = px; p.z = pz; break;
       }
     }

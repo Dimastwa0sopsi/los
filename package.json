@@ -1,7 +1,7 @@
 {
   "name": "react-vite-tailwind",
   "private": true,
-  "version": "0.6.46",
+  "version": "0.6.47",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -135,7 +135,21 @@
     "check:npc-braking": "esbuild scripts/npc-braking-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-braking.cjs --log-level=error && node .check/npc-braking.cjs",
     "check:npc-heavy-traffic": "esbuild scripts/npc-heavy-traffic-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-heavy-traffic.cjs --log-level=error && node .check/npc-heavy-traffic.cjs",
     "check:npc-blocked-exit": "esbuild scripts/npc-blocked-exit-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-blocked-exit.cjs --log-level=error && node .check/npc-blocked-exit.cjs",
-    "check:npc-exit-queue": "esbuild scripts/npc-exit-queue-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-exit-queue.cjs --log-level=error && node .check/npc-exit-queue.cjs"
+    "check:npc-exit-queue": "esbuild scripts/npc-exit-queue-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-exit-queue.cjs --log-level=error && node .check/npc-exit-queue.cjs",
+    "check:npc-exit-obstacle": "esbuild scripts/npc-exit-obstacle-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-exit-obstacle.cjs --log-level=error && node .check/npc-exit-obstacle.cjs",
+    "check:npc-world-turns": "esbuild scripts/npc-world-turns-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-world-turns.cjs --log-level=error && node .check/npc-world-turns.cjs",
+    "check:npc-traffic-benchmark": "esbuild scripts/npc-traffic-benchmark.ts --bundle --platform=node --format=cjs --outfile=.check/npc-traffic-benchmark.cjs --log-level=error && node .check/npc-traffic-benchmark.cjs",
+    "check:npc-road-wall": "esbuild scripts/npc-road-wall-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-road-wall.cjs --log-level=error && node .check/npc-road-wall.cjs",
+    "check:npc-world-body": "esbuild scripts/npc-world-body-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-world-body.cjs --log-level=error && node .check/npc-world-body.cjs",
+    "check:npc-height-manoeuvre": "esbuild scripts/npc-height-manoeuvre-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-height-manoeuvre.cjs --log-level=error && node .check/npc-height-manoeuvre.cjs",
+    "check:npc-direct-wall": "esbuild scripts/npc-direct-wall-check.ts --bundle --platform=node --format=cjs --outfile=.check/npc-direct-wall.cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} && node .check/npc-direct-wall.cjs",
+    "check:server-availability": "esbuild scripts/server-availability-check.ts --bundle --platform=node --format=cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} --outfile=.check/server-availability.cjs && node .check/server-availability.cjs",
+    "check:offline-walk-engine": "esbuild scripts/offline-walk-engine-check.ts --bundle --platform=node --format=cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} --outfile=.check/offline-walk-engine.cjs && node .check/offline-walk-engine.cjs",
+    "check:offline-walk-ui": "esbuild scripts/offline-walk-ui-check.tsx --bundle --platform=node --format=cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} --loader:.css=empty --outfile=.check/offline-walk-ui.cjs && node .check/offline-walk-ui.cjs",
+    "check:offline-walk-server": "esbuild scripts/offline-walk-server-check.ts --bundle --platform=node --format=cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} --external:ws --outfile=.check/offline-walk-server.cjs && node .check/offline-walk-server.cjs",
+    "check:online-guard": "esbuild scripts/online-cleanup-login-check.ts scripts/online-only-check.ts scripts/online-stale-socket-check.ts --bundle --platform=node --format=cjs --log-level=error --loader:.png=empty --loader:.jpg=empty --loader:.md=text --define:import.meta.env={} --outdir=.check/online-walk --out-extension:.js=.cjs && node .check/online-walk/online-cleanup-login-check.cjs && node .check/online-walk/online-only-check.cjs && node .check/online-walk/online-stale-socket-check.cjs",
+    "check:offline-walk": "npm run check:server-availability && npm run check:offline-walk-layout && npm run check:offline-walk-engine && npm run check:offline-walk-ui && npm run check:offline-walk-server && npm run check:online-guard && npm run check:account-client",
+    "check:offline-walk-layout": "esbuild scripts/offline-walk-layout-check.ts --bundle --platform=node --format=cjs --log-level=error --loader:.png=empty --outfile=.check/offline-walk-layout.cjs && node .check/offline-walk-layout.cjs"
   },
   "dependencies": {
     "clsx": "2.1.1",

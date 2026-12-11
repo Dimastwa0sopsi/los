@@ -63,6 +63,7 @@ import { T, M } from './geom';
 import { LIMITED, limitedAvailable, CROPS, EMOTES, SCOOTER_RATE, HYDRO_PRICE, WEAPONS, WEAPON_ORDER, AMMO_NAMES, ITEMS, VEHICLES, TRAFFIC_TYPES, TRAFFIC_WEIGHTS, KIOSK_TYPES, KIOSK_PERIOD, KIOSK_MAX_PERIODS, SHOP_ITEMS, randomPlate, plateKey, normalizePlate, type ShopKind, type Look, type Tuning, defaultTuning, TUNE_PRICES, TUNE_CATALOG, HAIR_STYLES, TOPS, BOTTOMS, BAR_DRINKS } from './data';
 import { type GameState, newState, loadState, saveState, migrate, type OwnedVehicle, marketOffers, sellPrice, repairCost, carValue, uid, type MarketOffer } from './state';
 import { advanceKioskIncome, kioskPayout } from './kioskIncome';
+import { createWalkState, offlineWalkSpawn, removeWalkAnimals, walkVehicleSpec, WALK_CAR } from './offlineWalk';
 
 export interface HudState {
   money: number; health: number; food: number; water: number; energy: number; wanted: number; time: string; night: boolean;
@@ -309,7 +310,12 @@ export class Game {
     if (!this.net.voiceSupported) { this.toast('Для голосового чата необходимо обновить сервер'); return; }
     void this.voice.start();
   }
-  online = false; onlineRequired = false; private onlineInitialMoney: number | null = null; net: NetClient | null = null; remotes = new Map<number, Remote>(); private remoteSmokeT = new Map<number, number>();
+  online = false; onlineRequired = false;
+  /** Временная прогулка: отдельный мир в памяти, без записи в сохранения. */
+  offlineWalk = false;
+  private preserveLocalSaves = false;
+  private walkSpawn: { x: number; z: number; a: number; y: number } | null = null;
+  private onlineInitialMoney: number | null = null; net: NetClient | null = null; remotes = new Map<number, Remote>(); private remoteSmokeT = new Map<number, number>();
   private netT = 0; private netMoveT = 0; private netN = 0; private lastSpeed = 0;
   sky: THREE.Mesh | null = null; stars: THREE.Points | null = null; clouds: THREE.Group | null = null; private skyMat: THREE.ShaderMaterial | null = null;
   minimap: HTMLCanvasElement | null = null; private miniT = 0;
@@ -356,11 +362,17 @@ export class Game {
     this.cb = cb; this.settings = { ...settings }; this.mobile = resolveMobile(settings); setSoundCloudMobile(this.mobile);
   }
   // ================= ЗАГРУЗКА =================
-  async init(opts: { newGame: boolean; gender: 'm' | 'f'; onlineRequired?: boolean }) {
-    this.onlineRequired = !!opts.onlineRequired;
+  /** Isolated so headless checks can exercise the real world without a GPU. */
+  protected createRenderer(): THREE.WebGLRenderer {
+    return new THREE.WebGLRenderer({ antialias: this.settings.quality !== 'low', powerPreference: 'high-performance' });
+  }
+  async init(opts: { newGame: boolean; gender: 'm' | 'f'; onlineRequired?: boolean; offlineWalk?: boolean; preserveLocalSaves?: boolean }) {
+    this.offlineWalk = !!opts.offlineWalk;
+    this.preserveLocalSaves = !!opts.preserveLocalSaves;
+    this.onlineRequired = !this.offlineWalk && !!opts.onlineRequired;
     const P = this.cb.onProgress;
     P(0.02, 'Подготовка рендера');
-    this.renderer = new THREE.WebGLRenderer({ antialias: this.settings.quality !== 'low', powerPreference: 'high-performance' });
+    this.renderer = this.createRenderer();
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -373,6 +385,7 @@ export class Game {
     await new Promise((r) => setTimeout(r, 0));
     P(0.06, 'Генерация города 18×18');
     this.L = generateLayout();
+    if (this.offlineWalk) removeWalkAnimals(this.L);
     this.speedCameras = generateSpeedCameras(this.L.roadSegments);
     await new Promise((r) => setTimeout(r, 0));
     P(0.1, 'Коллизии');
@@ -390,21 +403,23 @@ export class Game {
     this.ads.onExpire = () => this.toast('⏳ Аренда щита закончилась — место снова свободно');
     if (this.disposed) return;
     this.scene.add(this.W.root);
-    const catBench=spawnCatBench(this.L.playerSpawn);
-    this.spawnCat=makeSpawnCat();this.spawnCat.position.set(catBench.x,.485,catBench.z);this.spawnCat.rotation.y=catBench.r;this.spawnCat.scale.setScalar(CAT_SCALE);
-    this.W.root.add(this.spawnCat);
-    const hamsterLocation = hamsterSpot(this.L, this.col);
-    this.hamster = makeHamster();
-    if (hamsterLocation) this.hamster.group.position.set(hamsterLocation.x, 0, hamsterLocation.z);
-    this.hamster.group.visible = !!hamsterLocation;
-    this.hamsterWaiting = !hamsterLocation;
-    this.hamster.group.rotation.y = Math.random() * Math.PI * 2;
-    this.W.root.add(this.hamster.group);
+    if (!this.offlineWalk) {
+      const catBench=spawnCatBench(this.L.playerSpawn);
+      this.spawnCat=makeSpawnCat();this.spawnCat.position.set(catBench.x,.485,catBench.z);this.spawnCat.rotation.y=catBench.r;this.spawnCat.scale.setScalar(CAT_SCALE);
+      this.W.root.add(this.spawnCat);
+      const hamsterLocation = hamsterSpot(this.L, this.col);
+      this.hamster = makeHamster();
+      if (hamsterLocation) this.hamster.group.position.set(hamsterLocation.x, 0, hamsterLocation.z);
+      this.hamster.group.visible = !!hamsterLocation;
+      this.hamsterWaiting = !hamsterLocation;
+      this.hamster.group.rotation.y = Math.random() * Math.PI * 2;
+      this.W.root.add(this.hamster.group);
+    }
     P(0.95, 'Жители и транспорт');
     this.setupScene();
     // состояние
-    const loaded = opts.newGame || this.onlineRequired ? null : loadState();
-    this.state = loaded ?? newState(opts.gender, this.L.playerSpawn);
+    const loaded = opts.newGame || this.onlineRequired || this.offlineWalk ? null : loadState();
+    this.state = this.offlineWalk ? createWalkState(this.L.playerSpawn) : loaded ?? newState(opts.gender, this.L.playerSpawn);
     this.player = new Character(this.state.look);
     this.scene.add(this.player.root);
     this.combat = new Combat(this);
@@ -413,10 +428,12 @@ export class Game {
     this.input.onKey = (c, event) => this.globalKey(c, event);
     this.peds = new PedSystem(this.L);
     this.scene.add(this.peds.group);
-    this.peds.init(Math.round(4 + this.settings.peds * 26), this.state.pos.x, this.state.pos.z);
-    this.peds.initVendors();
+    if (!this.offlineWalk) {
+      this.peds.init(Math.round(4 + this.settings.peds * 26), this.state.pos.x, this.state.pos.z);
+      this.peds.initVendors();
+    }
     this.scene.add(this.plantsGroup);
-    for (const d of this.L.scooterDocks) for (let k = 0; k < 3; k++) { const v = new Vehicle('scooter', 'rental'); v.place(d.x - 0.9 + k * 0.9, d.z, Math.PI / 2 + 0.15); this.addVehicle(v); }
+    if (!this.offlineWalk) for (const d of this.L.scooterDocks) for (let k = 0; k < 3; k++) { const v = new Vehicle('scooter', 'rental'); v.place(d.x - 0.9 + k * 0.9, d.z, Math.PI / 2 + 0.15); this.addVehicle(v); }
     for (const p of this.L.props) {
       if (p.t === 'lamp') this.lampHeads.push({ x: p.x + Math.sin(p.r ?? 0) * 1.3, z: p.z + Math.cos(p.r ?? 0) * 1.3 });
       else if (p.t === 'walllamp') this.lampHeads.push({ x: p.x, z: p.z, y: 3.1 });   // фонари на фасадах домов
@@ -432,24 +449,27 @@ export class Game {
       this.weatherSay(m);
       if (m === 'rain' || m === 'snow') this.sound.crackle();
     });
-    this.spawnStaticVehicles();
-    this.spawnOwnedVehicles();
-    this.spawnAICombines();
-    this.trafficGoal = Math.round(this.settings.traffic * (this.mobile ? 28 : 50));
+    if (!this.offlineWalk) {
+      this.spawnStaticVehicles();
+      this.spawnOwnedVehicles();
+      this.spawnAICombines();
+    }
+    this.trafficGoal = this.offlineWalk ? 0 : Math.round(this.settings.traffic * (this.mobile ? 28 : 50));
     this.mapIdx = new MapIndex(this.L);
     P(0.98, 'Размещение игрока');
     this.restorePosition();
-    this.restoreSoloCustody();
+    if (this.offlineWalk) this.startOfflineWalk();
+    else this.restoreSoloCustody();
     this.sound.setVolume(this.settings.volume, this.settings.muted); this.voice.setVolume(this.settings.voiceVolume);
     P(1, 'Готово');
-    this.setupQuest();
-    this.intro = { t: 0, dur: this.state.location ? 0.01 : 9 };
+    if (!this.offlineWalk) this.setupQuest();
+    this.intro = this.offlineWalk ? null : { t: 0, dur: this.state.location ? 0.01 : 9 };
     this.last = performance.now();
     this.loop();
     this.weatherSay();
     // вместо россыпи подсказок в бою — одно сообщение и вся справка в «Как играть?»
     try {
-      if (!localStorage.getItem('los.help.once')) {
+      if (!this.offlineWalk && !localStorage.getItem('los.help.once')) {
         localStorage.setItem('los.help.once', '1');
         this.pushLocal({ name: 'Система', text: 'Справка «Как играть?»: F1 на ПК или меню ☰ → «Как играть?» на телефоне. Там управление, машины, деньги и дом.', color: '#93c5fd', kind: 'cmd' });
       }
@@ -531,7 +551,7 @@ export class Game {
     if (this.input) { this.input.wantLock = !this.mobile; this.input.touchMode = this.mobile; }
     this.applyRenderSettings(); this.sound.setVolume(s.volume, s.muted); this.voice.setVolume(s.voiceVolume);
     if (!s.voiceEnabled && this.voice.active) this.voice.stop();
-    this.trafficGoal = Math.round(s.traffic * (this.mobile ? 28 : 50));
+    this.trafficGoal = this.offlineWalk ? 0 : Math.round(s.traffic * (this.mobile ? 28 : 50));
     void shadowsChanged;
   }
   resize() {
@@ -540,6 +560,38 @@ export class Game {
     this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
   }
   // ================= ТРАНСПОРТ: создание =================
+  private startOfflineWalk() {
+    const spec = VEHICLES[WALK_CAR];
+    const spot = offlineWalkSpawn(this.L, this.col, spec);
+    if (!spot) throw new Error('Не удалось найти свободное место для офлайн-прогулки');
+    this.walkSpawn = spot;
+    const v = new Vehicle(WALK_CAR, 'static', spec.colors[0]);
+    // Лимит и неубиваемость относятся только к этому экземпляру, не к каталогу.
+    v.spec = walkVehicleSpec(v.spec);
+    v.place(spot.x, spot.z, spot.a, spot.y);
+    this.addVehicle(v);
+    this.px = spot.x; this.pz = spot.z; this.py = spot.y; this.pa = spot.a; this.camYaw = spot.a;
+    this.seat(v, false);
+    this.camera.position.set(spot.x - Math.sin(spot.a) * 8, spot.y + 4, spot.z - Math.cos(spot.a) * 8);
+  }
+  /** Остановить машину перед вводом данных или открытием игровой панели. */
+  stopOfflineWalkCar() {
+    if (!this.offlineWalk) return;
+    this.cruise = 0; this.driftAssist = false; this.autopilot = false;
+    if (this.inVeh) { this.inVeh.speed = 0; this.inVeh.slip = 0; }
+    this.input?.releaseAll();
+  }
+  /** Если машина застряла или упала в воду, возвращаем её на стартовую дорогу. */
+  resetOfflineWalk() {
+    const v = this.inVeh, spot = this.walkSpawn;
+    if (!this.offlineWalk || !v || !spot) return;
+    this.input?.releaseAll();
+    this.cruise = 0; this.driftAssist = false; this.autopilot = false;
+    v.speed = 0; v.vy = 0; v.immersion = 0; v.slip = 0; v.steer = 0;
+    v.condition = 1; v.fuel = 100; v.place(spot.x, spot.z, spot.a, spot.y);
+    this.px = spot.x; this.pz = spot.z; this.py = spot.y; this.pa = spot.a; this.camYaw = spot.a;
+    this.toast('Машина возвращена на дорогу');
+  }
   addVehicle(v: Vehicle) { this.vehicles.push(v); this.vehGroup.add(v.model.group); v.sync(); return v; }
   removeVehicle(v: Vehicle) { const i = this.vehicles.indexOf(v); if (i >= 0) this.vehicles.splice(i, 1); v.dispose(); }
   private spawnStaticVehicles() {
@@ -780,6 +832,14 @@ export class Game {
   // ================= ГЛОБАЛЬНЫЕ КЛАВИШИ =================
   private globalKey(code: string, event?: KeyboardEvent) {
     if (this.intro || this.onlineExitPending || (this.onlineRequired && (!this.online || !this.net?.sessionReady))) return;
+    if (this.offlineWalk) {
+      // Модальная форма автовхода отключает ввод вне игрового panel.
+      if (this.input && !this.input.enabled && !this.panel) return;
+      if (code === K.pause) { if (this.panel) this.closePanel(); else this.openPanel({ type: 'settings' }); }
+      else if (code === K.map) this.togglePanel({ type: 'map', mode: 'waypoint' });
+      else if (code === K.help) this.togglePanel({ type: 'help' });
+      return;
+    }
     if (this.soloDetained()) { if (code === K.pause) { if (this.panel) this.closePanel(); else this.openPanel({type:'settings'}); } return; }
     if (code === K.phone) { this.togglePanel({ type: 'phone' }); return; }
     // T — чат (Enter работает только как «отправить» внутри поля ввода)
@@ -849,7 +909,13 @@ export class Game {
     return true;
   }
   openComputerRadio() { if (this.selectComputerRadioSource()) this.openPanel({type:'radio'}); }
-  openPanel(p: Panel) { if (this.economyLabPaused || this.onlineExitPending) return; if (this.soloDetained() && p.type !== 'settings') { this.toast('Вы задержаны'); return; } this.beltHold = 0; this.beltTriggered = false; this.panel = p; this.input?.releaseAll(); if (this.input) this.input.enabled = false; this.input?.unlock(); this.cb.onPanel(p); this.sound.click(); }
+  openPanel(p: Panel) {
+    if (this.economyLabPaused || this.onlineExitPending) return;
+    if (this.offlineWalk && !['settings', 'map', 'help'].includes(p.type)) { this.toast('Во время прогулки доступны поездка, карта и настройки'); return; }
+    if (this.offlineWalk) this.stopOfflineWalkCar();
+    if (this.soloDetained() && p.type !== 'settings') { this.toast('Вы задержаны'); return; }
+    this.beltHold = 0; this.beltTriggered = false; this.panel = p; this.input?.releaseAll(); if (this.input) this.input.enabled = false; this.input?.unlock(); this.cb.onPanel(p); this.sound.click();
+  }
   closePanel() {
     if (this.panel?.type === 'trunk') {
       const uid = this.panel.uid;
@@ -892,7 +958,7 @@ export class Game {
     if (this.online) s.gameTime = (Date.now() / 1000) % 1440; // единое время для всех игроков (1 сек = 1 игровая минута)
     else s.gameTime = (s.gameTime + dt * timeMul) % 1440;
     const detained = this.soloDetained();
-    if (!detained) this.survival(dt);
+    if (!detained && !this.offlineWalk) this.survival(dt);
     if (this.intro) { this.updateIntro(dt); this.updateWorldSystems(dt); this.emitHud(dt); return; }
     // Capture local vehicles before both player and NPC movement in this frame.
     const pedVehicleStarts = this.interior ? undefined : this.capturePedVehicleMotion();
@@ -965,8 +1031,7 @@ export class Game {
     // ИИ транспорт
     this.updateTraffic(dt);
     if (!inside) this.updateVehicleSinking(dt);
-    this.updatePolice(dt);
-    this.updateSpeedCameras();
+    if (!this.offlineWalk) { this.updatePolice(dt); this.updateSpeedCameras(); }
     this.updateTaxi(dt);
     this.updateService(dt);
     this.updateServices(dt);
@@ -1020,8 +1085,8 @@ export class Game {
       this.updateQuest();
       this.plantT += 0.25; if (this.plantT >= 1) { this.plantT = 0; this.updatePlants(); }
     }
-    // счётчики ежедневных заданий и достижения
-    {
+    // Временная прогулка не выдаёт задания и достижения обычного персонажа.
+    if (!this.offlineWalk) {
       const t = this.daily();
       const s = this.state;
       if (this.inVeh && !this.passenger) t.drive += Math.abs(this.inVeh.speed) * dt / 1000;
@@ -1092,6 +1157,7 @@ export class Game {
     this.toast(`Вы потеряли сознание и очнулись у больницы. Лечение: $${fee}`);
   }
   damagePlayer(d: number, msg?: string) {
+    if (this.offlineWalk) return;
     this.state.health = Math.max(0, this.state.health - d);
     if (msg && Math.random() < 0.3) this.toast(msg);
   }
@@ -1105,12 +1171,12 @@ export class Game {
       if (I.lookDX || I.lookDY) { this.camYaw -= I.lookDX * cs; this.camPitch = clamp(this.camPitch + I.lookDY * cs, -0.6, 0.9); }
       return;
     }
-    this.updatePlateHold(dt);
+    if (!this.offlineWalk) this.updatePlateHold(dt);
     this.updateBeltHold(dt);
     const qHeld = I.down(K.cover) || I.vDown('qmod');
     const v = this.inVeh;
-    // оружие
-    if (!qHeld) {
+    // В прогулке остаются дорожные действия, но не оружие или снятие номеров.
+    if (!this.offlineWalk && !qHeld) {
       WEAPON_ORDER.forEach((w, i) => { if (I.pressed('Digit' + (i + 1))) this.setWeapon(w); });
       if (I.vPressed('weapon')) this.cycleWeapon();
     }
@@ -1140,7 +1206,15 @@ export class Game {
         this.toast(v.model.hazards ? 'Аварийка включена' : 'Аварийка выключена');
         this.sound.click();
       }
-      if (I.pressed(K.autopilot) || I.vPressed('autopilot')) this.toggleAutopilot();
+      if (!this.offlineWalk && (I.pressed(K.autopilot) || I.vPressed('autopilot'))) this.toggleAutopilot();
+    }
+    if (this.offlineWalk) {
+      if (I.pressed(K.enterVehicle) || I.vPressed('enter')) this.toast('В офлайн-прогулке выйти из машины нельзя');
+      const sens = this.settings.sensitivity * (this.mobile ? 0.006 : 0.0028);
+      if (I.lookDX || I.lookDY) { this.camYaw -= I.lookDX * sens; this.camPitch = clamp(this.camPitch + I.lookDY * sens, -0.35, 1.3); this.lastLook = 0; }
+      if (I.zoomDelta) this.camDist = clamp(this.camDist + I.zoomDelta * 0.6, 2, 14);
+      this.lastLook += dt;
+      return;
     }
     // F — посадка и выход, E — контекстные действия.
     if (I.pressed(K.packCamp) && !this.inVeh && !this.rideRemote) this.packCamp();
@@ -1178,6 +1252,7 @@ export class Game {
   cycleWeapon() { const o = this.ownedWeapons(); const i = o.indexOf(this.weapon); this.setWeapon(o[(i + 1) % o.length]); }
   /** стрельба из машины: прицел ПКМ, огонь ЛКМ; рука и корпус поворачиваются к камере */
   private driveByUpdate(dt: number, v: Vehicle) {
+    if (this.offlineWalk) return;
     const I = this.input; const cb = this.combat;
     if (!cb.driveBy) { cb.updateFx(0); return; }
     const panelOpen = !!this.panel;
@@ -1191,6 +1266,7 @@ export class Game {
     }
   }
   setWeapon(w: string) {
+    if (this.offlineWalk) return;
     if (w !== 'fists' && !WEAPONS[w]) return;
     if (w !== 'fists' && !this.state.inventory[w]) { this.toast(`Нет оружия «${WEAPONS[w].name}» — купите в оружейном магазине`); return; }
     if (w === this.weapon) return;
@@ -1206,6 +1282,7 @@ export class Game {
     if (this.interior || this.intro || this.rideRemote || this.admFreeze || this.camMode || this.lying) return;
     const dx = this.px - 540, dz = this.pz - 540;
     if (dx * dx + dz * dz < WORLD_BOUND_R * WORLD_BOUND_R) return;
+    if (this.offlineWalk) { this.resetOfflineWalk(); return; }
     const x = 516, z = 491.5; // городской спавн
     if (this.inVeh) { this.inVeh.speed = 0; this.inVeh.place(x + 3, z, Math.PI); }
     this.px = x; this.pz = z; this.py = this.col.groundAt(x, z, 5, 10); this.pvy = 0; this.fallT = 0;
@@ -1549,6 +1626,7 @@ export class Game {
     this.sound.click();
   }
   exitVehicle(force = false) {
+    if (this.offlineWalk) { if (!force) this.toast('В офлайн-прогулке выйти из машины нельзя'); return; }
     if (!force && this.soloDetained()) { this.toast('Вы задержаны'); return; }
     this.cruise = 0;
     this.driftAssist = false;
@@ -1886,6 +1964,7 @@ export class Game {
     }
   }
   private updateTraffic(dt: number) {
+    if (this.offlineWalk) return;
     const ctx = this.aiCtx();
     let count = 0;
     for (const v of [...this.vehicles]) {
@@ -2245,7 +2324,14 @@ export class Game {
       // who has since gone indoors, moved away or changed floors.
       const near=!this.interior && Number.isFinite(this.py) && Number.isFinite(v.y)
         && Math.abs(this.py-v.y)<3 && Math.hypot(this.px-v.x,this.pz-v.z)<25;
-      if (!near) this.toast('Служба прибыла, но не нашла вас рядом');
+      // Не лечим и не списываем деньги через стену. Нужен свободный луч
+      // между машиной и игроком, а не только близость по координатам.
+      let reachable = false;
+      if (near && this.col) {
+        const dx=this.px-v.x, dy=this.py-v.y, dz=this.pz-v.z, distance=Math.hypot(dx,dy,dz);
+        reachable = distance < .01 || this.col.ray(v.x,v.y+1,v.z,dx/distance,dy/distance,dz/distance,distance) >= distance - .05;
+      }
+      if (!near || !reachable) this.toast('Служба не нашла вас рядом или путь перекрыт');
       else if (kind === 'ambulance') { const fee = Math.min(this.state.money, 250); this.state.money -= fee; this.state.health = 100; this.save(); this.toast(`Скорая помощь оказала помощь. Счёт: $${fee}`); }
       else this.toast('Патруль прибыл: всё спокойно');
       v.sirens = false; v.model.rebuild();
@@ -2968,7 +3054,7 @@ export class Game {
     this.toast(result.reward ? '🐹 Вы погладили хомяка! +$10 000 (один раз)' : '🐹 Вы снова погладили хомяка. Награда уже получена');
   }
   private updatePrompt() {
-    this.prompt = this.findPrompt();
+    this.prompt = this.offlineWalk ? null : this.findPrompt();
   }
   private findPrompt(): Prompt | null {
     const px = this.px, pz = this.pz;
@@ -4439,7 +4525,7 @@ export class Game {
   // ================= СЮЖЕТ =================
   setupQuest() {
     this.removeQuestPeds();
-    if (this.online) return;
+    if (this.online || this.offlineWalk) return;
     const q = (this.state.quest ??= { step: 0 });
     if (q.done) return;
     const look = { ...randomLook(false, 4242), gender: 'm' as const, hair: 'bald', top: 'suit', topColor: '#374151', bottom: 'trousers', bottomColor: '#1f2937' };
@@ -4453,7 +4539,7 @@ export class Game {
   }
   private questAdvance(to: number, msg: string) { const q = this.state.quest; if (!q) return; q.step = to; this.toast(msg); this.sound.coin(); this.save(); }
   questEvent(kind: 'water' | 'vehicle') {
-    const q = this.state.quest; if (!q || q.done || this.online) return;
+    const q = this.state.quest; if (!q || q.done || this.online || this.offlineWalk) return;
     if (kind === 'water' && q.step === 1) this.questAdvance(2, '✅ Вода куплена. Теперь найдите транспорт — подойдёт любая машина или самокат');
     if (kind === 'vehicle' && q.step === 2) this.questAdvance(3, '✅ Транспорт есть! Езжайте в гаражный кооператив за посылкой (метка на карте)');
   }
@@ -4505,7 +4591,7 @@ export class Game {
     return t;
   }
   private updateQuest() {
-    const q = this.state.quest; if (!q || q.done || this.online) return;
+    const q = this.state.quest; if (!q || q.done || this.online || this.offlineWalk) return;
     const w = this.playerWorldPos();
     if (q.step === 3 && Math.hypot(w.x - 90, w.z - 308) < 14) this.questAdvance(4, '📦 Посылка у вас! Отвезите её Лёхе на пляж');
     if (q.step === 4 && Math.hypot(w.x + 158, w.z - 480) < 14 && !this.interior) {
@@ -5523,7 +5609,8 @@ export class Game {
     this.camera.position.set(this.px - Math.sin(this.camYaw) * 5, this.py + 3, this.pz - Math.cos(this.camYaw) * 5);
   }
   enterOnline(nick: string, gender: 'm' | 'f', _fresh = false, allowIntro = false, credentials?: { mode: 'login' | 'register'; password: string; backup?: string }) {
-    if ((this.intro && !allowIntro) || this.online) return;
+    // Прогулка не входит в сеть с временным состоянием: нужен новый онлайн-мир.
+    if (this.offlineWalk || (this.intro && !allowIntro) || this.online) return;
     const clean = nick.replace(/[^\p{L}\p{N} _\-.]/gu, '').trim().slice(0, 16);
     if (clean.length < 2) { this.toast('Ник должен быть от 2 до 16 символов'); return; }
     if (!credentials) { this.openPanel({ type: 'onlineJoin' }); return; }
@@ -5580,7 +5667,9 @@ export class Game {
       this.net!.money = st.money;
       // Удаляем одиночные слоты только после успешного входа и установки
       // серверного состояния; онлайн-слоты и аккаунты не затрагиваем.
-      if (this.onlineRequired) {
+      // После временной прогулки автоматическое подключение не удаляет
+      // существующие локальные слоты: игрок не начинал новую одиночную игру.
+      if (this.onlineRequired && !this.preserveLocalSaves) {
         try { const r=wipeOfflineSaves(localStorage); if(!r.ok)this.toast('Не удалось удалить все одиночные сохранения на устройстве'); }
         catch { this.toast('Хранилище браузера недоступно: одиночные сохранения не удалены'); }
       }
@@ -5700,6 +5789,13 @@ export class Game {
     this.swapState(solo, false);
     this.setupQuest();
     this.toast('Вы вернулись в одиночную игру. Онлайн-прогресс сохранён');
+  }
+  /** Отменить неподтверждённый вход, чтобы можно было исправить ник/пароль. */
+  cancelPendingOnline() {
+    if (this.online) return false;
+    this.net?.close(); this.net = null;
+    if (this.input) { this.input.enabled = true; this.input.releaseAll(); }
+    return true;
   }
   /** сервер отвалился: продолжаем играть офлайн, ничего не теряя */
   fallbackOffline() {
@@ -6499,7 +6595,7 @@ export class Game {
   }
   // ================= СОХРАНЕНИЕ =================
   save(): boolean {
-    if (this.economyLabPaused || !this.state || (this.onlineRequired && !this.online)) return false;
+    if (this.offlineWalk || this.economyLabPaused || !this.state || (this.onlineRequired && !this.online)) return false;
     const s = this.state;
     if (!this.interior) { const p = this.playerWorldPos(); s.pos = { x: p.x, z: p.z, a: p.a }; }
     for (const v of this.vehicles) if (v.owned) { v.owned.pos = { x: v.x, z: v.z, a: v.heading, ...(Number.isFinite(v.y) && v.y>=-100 && v.y<=1000 ? {y:v.y} : {}) }; v.owned.condition = v.condition; v.owned.fuel = v.fuel; v.owned.mileage = Math.round(v.mileage); v.owned.missing = v.model.missingParts(); }

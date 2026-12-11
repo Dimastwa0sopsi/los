@@ -1,52 +1,84 @@
-import { useState } from 'react';
-import { SettingsPanel } from './ui/MenuScreens';
+import { useEffect, useRef, useState } from 'react';
 import { GameView } from './ui/GameView';
-import { type JoinLaunch } from './ui/OnlineJoin';
+import { ServerDownModal, type JoinLaunch } from './ui/OnlineJoin';
 import { AuthScreen } from './ui/AuthScreen';
 import { loadSettings, saveSettings, type Settings } from './game/config';
 import { hasSave, resetSave } from './game/state';
-
+import { probeGameServer } from './game/serverAvailability';
 
 type Screen = 'start' | 'game';
+type Run = { key: number; newGame: boolean; gender: 'm' | 'f'; mode: 'solo' | 'online' | 'walk'; nick: string; credentials?: JoinLaunch['credentials']; skipIntro: boolean };
 const NICK_KEY = 'losgorod_nick';
-const loadNick = () => { try { return localStorage.getItem(NICK_KEY) ?? ''; } catch { return ''; } };
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('start');
   const [settings, setSettings] = useState<Settings>(loadSettings());
-  const [saveExists, setSaveExists] = useState(hasSave());
-  const [run, setRun] = useState({ key: 1, newGame: false, gender: 'm' as 'm' | 'f', mode: 'solo' as 'solo' | 'online', nick: '' });
+  const [run, setRun] = useState<Run>({ key: 1, newGame: false, gender: 'm', mode: 'solo', nick: '', skipIntro: false });
+  const [connection, setConnection] = useState<'idle' | 'checking' | 'down' | 'maintenance'>('idle');
+  const attempt = useRef<AbortController | null>(null);
+  const pending = useRef<JoinLaunch | null>(null);
+  useEffect(() => () => { attempt.current?.abort(); }, []);
   const changeSettings = (s: Settings) => { setSettings(s); saveSettings(s); };
 
-  /** запуск мира из стартового окна: соло — локальная игра, онлайн — подключение к серверу */
-  const launch = (l: JoinLaunch) => {
+  const startGame = (l: JoinLaunch, mode: Run['mode'], skipIntro = false) => {
+    attempt.current?.abort(); attempt.current = null; pending.current = null;
+    setConnection('idle');
     const exists = hasSave();
-    try { localStorage.setItem(NICK_KEY, l.nick); } catch { /* приватный режим */ }
-    setSaveExists(exists);
-    setRun((r) => ({
+    if (mode !== 'walk') try { localStorage.setItem(NICK_KEY, l.nick); } catch { /* приватный режим */ }
+    setRun(r => ({
       key: r.key + 1,
-      // в онлайне соло-сохранение не затираем: грузим существующее (или создаём дефолтное в памяти)
-      newGame: l.mode === 'online' ? false : !exists,
+      newGame: mode === 'walk' || (mode === 'solo' && !exists),
       gender: l.gender,
-      mode: l.mode,
+      mode,
       nick: l.nick || `Игрок${Math.floor(100 + Math.random() * 899)}`,
+      // Только в памяти вкладки, никогда не в localStorage и не в URL.
+      credentials: l.credentials,
+      skipIntro,
     }));
     setScreen('game');
   };
-  const toMenu = () => {
-    setSaveExists(hasSave()); setScreen('start');
+  const checkAndLaunch = (l: JoinLaunch) => {
+    if (attempt.current) return;
+    pending.current = l;
+    const controller = new AbortController(); attempt.current = controller;
+    setConnection('checking');
+    void probeGameServer(undefined, controller.signal).then(result => {
+      if (attempt.current !== controller || controller.signal.aborted) return;
+      attempt.current = null;
+      if (result === 'available') startGame(l, 'online');
+      else setConnection(result === 'maintenance' ? 'maintenance' : 'down');
+    }).catch(() => {
+      if (attempt.current !== controller || controller.signal.aborted) return;
+      attempt.current = null; setConnection('down');
+    });
   };
+  const launch = (l: JoinLaunch) => {
+    if (l.mode === 'online') checkAndLaunch(l);
+    else startGame(l, 'solo');
+  };
+  const cancelCheck = () => { attempt.current?.abort(); attempt.current = null; pending.current = null; setConnection('idle'); };
+  const toMenu = () => { cancelCheck(); setRun(r => ({ ...r, credentials: undefined })); setScreen('start'); };
 
   return (
     <div className="lg-root">
-      {/* стартовый экран: только кнопка «Играть», всё остальное — внутри игры */}
-      {screen === 'start' && <AuthScreen onLaunch={launch} />}
+      {screen === 'start' && <AuthScreen onLaunch={launch} busy={connection === 'checking'} />}
+      {screen === 'start' && connection === 'checking' && <div className="lg-modal-back"><div className="lg-modal" role="status"><div className="lg-modal-body">
+        <p>Проверяем соединение с сервером…</p>
+        <button className="lg-btn w-full mt-2" onClick={cancelCheck}>← В меню</button>
+      </div></div></div>}
+      {screen === 'start' && (connection === 'down' || connection === 'maintenance') && <ServerDownModal
+        text={connection === 'maintenance' ? 'На сервере техработы. Сейчас войти невозможно.' : undefined}
+        onMenu={cancelCheck}
+        onRetry={() => { if (pending.current) checkAndLaunch(pending.current); }}
+        onWalk={() => { if (pending.current) startGame(pending.current, 'walk'); }} />}
       {screen === 'game' && (
         <GameView key={run.key} settings={settings} newGame={run.newGame} gender={run.gender}
-          nick={run.nick} mode={run.mode}
+          nick={run.nick} mode={run.mode} autoCredentials={run.credentials} skipIntro={run.skipIntro}
           onExit={toMenu} onSettings={changeSettings}
-          onRetry={() => setRun((r) => ({ ...r, key: r.key + 1 }))}
-          onResetRetry={() => { resetSave(); setRun((r) => ({ ...r, key: r.key + 1, newGame: true, mode: 'solo' })); }} />
+          onWalk={(l) => startGame(l ?? { mode: 'online', nick: run.nick, gender: run.gender }, 'walk')}
+          onServerBack={(l) => startGame(l ?? { mode: 'online', nick: run.nick, gender: run.gender }, 'online', true)}
+          onRetry={() => setRun(r => ({ ...r, key: r.key + 1 }))}
+          onResetRetry={() => { resetSave(); setRun(r => ({ ...r, key: r.key + 1, newGame: true, mode: 'solo', credentials: undefined })); }} />
       )}
     </div>
   );

@@ -16,7 +16,8 @@ OK_MARK = 'deps-ok'
 
 def deps_cmd(bin_node: str) -> str:
     """Команда проверки зависимостей: обе библиотеки должны импортироваться."""
-    inner = "require('ws');require('better-sqlite3');console.log('" + OK_MARK + "')"
+    # Import alone may succeed even when the native SQLite binding is broken.
+    inner = "require('ws');const Database=require('better-sqlite3');new Database(':memory:').close();console.log('" + OK_MARK + "')"
     return f'"{bin_node}" -e "{inner}"'
 
 

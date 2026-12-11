@@ -346,8 +346,8 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
 
       {/* верх справа: системные кнопки (слева — мини-карта HUD) */}
       <div className="mui-top">
-        <Btn g={g} ico="📱" hold={false} onTap={() => { buzz(); g.openPanel({ type: 'phone' }); }} sub="телефон" cls="glass" label="Телефон" />
-        <Btn g={g} ico="💬" hold={false} onTap={() => { buzz(); g.chatFocus?.(); }} sub="чат" cls="glass" label="Чат" />
+        {!g.offlineWalk && <Btn g={g} ico="📱" hold={false} onTap={() => { buzz(); g.openPanel({ type: 'phone' }); }} sub="телефон" cls="glass" label="Телефон" />}
+        {!g.offlineWalk && <Btn g={g} ico="💬" hold={false} onTap={() => { buzz(); g.chatFocus?.(); }} sub="чат" cls="glass" label="Чат" />}
         <Btn g={g} ico={menu ? '✕' : '☰'} hold={false} onTap={() => { releaseAll(); resetStick(); g.input.releaseAll(); setRun(false); setTray(null); setMenu(!menu); buzz(10); }} sub="меню" cls={`glass ${menu ? 'on' : ''}`} label="Меню" />
       </div>
 
@@ -388,7 +388,11 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
           <div className="mui-sheet-back" onPointerDown={() => setMenu(false)} />
           <div className="mui-sheet">
             <div className="mui-sheet-head"><b>Быстрое меню</b><button className="mui-x" onPointerDown={() => setMenu(false)}>✕</button></div>
-            {groups.map((gr) => (
+            {(g.offlineWalk ? [{ title: 'Прогулка', tiles: [
+              { ico: '🗺️', label: 'Карта · GPS', on: () => g.openPanel({ type: 'map', mode: 'waypoint' }) },
+              { ico: '⚙️', label: 'Настройки', on: () => g.openPanel({ type: 'settings' }) },
+              { ico: '❓', label: 'Как играть?', on: () => g.openPanel({ type: 'help' }) },
+            ] }] : groups).map((gr) => (
               <div key={gr.title} className="mui-group">
                 <h5>{gr.title}</h5>
                 <div className="mui-grid">
@@ -431,14 +435,14 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
       )}
 
       {/* центр низ: большое контекстное действие E (+ R/L по ситуации) */}
-      <div className="mui-ctx">
+      {!g.offlineWalk && <div className="mui-ctx">
         {hud.promptKeys.includes('R') && <Btn g={g} name="work" ico="💼" sub="R" hold={false} cls="mini" />}
         <div className="mui-main-wrap">
           <Btn g={g} name="interact" ico="✋" sub="действие" hold={false} cls="ctx-big" label="Действие" />
           {g.settings.hints !== 'off' && <span className="mui-ctx-label">{actLabel}</span>}
         </div>
         {hud.promptKeys.includes('L') && <Btn g={g} name="rob" ico="💰" sub="L" hold={false} cls="mini red" />}
-      </div>
+      </div>}
 
       {/* право низ: боевые/дорожные действия */}
       {v ? (
@@ -447,14 +451,14 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
             <>
               {hud.gun && <Btn g={g} name="fire" ico="🔫" cls="main red" />}
               {hud.gun && <Btn g={g} name="aim" ico="🎯" hold={false} cls="mid" />}
-              <Btn g={g} name="enter" ico="🚪" sub="выйти" hold={false} cls="mid grey" label="Выйти из транспорта" />
+              {!g.offlineWalk && <Btn g={g} name="enter" ico="🚪" sub="выйти" hold={false} cls="mid grey" label="Выйти из транспорта" />}
             </>
           ) : (
             <>
               <div className={`mui-arc ${g.settings.padStyle === 'grid' ? 'grid2' : 'col'}`}>
                 {hud.gun && <Btn g={g} name="fire" ico="🔫" cls="main red" />}
                 {hud.gun && <Btn g={g} name="aim" ico="🎯" hold={false} cls="mini" active={hud.gun.aiming} />}
-                <Btn g={g} name="enter" ico="🚪" sub="выйти" hold={false} cls="mini grey" label="Выйти из транспорта" />
+                {!g.offlineWalk && <Btn g={g} name="enter" ico="🚪" sub="выйти" hold={false} cls="mini grey" label="Выйти из транспорта" />}
                 {padIds.drive.filter((id) => id !== 'handbrake' && id !== 'exit').map((id) => (v.heli && ['handbrake', 'lights', 'horn', 'hazard', 'gearUp', 'gearDown'].includes(id) ? null : padBtn(g, id, hud, v)))}
                 {padIds.moreDrive.length > 0 && (
                   <Btn g={g} ico="⋯" hold={false} cls={`mini ${tray === 'drive' ? 'on' : ''}`} onTap={() => { releaseAll(); resetStick(); g.input.releaseAll(); setTray(tray === 'drive' ? null : 'drive'); }} label="Ещё кнопки" />
