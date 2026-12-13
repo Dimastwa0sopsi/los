@@ -79,4 +79,13 @@ fs.mkdirSync(out, { recursive: true });
     if (browser) await browser.close();
     await server.close();
   }
-})().catch(e => { console.error(e); process.exitCode = 1; });
+})().catch(e => {
+  console.error(e);
+  // Surface the useful assertion or browser error in the GitHub check, even
+  // when the raw job log is inaccessible. This does not change the exit code.
+  if (process.env.GITHUB_ACTIONS) {
+    const detail = String(e?.stack || e).slice(0, 4000).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+    console.error(`::error title=Beach sports browser check::${detail}`);
+  }
+  process.exitCode = 1;
+});

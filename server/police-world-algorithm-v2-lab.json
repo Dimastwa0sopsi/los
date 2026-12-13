@@ -2,7 +2,7 @@
   "algorithm": "police-routing-v2",
   "files": {
     "server/police-world-v2-lab.ts": "02b4f89f2cebad2113831b36544f37bd4a688f5072c133342d7c33a98e609f21",
-    "src/game/worldgenV2Lab.ts": "4ee03dfa00c0bf7b15d35dca511b4d1960c726317832b6bc891f2d94cd30aed9",
+    "src/game/worldgenV2Lab.ts": "67d9d06f8883154d4ea80d4deb0939669edc1dbd86cd52a4ed8988b95eb1fdd0",
     "src/game/config.ts": "903722e811a8056b560d17b4d9d3a9117eccadb708780c5ba18e19cf38b8020d",
     "src/game/sosnovka.ts": "d10571b6a1633f101803de27353f5c18e04b8ff9a02f54e93dee36720a3336a5",
     "src/game/spawnCatGuide.ts": "48c5621963a5550a30ad00c1fea5f54a848a852aff912ebe296295ec32d23096",
