@@ -8,6 +8,7 @@ SQLite database is backed up and checked before the new server opens it.
 from __future__ import annotations
 
 import getpass
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -85,7 +86,6 @@ def _node(tools):
     home = tools / ('node-' + NODE_VERSION + '-linux-x64')
     node, npm = home / 'bin/node', home / 'bin/npm'
     if not node.is_file():
-        import hashlib
         name = f'node-{NODE_VERSION}-linux-x64.tar.xz'
         base = f'https://nodejs.org/dist/{NODE_VERSION}/'
         archive, checksums = tools / name, tools / 'SHASUMS256.txt'
@@ -231,38 +231,109 @@ def _configuration(drive_root):
     return lg, path, updated, token, admin, domain
 
 
-def backup_database(source, backup_dir, timeout=90):
-    """A unique, verified SQLite online backup, including committed WAL data."""
+def _integrity_result(connection):
+    """Return bounded SQLite diagnostics, without querying player contents."""
+    try:
+        rows = connection.execute('PRAGMA integrity_check(10)').fetchall()
+    except sqlite3.Error as error:
+        return False, ('Ошибка SQLite: ' + str(error).replace('\n', ' '))[:1500]
+    if rows == [('ok',)]:
+        return True, 'ok'
+    details = [' '.join(str(row[0]).split())[:300] for row in rows[:10] if row]
+    return False, ('; '.join(details) or 'SQLite не вернул результат')[:1500]
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.digest()
+
+
+def _check_standalone_backup(path, label):
+    # The staged database has been closed and converted to DELETE journal mode;
+    # it has no WAL. Immutable mode prevents creating sidecars during verification.
+    connection = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro&immutable=1', uri=True, timeout=5)
+    try:
+        ok, detail = _integrity_result(connection)
+    finally:
+        connection.close()
+    if not ok:
+        raise RuntimeError(label + ': ' + detail)
+
+
+def backup_database(source, backup_dir, timeout=90, staging_dir=None):
+    """Back up committed WAL locally, then verify the standalone copy on Drive.
+
+    Only a fully checked copy is published. The source is opened read-only and
+    is never repaired, replaced, or used as a fallback when a check fails.
+    """
     source, backup_dir = Path(source), Path(backup_dir)
     if not source.is_file():
         raise FileNotFoundError('Существующая игровая база не найдена')
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    target = backup_dir / f'game-before-start-{stamp}-{secrets.token_hex(3)}.db'
+    target = backup_dir / f'game-before-start-{stamp}-{secrets.token_hex(6)}.db'
     partial = target.with_suffix('.db.partial')
-    fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    os.close(fd)
     deadline = time.monotonic() + timeout
-    src = dst = None
+    partial_owned = renamed = False
     try:
-        src = sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
-        dst = sqlite3.connect(str(partial), timeout=5)
-        def progress(_status, _remaining, _total):
-            if time.monotonic() > deadline:
-                raise TimeoutError('Превышено время создания копии: возможно, база занята')
-        src.backup(dst, pages=256, progress=progress, sleep=0.2)
-        if dst.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
-            raise RuntimeError('Проверка целостности копии базы не пройдена')
-        dst.close(); dst = None
-        src.close(); src = None
-        os.replace(partial, target)
-        return target
+        with tempfile.TemporaryDirectory(prefix='sqlite-backup-', dir=str(staging_dir) if staging_dir else None) as folder:
+            staged = Path(folder) / 'game.db'
+            src = dst = None
+            try:
+                src = sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+                dst = sqlite3.connect(str(staged), timeout=5)
+                def progress(_status, _remaining, _total):
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('Превышено время создания копии: возможно, база занята')
+                try:
+                    src.backup(dst, pages=256, progress=progress, sleep=0.2)
+                except sqlite3.Error as error:
+                    _, source_detail = _integrity_result(src)
+                    raise RuntimeError('SQLite не смог создать локальную копию: ' + str(error)
+                                       + '\nИсходная база, только чтение: ' + source_detail) from error
+                ok, detail = _integrity_result(dst)
+                if not ok:
+                    _, source_detail = _integrity_result(src)
+                    raise RuntimeError('Локальная копия: ' + detail
+                                       + '\nИсходная база, только чтение: ' + source_detail)
+                # Closing a standalone DELETE-mode backup folds the committed
+                # WAL data into one file before copying it to Drive.
+                mode = dst.execute('PRAGMA journal_mode=DELETE').fetchone()
+                if not mode or str(mode[0]).lower() != 'delete':
+                    raise RuntimeError('Не удалось подготовить автономную копию SQLite')
+            finally:
+                if dst is not None:
+                    dst.close()
+                if src is not None:
+                    src.close()
+            _check_standalone_backup(staged, 'Ошибка локальной копии после закрытия')
+            expected = _file_sha256(staged)
+            fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            partial_owned = True
+            with os.fdopen(fd, 'wb') as output, staged.open('rb') as incoming:
+                shutil.copyfileobj(incoming, output, length=1024 * 1024)
+                output.flush()
+                os.fsync(output.fileno())
+            if _file_sha256(partial) != expected:
+                raise RuntimeError('Копия на Google Диске не совпадает с проверенной локальной копией')
+            _check_standalone_backup(partial, 'Ошибка проверки копии на Google Диске')
+            if target.exists():
+                raise FileExistsError('Имя резервной копии уже занято; прежняя копия не изменена')
+            os.replace(partial, target)
+            partial_owned, renamed = False, True
+            if _file_sha256(target) != expected:
+                raise RuntimeError('Копия на Google Диске изменилась после сохранения')
+            _check_standalone_backup(target, 'Ошибка итоговой проверки копии на Google Диске')
+            return target
     except BaseException:
-        if dst is not None:
-            dst.close()
-        if src is not None:
-            src.close()
-        partial.unlink(missing_ok=True)
+        for owned in ([partial] if partial_owned else []) + ([target] if renamed else []):
+            try:
+                owned.unlink(missing_ok=True)
+            except OSError:
+                _say('⚠️', 'Не удалось удалить непроверенную копию:', owned, 'Не используйте её для восстановления.')
         raise
 
 
@@ -505,7 +576,7 @@ def start_production(source, drive_root, run_dir, node, owns_run_dir=False):
         if not db.is_file():
             raise RuntimeError('Путь игровой базы не является файлом: ' + str(db))
         try:
-            backup = backup_database(db, data / 'backups')
+            backup = backup_database(db, data / 'backups', staging_dir=run_dir)
         except Exception as error:
             raise RuntimeError('Не удалось проверить резервную копию. Сервер не запущен; исходная база не менялась: ' + str(error)) from error
         _say('💾', 'Проверенная резервная копия базы:', backup)
