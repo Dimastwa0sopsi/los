@@ -20,7 +20,7 @@ fs.mkdirSync(out, { recursive: true });
     browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox', '--use-angle=swiftshader'] });
     const page = await browser.newPage({ viewport: { width: 1200, height: 760 } }), errors = [];
     page.on('pageerror', e => errors.push(String(e)));
-    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text() + (m.location().url ? ` · ${m.location().url}` : '')); });
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/scripts/world-visual-browser/`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => !!window.worldFixture, null, { timeout: 120000 });
     const call = (name, ...args) => page.evaluate(([n, a]) => window.worldFixture[n](...a), [name, args]);
