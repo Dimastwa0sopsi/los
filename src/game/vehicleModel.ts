@@ -1003,29 +1003,72 @@ export class VehicleModel {
     void ENG; void wb;
   }
   private buildScooter() {
-    const PAINT = 'PAINT', cfg = this.spec.sc ?? { r: 0.1, deck: 0.9 };
-    const r = cfg.r; this.wheelR = r;
-    const half = cfg.deck / 2, zf = half - 0.02, zr = -half + 0.04, BLK = 'c:#17181b', dy = r + 0.04;
+    const PAINT = 'PAINT', cfg: NonNullable<VSpec['sc']> = this.spec.sc ?? { r: 0.1, deck: 0.9 };
+    const r = cfg.r, premium = !!cfg.premium; this.wheelR = r;
+    const zf = cfg.deck / 2 - 0.02, zr = -cfg.deck / 2 + 0.04;
+    const dy = r + (premium ? 0.07 : 0.04), deckW = premium ? 0.31 : cfg.dual ? 0.25 : 0.21;
+    const deckLength = cfg.deck * (premium ? 0.77 : 0.73), deckH = premium ? 0.11 : 0.075;
+    const dark = 'c:#191c20', metal = 'c:#454a50', rubber = 'c:#101216';
     this.part('frame', false);
-    this.box(BLK, 0, dy, -0.02, 0.17, 0.06, cfg.deck * 0.78);                 // дека
-    this.box('c:#2b2d31', 0, dy + 0.035, -0.04, 0.15, 0.008, cfg.deck * 0.68);  // грип
-    this.box(PAINT, 0, dy - 0.01, -0.02, 0.18, 0.035, cfg.deck * 0.8);          // боковины
-    this.box(PAINT, 0, r * 2 + 0.02, zr + 0.02, 0.1, 0.03, 0.26, 0.35);        // заднее крыло
-    this.box('glow:#ff1a1a', 0, r * 2, zr - 0.1, 0.06, 0.02, 0.02);
-    const stems = cfg.dual ? [-0.07, 0.07] : [0];
-    for (const sx of stems) this.box(PAINT, sx, 0.62, zf - 0.1, 0.055, 1.02, 0.055, -0.12);  // рулевая стойка
-    if (cfg.susp) for (const z of [zf, zr]) { this.box('c:#f59e0b', 0.07, r + 0.07, z - Math.sign(z) * 0.05, 0.03, 0.14, 0.03, Math.sign(z) * 0.5); }
-    this.box(BLK, 0, r + 0.08, zf - 0.02, 0.05, 0.16, 0.08, -0.4);            // вилка
-    this.box(BLK, 0, 1.11, zf - 0.13, cfg.dual ? 0.62 : 0.5, 0.03, 0.03);    // руль
-    for (const sx of [1, -1]) this.box('c:#0a0a0a', sx * (cfg.dual ? 0.28 : 0.22), 1.11, zf - 0.13, 0.08, 0.04, 0.04);
-    this.box('c:#111', 0, 1.1, zf - 0.1, 0.08, 0.03, 0.06); this.box('glow:#7dd3fc', 0, 1.12, zf - 0.1, 0.05, 0.005, 0.04);
-    if (cfg.seat) { this.box('c:#333', 0, 0.42, -0.1, 0.04, 0.6, 0.04); this.box('c:#111', 0, 0.74, -0.12, 0.22, 0.06, 0.28); }
-    if (this.spec.id === 'scooter') this.box('c:#f8fafc', 0, 0.95, zf - 0.04, 0.06, 0.14, 0.02, -0.12); // табличка аренды
-    this.part('lightsF', false); this.box('HEAD', 0, 0.85, zf - 0.03, cfg.dual ? 0.12 : 0.05, 0.04, 0.03);
-    this.addWheel(0, r, zf, r, cfg.r > 0.13 ? 0.09 : 0.05, true, 3, this.body);
-    this.addWheel(0, r, zr, r, cfg.r > 0.13 ? 0.09 : 0.05, false, 3, this.body);
-    this.driver = cfg.seat ? { x: 0, y: 0.6, z: -0.16, pose: 'ride', scale: 1 } : { x: 0, y: dy + 0.04, z: -0.08, pose: 'scoot', scale: 1 };
-    this.passenger = { x: 0, y: dy + 0.04, z: -0.32, pose: 'scoot', scale: 1 };
+    // A deep battery enclosure, edge rails, rubber grip and rear footrest make
+    // the platform a scooter deck rather than a thin plank between two wheels.
+    this.box(dark, 0, dy, -0.03, deckW, deckH, deckLength);
+    this.box(rubber, 0, dy + deckH / 2 + 0.009, -0.03, deckW - 0.035, 0.018, deckLength * 0.89);
+    for (const side of [-1, 1]) {
+      this.box(PAINT, side * (deckW / 2 - 0.014), dy, -0.03, 0.028, deckH * 0.9, deckLength);
+      this.box(metal, side * (deckW / 2 - 0.025), dy + deckH / 2 + 0.006, -0.03, 0.012, 0.012, deckLength * 0.9);
+      if (premium) {
+        this.box('glow:#38bdf8', side * (deckW / 2 + 0.003), dy + 0.005, -0.04, 0.01, 0.022, deckLength * 0.64);
+        this.add('sign:DUALTRON|#161b20', T.plane, M(side * (deckW / 2 + 0.01), dy - 0.015, -0.03, side * Math.PI / 2, deckLength * 0.55, 0.045, 1));
+      }
+    }
+    if (premium) {
+      for (let i = 0; i < 7; i++) this.box('c:#30353a', 0, dy + deckH / 2 + 0.02, -deckLength * 0.38 + i * deckLength * 0.12, deckW * 0.75, 0.007, 0.014);
+      this.box(dark, 0, dy + 0.12, zr + r * 0.5, deckW * 0.9, 0.07, 0.24, -0.35);
+    }
+    // Front and rear mudguards follow the wheel arc in several short segments.
+    for (const zz of [zf, zr]) for (let i = 0; i < 5; i++) {
+      const a = -1.0 + (i + 0.5) * 0.4;
+      this.box(dark, 0, r + Math.cos(a) * (r + 0.025), zz + Math.sin(a) * (r + 0.025),
+        premium ? 0.18 : 0.13, 0.025, (r + 0.025) * 0.44, a);
+    }
+    this.box('glow:#ff1a1a', 0, r * 2 + 0.01, zr - r * 0.65, premium ? 0.13 : 0.07, 0.03, 0.025);
+    // Forks and swingarms connect the axles to the deck, with independent
+    // visible shocks on the heavy models.
+    for (const side of [-1, 1]) {
+      const wheelSide = premium ? 0.105 : 0.07;
+      this.box(metal, side * wheelSide, r + 0.065, zf - 0.055, 0.035, 0.15, 0.12, -0.3);
+      this.box(metal, side * wheelSide, r + 0.035, zr + 0.08, 0.035, 0.07, 0.22, 0.18);
+      if (cfg.susp) for (const z of [zf, zr]) {
+        const sign = Math.sign(z);
+        this.box(dark, side * wheelSide, r + 0.15, z - sign * 0.12, 0.035, 0.26, 0.045, sign * 0.42);
+        this.box(premium ? 'c:#d6b45d' : 'c:#b8bcc4', side * (wheelSide + 0.022), r + 0.14, z - sign * 0.12, 0.018, 0.19, 0.022, sign * 0.42);
+      }
+      // Small brake discs sit on the outside of each wheel.
+      for (const z of [zf, zr]) this.cyl('c:#c5c9cd', side * (premium ? 0.105 : 0.07), r, z, r * 0.55, 0.012, 'x');
+    }
+    // Angled stem, folding clamp, cylindrical handlebar, grips and levers.
+    const handleY = premium ? 1.2 : 1.1, stemZ = zf - 0.13, handleWidth = premium ? 0.67 : cfg.dual ? 0.6 : 0.5;
+    const stems = cfg.dual && !premium ? [-0.05, 0.05] : [0];
+    for (const sx of stems) this.box(PAINT, sx, (dy + handleY) / 2, stemZ, premium ? 0.085 : 0.055, handleY - dy, premium ? 0.085 : 0.055, -0.10);
+    this.box(metal, 0, dy + 0.1, stemZ + 0.03, premium ? 0.16 : 0.12, 0.11, 0.15, -0.1);
+    this.cyl(dark, 0, handleY, stemZ - 0.045, 0.022, handleWidth, 'x');
+    for (const side of [-1, 1]) {
+      this.cyl(rubber, side * (handleWidth / 2 - 0.045), handleY, stemZ - 0.045, 0.028, 0.1, 'x');
+      this.box('c:#b8bcc4', side * (handleWidth / 2 - 0.12), handleY - 0.035, stemZ + 0.01, 0.10, 0.015, 0.025, 0, 0, side * 0.25);
+    }
+    this.box(dark, 0, handleY + 0.025, stemZ - 0.04, premium ? 0.12 : 0.085, 0.04, 0.08);
+    this.box('glow:#7dd3fc', 0, handleY + 0.048, stemZ - 0.04, premium ? 0.08 : 0.05, 0.006, 0.05);
+    if (cfg.seat) { this.cyl(metal, 0, 0.45, -0.1, 0.025, 0.55, 'y'); this.box(rubber, 0, 0.74, -0.12, 0.22, 0.06, 0.28); }
+    if (this.spec.id === 'scooter') this.box('c:#f8fafc', 0, 0.95, stemZ + 0.05, 0.06, 0.14, 0.02, -0.12);
+    this.part('lightsF', false);
+    if (premium) for (const side of [-1, 1]) this.box('HEAD', side * 0.10, dy + 0.02, zf - 0.15, 0.065, 0.045, 0.035);
+    else this.box('HEAD', 0, 0.86, stemZ + 0.05, 0.07, 0.05, 0.035);
+    const wheelW = premium ? 0.16 : cfg.r > 0.13 ? 0.11 : 0.075;
+    this.addWheel(0, r, zf, r, wheelW, true, 3, this.body);
+    this.addWheel(0, r, zr, r, wheelW, false, 3, this.body);
+    this.driver = cfg.seat ? { x: 0, y: 0.6, z: -0.16, pose: 'ride', scale: 1 } : { x: 0, y: dy + deckH / 2 + 0.025, z: -0.08, pose: 'scoot', scale: 1 };
+    this.passenger = { x: 0, y: dy + deckH / 2 + 0.025, z: -0.32, pose: 'scoot', scale: 1 };
     this.axles = { f: zf, r: zr };
   }
   private buildQuad() {

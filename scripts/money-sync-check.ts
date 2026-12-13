@@ -1,9 +1,10 @@
 import './domstub';
 import { NetClient } from '../src/game/net';
 import { Game } from '../src/game/game';
+import { MemoryStorage } from './memory-storage';
 (globalThis as any).WebSocket = { OPEN: 1 };
-const storage = new Map<string, string>();
-(globalThis as any).localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) };
+(globalThis as any).localStorage = new MemoryStorage();
+Object.assign(window,{setTimeout,clearTimeout});
 const net = new NetClient('tester', 'm', 'ws://test') as any;
 const sent: any[] = [];
 net.ws = { readyState: 1, send: (s: string) => sent.push(JSON.parse(s)) };

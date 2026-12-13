@@ -95,6 +95,12 @@ function createAccountStore(db) {
       return { ok: true, revision: revision + 1 };
     })();
   }
-  return { register, login, prepareLegacy, issueReset, resetPassword, save };
+  // Refresh after replacing an old live session. Authentication is asynchronous,
+  // so the row originally read by login() may have changed during password work.
+  function read(name) {
+    const row = rowFor(name);
+    return row ? {ok:true, ...snapshot(row)} : {ok:false,error:'not_found'};
+  }
+  return { register, login, read, prepareLegacy, issueReset, resetPassword, save };
 }
 module.exports = { createAccountStore, normalizeLogin, MAX_STATE_BYTES };

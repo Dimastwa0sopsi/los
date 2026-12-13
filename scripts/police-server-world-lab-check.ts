@@ -2,13 +2,40 @@ import {strict as assert} from 'node:assert';
 import {generateLayout} from '../src/game/worldgen';
 import {createPoliceWorldLab,loadPoliceWorldSnapshotLab} from '../server/police-world-lab';
 import {createPoliceWorldLab as createV1} from '../server/police-world-v1-lab';
+import {createPoliceWorldLab as createV2} from '../server/police-world-v2-lab';
 import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 const {createPolicePursuitSimulationLab}=require('../server/police-pursuit-simulation-lab.cjs');
 const a=createPoliceWorldLab(),b=createPoliceWorldLab(),world=generateLayout();
 assert.match(a.worldVersion,/^lab3-[a-f0-9]{40}$/);assert.equal(a.worldVersion,b.worldVersion,'идентичные данные дают одинаковый отпечаток');
 const raw=a.exportSnapshot(),restored=loadPoliceWorldSnapshotLab(raw,a.worldVersion);
 assert.equal(restored.worldVersion,a.worldVersion);assert.equal(restored.exportSnapshot(),raw);
-assert.equal(JSON.parse(raw).algorithm,'police-routing-v2');
+assert.equal(JSON.parse(raw).algorithm,'police-routing-v3');
+// The v2 fixture was independently captured from the unmodified parent commit.
+// It preserves the old road graph and demonstrates that loading it does not
+// silently reinterpret an archived journey with the new beach geometry.
+const v2Raw=gunzipSync(readFileSync('scripts/fixtures/police-world-v2-before-beach.json.gz')).toString();
+const v2=createV2(),v2Version='lab3-129cbe446606b9d8348073e66a3e28a1a8fbc5fa';
+assert.equal(v2.worldVersion,v2Version);assert.equal(v2.exportSnapshot(),v2Raw);
+const restoredV2=loadPoliceWorldSnapshotLab(v2Raw,v2Version),v2Graph=JSON.parse(v2Raw),v2Cases:any[]=[];
+assert.equal(JSON.parse(v2Raw).algorithm,'police-routing-v2');
+for(const e of v2Graph.edges){
+ const p=v2Graph.nodes[e.a],q=v2Graph.nodes[e.b];
+ if(!p||!q||Math.hypot(p.x-q.x,p.z-q.z)<12)continue;
+ const from={x:p.x,z:p.z},to={x:q.x,z:q.z},route=restoredV2.planPursuit(from,to);
+ assert.equal(restoredV2.clearVehicle(from,to),v2.clearVehicle(from,to));
+ assert.deepEqual(route,v2.planPursuit(from,to));
+ if(route)v2Cases.push({from,to,route});if(v2Cases.length===12)break;
+}
+const v2Station=v2Graph.stations.find((s:any)=>s.enter&&!s.removed);let v2Transport:any=null;
+for(const n of v2Graph.nodes.filter((n:any)=>!n.dead&&v2Graph.adj[n.id]?.length).filter((_:any,i:number)=>i%30===0)){
+ const from={x:n.x,z:n.z},plan=restoredV2.planTransport(from,v2Station.id);
+ if(plan){assert.deepEqual(plan,v2.planTransport(from,v2Station.id));v2Transport={from,plan,verified:restoredV2.verifyTransport(from,v2Station.id,plan)};break;}
+}
+assert.equal(v2Cases.length,12);assert(v2Transport?.verified);
+assert.equal(createHash('sha256').update(JSON.stringify({cases:v2Cases,transport:v2Transport})).digest('hex'),
+ '98703324962cee460ee6ffaeedde4e387cd0b0173abc11dcf6062d7a51fdf0f5');
 // The frozen v1 generator produces the same archive as the published v1
 // source, and the current loader must retain its original routing semantics.
 const legacy=createV1(),oldRaw=legacy.exportSnapshot();
@@ -48,7 +75,7 @@ assert.equal(createHash('sha256').update(JSON.stringify({cases,transport})).dige
 assert.throws(()=>loadPoliceWorldSnapshotLab(raw+' ',a.worldVersion),/invalid snapshot/);
 assert.throws(()=>loadPoliceWorldSnapshotLab(raw,'lab3-'+ '0'.repeat(40)),/invalid snapshot/);
 assert.throws(()=>loadPoliceWorldSnapshotLab(raw,'lab2-'+a.worldVersion.slice(5)),/invalid snapshot/,'старая неподписанная версия не принимается');
-const incompatible=JSON.parse(raw);incompatible.algorithm='police-routing-v3';const incompatibleRaw=JSON.stringify(incompatible);
+const incompatible=JSON.parse(raw);incompatible.algorithm='police-routing-v999';const incompatibleRaw=JSON.stringify(incompatible);
 const incompatibleId='lab3-'+createHash('sha256').update(incompatibleRaw).digest('hex').slice(0,40);
 assert.throws(()=>loadPoliceWorldSnapshotLab(incompatibleRaw,incompatibleId),/invalid snapshot/,'неизвестный алгоритм нельзя молча использовать');
 const malformed=JSON.parse(raw);malformed.colliders[0].x1=100000;const bad=JSON.stringify(malformed);

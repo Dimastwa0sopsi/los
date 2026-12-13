@@ -1,4 +1,5 @@
 import type { VoiceSignal } from './voice';
+import { BankJournal, BANK_MAX, validBankRequest, type BankAction, type BankRequest } from './bankJournal';
 // Онлайн-режим: клиент WebSocket под протокол сервера.
 //
 // Основной протокол (как в задании):
@@ -57,7 +58,14 @@ export function normalizeServerUrl(raw: string): string {
   try { const u = new URL(t); if (!u.hostname) return ''; } catch { return ''; }
   return t;
 }
+/** Test builds may only connect back to the server that served the client. */
+export function isIsolatedTestBuild(): boolean {
+  return (import.meta.env as Record<string, string | undefined> | undefined)?.VITE_TEST_MODE === '1';
+}
 export function getServerUrl(): string {
+  if (isIsolatedTestBuild()) {
+    try { return normalizeServerUrl(window.location.origin); } catch { return ''; }
+  }
   // ?srv=wss://… — ссылка из Colab-панели: применяем один раз и запоминаем в браузере
   try {
     const q = new URLSearchParams(window.location.search).get('srv');
@@ -77,6 +85,7 @@ export function getServerUrl(): string {
 }
 /** сохранить адрес сервера (пустая строка — сброс на адрес по умолчанию) */
 export function setServerUrl(url: string) {
+  if (isIsolatedTestBuild()) return;
   const t = normalizeServerUrl(url);
   try { if (t) localStorage.setItem(SERVER_KEY, t); else localStorage.removeItem(SERVER_KEY); } catch { /* */ }
 }
@@ -110,6 +119,7 @@ export interface RemoteState {
   th?: string; // id of the car whose lid this player is pulling, cosmetic only
   camp?: import('./camping').CampPosition | null; // cosmetic while owner is online
   fl?: 1; // cosmetic flashlight
+  wet?: number; // cosmetic bitset: wet top/bottom, zero when dry
   fish?: 1;                                      // только визуальная удочка, не улов
   cr?: number;                                    // присед
   lk?: number;                                    // машина заперта
@@ -146,6 +156,8 @@ export type NetStatus = 'connecting' | 'online' | 'reconnecting' | 'offline';
 /** данные игрока, пришедшие с сервера в login_success (деньги, координаты) */
 /** объявление на щите, как его хранит сервер */
 export interface RemoteAd { text: string; tag: string; who: string; until: number }
+export interface InteriorNotice { id: number; text: string; who: string; until: number }
+export interface NoticeResult { board: string; ok: boolean; error?: string; nextAt?: number }
 
 export interface ServerPlayer {
   id?: number; name?: string; nick?: string; money?: number;
@@ -163,6 +175,11 @@ export interface PlayersListEntry {
 }
 interface LegacyPlayer { x?: number; y?: number; z?: number; color?: string; name?: string; gender?: string; rot?: number }
 export interface NetworkRadio { owner:number; kind:'vehicle'|'computer'; url:string; x:number; z:number; buildingId:number|null; exteriorX:number; exteriorZ:number; position:number; outside:number; inside:number; playing:boolean; updatedAt:number }
+export interface BankEntry { action: 'deposit' | 'withdraw' | 'transfer' | 'received'; amount: number; counterparty: string; time: number }
+export interface BankView { balance: number; history: BankEntry[] }
+export interface BankRecovery { requestId: string; outcome: 'committed' | 'cancelled'; revision: number; committedRevision: number | null; wallet: number; playerMoney: number; cashEpoch: number; balance: number; history: BankEntry[] }
+export interface BankOutcome { ok: boolean; outcome?: 'committed' | 'cancelled'; error?: string }
+interface BankJob { request: BankRequest; source: 'live' | 'journal'; error?: string; resolve?: (result: BankOutcome) => void }
 interface Msg {
   type?: string; id?: number; name?: string; nick?: string; text?: string; gender?: string;
   money?: number; player?: ServerPlayer;
@@ -174,10 +191,12 @@ interface Msg {
   /** авторизация онлайна: токен устройства и пароль-подсказка */
   token?: string; pass?: string;
   /** что умеет сервер (наш сервер пересылает §-протокол и умеет админ-команды) */
-  caps?: { state?: number; peds?: number; adm?: number; relay?: number; accounts?: number; saveIds?: number; voice?: number; radio?: number; fullPlayers?: number; offlineVehicles?: number; hamsterWorld?: number };
+  caps?: { state?: number; peds?: number; adm?: number; relay?: number; accounts?: number; saveIds?: number; cashEpoch?: number; bank?: number; notices?: number; noticeIds?: number; voice?: number; radio?: number; fullPlayers?: number; offlineVehicles?: number; hamsterWorld?: number };
+  board?: string; notices?: unknown; nextAt?: number;
+  requestId?: string; outcome?: string; committedRevision?: number | null; wallet?: number; playerMoney?: number; cashEpoch?: number; balance?: number; history?: unknown;
   radios?: unknown; hamster?: unknown; hamsterWorld?: unknown; world?: unknown;
   /** реклама на щитах: полный список от сервера и ответ на покупку */
-  ads?: Record<string, RemoteAd>; ok?: boolean; error?: string;
+  ads?: Record<string, RemoteAd>; ok?: boolean; error?: string; drop?: boolean;
   from?: number; signal?: VoiceSignal;
   lots?: unknown; serverTime?: number; owners?: unknown; complete?: boolean;
   /** машиночитаемая причина отказа входа: banned / maintenance / device / replaced / name */
@@ -186,6 +205,18 @@ interface Msg {
   carId?: string;
 }
 
+const bankAmount = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= BANK_MAX;
+const validCashEpoch = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) < Number.MAX_SAFE_INTEGER;
+function parseBankView(balance: unknown, history: unknown): BankView | null {
+  if (!bankAmount(balance) || !Array.isArray(history) || history.length > 15) return null;
+  const entries: BankEntry[] = [];
+  for (const e of history) {
+    if (!e || typeof e !== 'object' || !['deposit','withdraw','transfer','received'].includes(e.action) || !bankAmount(e.amount) || e.amount === 0 ||
+        typeof e.counterparty !== 'string' || e.counterparty.length > 32 || !Number.isSafeInteger(e.time) || e.time < 0) return null;
+    entries.push({action:e.action,amount:e.amount,counterparty:e.counterparty,time:e.time});
+  }
+  return {balance,history:entries};
+}
 const num = (v: unknown): number | undefined => (typeof v === 'number' && isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && isFinite(+v) ? +v : undefined);
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const gOf = (v: unknown, fallback: 'm' | 'f'): 'm' | 'f' => (v === 'f' || v === 'female' || v === 'ж' ? 'f' : v === 'm' || v === 'male' || v === 'м' ? 'm' : fallback);
@@ -321,14 +352,22 @@ export class NetClient {
   }
   onVoice: ((from:number, signal:VoiceSignal)=>void) | null = null;
   onVoiceDisconnect: (()=>void) | null = null;
-  onPeds: ((from: number, list: number[][], vehs: (string | number)[][]) => void) | null = null;
+  onPeds: ((from: number, list: number[][], vehs: (string | number)[][], handoverHints?: unknown) => void) | null = null;
   onNews: ((name: string, text: string) => void) | null = null;
   /** объявления на щитах: сервер прислал полный список (общий для всех игроков) */
   onAds: ((ads: Record<string, RemoteAd>) => void) | null = null;
   /** ответ на покупку щита: ok/причина */
-  onAdResult: ((r: { id: string; ok: boolean; error?: string }) => void) | null = null;
+  onAdResult: ((r: { id: string; ok: boolean; error?: string; drop?: boolean }) => void) | null = null;
   /** последние известные объявления (для панели СМИ) */
   ads: Record<string, RemoteAd> = {};
+  noticesSupported = false;
+  private noticeIdsSupported = false;
+  private noticeSequence = 0;
+  private noticePending = '';
+  noticeBoard = '';
+  noticePosts: InteriorNotice[] = [];
+  noticeResult: NoticeResult | null = null;
+  onNotices: (() => void) | null = null;
   kioskOwners: { owners: Map<number, string | null>; complete: boolean; receivedAt: number } | null = null;
   private kioskOwnersRequested = 0;
   /** входящий перевод от другого игрока */
@@ -337,12 +376,28 @@ export class NetClient {
   onLogin: ((p: ServerPlayer, first: boolean, state?: unknown) => void) | null = null;
   onSaveError: ((text: string) => void) | null = null;
   private revision: number | null = null;
-  private flight: { json: string; revision: number; id: string } | null = null;
+  private flight: { json: string; revision: number; id: string; cashEpoch: number | null } | null = null;
   private pending: string | null = null;
   private conflict = false;
   private handshake = false;
   private saveIds = false;
-  get accountSaved() { return !this.flight && !this.pending && !this.conflict && this.authenticated; }
+  private cashEpochSupported = false;
+  private cashEpoch: number | null = null;
+  private cashSaveRejected = false;
+  /** The coordinator can stop a pre-bank save when an admin changed cash. */
+  onCashSaveRejected: (() => void) | null = null;
+  private bankJournal: BankJournal | null = null;
+  private bankJobs: BankJob[] = [];
+  private bankStorageError = false;
+  bankSupported = false;
+  bankView: BankView | null = null;
+  /** Called synchronously while saves/gameplay are blocked. False fails closed. */
+  onBankRecovery: ((request: BankRequest, result: BankRecovery, source: 'live' | 'journal') => boolean) | null = null;
+  onBankIdle: (() => void) | null = null;
+  get bankRecovering() { return this.bankStorageError || this.bankJobs.length > 0; }
+  get saveConflict() { return this.conflict; }
+  get canUseBank() { return this.bankSupported && this.cashEpochSupported && !this.bankStorageError && !!this.bankJournal; }
+  get accountSaved() { return !this.flight && !this.pending && !this.conflict && !this.cashSaveRejected && !this.bankRecovering && this.authenticated; }
   /** Experimental synchronization must wait for this exact acknowledged revision. */
   get accountRevision() { return this.accountSaved ? this.revision : null; }
   /** Lab only: install an authoritative revision only with an idle save queue. */
@@ -369,7 +424,46 @@ export class NetClient {
   money = 0;
   /** токен устройства для этого ника */
   token = '';
-  constructor(public nick: string, public gender: 'm' | 'f' = 'm', public url = getServerUrl(), private credentials?: { mode: 'login' | 'register'; password: string; backup?: string }) {}
+  constructor(public nick: string, public gender: 'm' | 'f' = 'm', public url = getServerUrl(), private credentials?: { mode: 'login' | 'register'; password: string; backup?: string }) {
+    if (isIsolatedTestBuild()) url = this.url = getServerUrl();
+    try {
+      if (typeof localStorage !== 'undefined') {
+        this.bankJournal = new BankJournal(localStorage, url, nick);
+        this.loadBankJournal();
+      } else this.bankStorageError = true;
+    } catch { this.bankStorageError = true; }
+  }
+  /** Rescan after authentication: another tab may have written a request while
+   * the password check was running. Never save before all hints are recovered. */
+  private loadBankJournal() {
+    const entries=this.bankJournal?.list();
+    if (!entries?.ok) { this.bankStorageError=true; return; }
+    for (const job of this.bankJobs) {
+      const found=entries.requests.find(r=>r.requestId===job.request.requestId);
+      if (!found || JSON.stringify(found)!==JSON.stringify(job.request)) { this.bankStorageError=true; return; }
+    }
+    for (const request of entries.requests) if (!this.bankJobs.some(job=>job.request.requestId===request.requestId)) this.bankJobs.push({request,source:'journal'});
+  }
+  /** A newly appearing cross-tab hint must not be ignored by an active session.
+   * Re-login installs an authoritative snapshot before resolving it. */
+  private guardBankJournal(): boolean {
+    if (this.bankStorageError || !this.bankJournal) return false;
+    const entries=this.bankJournal.list();
+    if (!entries.ok) {
+      this.bankStorageError=true; this.conflict=true;
+      this.onSaveError?.('Не удалось прочитать журнал банка. Сохранение приостановлено; проверьте хранилище браузера и войдите снова.');
+      return false;
+    }
+    const matches=entries.requests.length===this.bankJobs.length && entries.requests.every(r=>this.bankJobs.some(job=>JSON.stringify(job.request)===JSON.stringify(r)));
+    if (!matches) {
+      this.conflict=true;
+      this.onSaveError?.('Другая вкладка изменила журнал банка. Сохранение приостановлено; войдите снова для восстановления.');
+      return false;
+    }
+    return true;
+  }
+  private storageListening = false;
+  private storageChanged = () => { if (this.authenticated && !this.conflict) this.guardBankJournal(); };
   /** локальное зеркало серверного баланса (только для отправки save) */
   setMoney(v: number) { this.money = Math.max(0, Math.min(2147483647, Math.round(v))); }
   private loginMsg() {
@@ -380,10 +474,11 @@ export class NetClient {
   get legacyServer() { return this.legacy; }
   get ready() { return this.status === 'online' && !!this.ws && this.ws.readyState === WebSocket.OPEN; }
   /** Открытый WebSocket сам по себе ещё не означает подтверждённый вход. */
-  get sessionReady() { return this.ready && this.authenticated && !this.conflict; }
+  get sessionReady() { return this.ready && this.authenticated && !this.conflict && !this.cashSaveRejected && !this.bankRecovering; }
 
   connect() {
     if (this.want && this.ws) return;
+    if (!this.storageListening && typeof window.addEventListener === 'function') { window.addEventListener('storage', this.storageChanged); this.storageListening=true; }
     this.want = true; this.dead = false; this.everConnected = false; this.retry = 0; this.kicked = null;
     this.loggedOnce = false; this.authenticated = false; this.lastSaveMoney = NaN;
     this.open();
@@ -498,8 +593,47 @@ export class NetClient {
       case 'voice_signal':
         if (this.authenticated && this.voiceSupported && Number.isSafeInteger(m.from) && m.signal && typeof m.signal==='object') this.onVoice?.(m.from!, m.signal);
         return;
+      case 'notice_list': {
+        if (!this.authenticated || !this.noticesSupported || m.board !== this.noticeBoard || !Array.isArray(m.notices) || m.notices.length > 12) return;
+        if (!m.notices.every((p: InteriorNotice) => p && Number.isSafeInteger(p.id) && typeof p.text === 'string' && p.text.length <= 140 && typeof p.who === 'string' && p.who.length <= 32 && Number.isSafeInteger(p.until))) return;
+        this.noticePosts = m.notices as InteriorNotice[]; this.onNotices?.(); return;
+      }
+      case 'notice_result': {
+        if (!this.authenticated || !this.noticesSupported || !this.noticePending || m.board !== this.noticeBoard || typeof m.ok !== 'boolean') return;
+        if (this.noticeIdsSupported && m.requestId !== this.noticePending) return;
+        this.noticePending='';
+        this.noticeResult = {board:m.board!, ok:m.ok, error:typeof m.error === 'string' ? m.error : undefined, nextAt:Number.isSafeInteger(m.nextAt) ? m.nextAt : undefined};
+        this.onNotices?.(); return;
+      }
+      case 'bank_balance': {
+        if (!this.authenticated || !this.bankSupported || !m.ok) return;
+        const view=parseBankView(m.balance,m.history); if (!view) return;
+        this.bankView=view; this.onChange?.(); return;
+      }
+      case 'bank_result': {
+        const job=this.bankJobs[0];
+        if (!this.authenticated || !job || m.requestId !== job.request.requestId) return;
+        if (!m.ok) job.error=typeof m.error === 'string' ? m.error : 'unavailable';
+        this.requestBankRecovery(); return;
+      }
+      case 'bank_recovery': this.handleBankRecovery(m); return;
       case 'account_saved':
         if (!this.flight || (this.saveIds && m.saveId !== this.flight.id)) return;
+        if (!m.ok && m.error === 'cash_changed' && this.cashEpochSupported) {
+          // The admin notification must already have arrived on this socket.
+          // Never retry an old snapshot against a newly observed epoch.
+          if (!validCashEpoch(m.cashEpoch) || m.cashEpoch !== this.cashEpoch) {
+            this.conflict=true; this.onSaveError?.('Баланс изменился, но обновление не получено. Войдите снова.'); return;
+          }
+          this.flight=null;
+          if (this.pending !== null) { this.cashSaveRejected=false; this.flushAccount(); }
+          else {
+            this.cashSaveRejected=true;
+            if (this.onCashSaveRejected) this.onCashSaveRejected();
+            else this.onSaveError?.('Баланс изменился. Сохранение приостановлено до обновления состояния.');
+          }
+          return;
+        }
         if (!m.ok || m.revision !== this.flight.revision + 1) { this.conflict = true; this.onSaveError?.('Сохранение отклонено. Не выходите: проверьте соединение и обратитесь к администратору.'); return; }
         this.revision = m.revision; this.flight = null; this.flushAccount(); return;
       case 'players_list': {
@@ -530,7 +664,19 @@ export class NetClient {
         this.die(text);
         return;
       }
-      case 'adm': this.onAdmin?.(String(m.act || ''), m); return;
+      case 'adm': {
+        if (this.cashEpochSupported && m.act === 'money' && m.reason === 'admin') {
+          if (!validCashEpoch(m.cashEpoch) || !bankAmount(m.money) || this.cashEpoch === null) {
+            this.conflict=true; this.onSaveError?.('Получено некорректное изменение баланса. Войдите снова.'); return;
+          }
+          if (m.cashEpoch <= this.cashEpoch) return; // duplicate or stale notification
+          if (m.cashEpoch !== this.cashEpoch + 1) { this.conflict=true; this.onSaveError?.('Пропущено изменение баланса. Войдите снова.'); return; }
+          this.cashEpoch=m.cashEpoch;
+          this.pending=null; // snapshots prepared before the notification are stale
+          if (!this.onAdmin) { this.conflict=true; this.onSaveError?.('Не удалось применить изменение баланса. Войдите снова.'); return; }
+        }
+        this.onAdmin?.(String(m.act || ''), m); return;
+      }
       case 'ads': {
         const ads = (m.ads && typeof m.ads === 'object' ? m.ads : {}) as Record<string, RemoteAd>;
         this.ads = ads; this.onAds?.(ads); return;
@@ -547,7 +693,7 @@ export class NetClient {
         this.onChange?.(); return;
       }
       case 'ad_result': {
-        this.onAdResult?.({ id: String(m.id || ''), ok: !!m.ok, error: typeof m.error === 'string' ? m.error : undefined });
+        this.onAdResult?.({ id: String(m.id || ''), ok: !!m.ok, error: typeof m.error === 'string' ? m.error : undefined, drop: m.drop === true });
         return;
       }
       case 'init':
@@ -568,6 +714,19 @@ export class NetClient {
     if (m.caps && (m.caps.state || m.caps.relay)) this.legacy = true;
     this.probeSent = false;
     this.saveIds = m.caps?.saveIds === 1;
+    // A second tab may have prepared a request during asynchronous login.
+    this.loadBankJournal();
+    const epochSupported=m.caps?.cashEpoch === 1;
+    if (epochSupported && !validCashEpoch(m.cashEpoch)) { this.die('Сервер прислал некорректную версию баланса'); return; }
+    if (this.loggedOnce && this.cashEpochSupported && (!epochSupported || (this.cashEpoch !== m.cashEpoch && !this.bankRecovering))) {
+      this.conflict=true; this.onSaveError?.('Баланс изменился во время переподключения. Войдите снова, чтобы загрузить состояние сервера.');
+    }
+    this.cashEpochSupported=epochSupported;
+    this.cashEpoch=epochSupported ? m.cashEpoch! : null;
+    this.bankSupported = m.caps?.bank === 1;
+    this.noticesSupported = m.caps?.notices === 1;
+    this.noticeIdsSupported = m.caps?.noticeIds === 1;
+    this.bankView = null;
     this.voiceSupported = m.caps?.voice === 1;
     this.radioSupported = m.caps?.radio === 1;
     this.hamsterWorldSupported = m.caps?.hamsterWorld === 1;
@@ -578,6 +737,7 @@ export class NetClient {
     if (this.loggedOnce && this.revision !== null) {
       const expected = this.flight?.revision ?? this.revision;
       if (this.flight && next === expected + 1 && m.accountSaveId === this.flight.id) this.flight = null;
+      else if (this.bankRecovering && !this.flight && next >= expected && next <= expected + 1) { /* recovery decides commit or cancellation */ }
       else if (next !== expected) { this.conflict = true; this.onSaveError?.('Конфликт сохранения: аккаунт открыт в другой сессии'); }
     }
     this.revision = next;
@@ -615,9 +775,15 @@ export class NetClient {
     if (!this.authenticated || !this.ws) return;
     this.onHamsterSpawn?.(m.hamster);
     if (this.hamsterWorldSupported) this.onHamsterWorld?.(m.hamsterWorld);
-    if (this.flight && !this.conflict) this.send({ type: 'account_save', revision: this.flight.revision, saveId: this.flight.id, state: JSON.parse(this.flight.json) });
+    if (this.bankRecovering) {
+      if (this.bankStorageError) { this.conflict=true; this.onSaveError?.('Журнал банка недоступен или повреждён. Сохранение приостановлено; проверьте хранилище браузера и войдите снова.'); }
+      else if (!this.canUseBank) { this.conflict=true; this.onSaveError?.('Обновите сервер: необходимо восстановить банковую операцию'); }
+      else if (!this.conflict) this.requestBankRecovery();
+    } else if (this.flight && !this.conflict && this.guardBankJournal()) this.send({ type: 'account_save', revision: this.flight.revision, saveId: this.flight.id, ...(this.flight.cashEpoch !== null ? {cashEpoch:this.flight.cashEpoch} : {}), state: JSON.parse(this.flight.json) });
     else this.flushAccount();
-    this.onChange?.();
+    if (this.bankSupported) this.requestBank();
+    if (this.noticeBoard && this.noticesSupported) this.send({type:'notice_list',board:this.noticeBoard});
+    this.onChange?.(); this.onNotices?.();
   }
 
   /** players_list (массив) или старые init/players (объект id → {x,y}) */
@@ -693,7 +859,7 @@ export class NetClient {
     if (text.startsWith(PEDS) || text.startsWith(EV) || text.startsWith(ME) || text.startsWith(NEWS) || text.startsWith(PREFIX)) this.legacy = true;
     if (text.startsWith(PEDS)) {
       if (id === undefined || id === this.id) return;
-      try { const d = JSON.parse(text.slice(PEDS.length)) as { p: number[][]; v?: (string | number)[][] }; if (Array.isArray(d.p)) this.onPeds?.(id, d.p, Array.isArray(d.v) ? d.v : []); } catch { /* битое */ }
+      try { const d = JSON.parse(text.slice(PEDS.length)) as { p: number[][]; v?: (string | number)[][]; h?: unknown }; if (Array.isArray(d.p)) this.onPeds?.(id, d.p, Array.isArray(d.v) ? d.v : [], d.h); } catch { /* битое */ }
       return;
     }
     if (text.startsWith(EV)) {
@@ -748,6 +914,70 @@ export class NetClient {
     try { ws.send(JSON.stringify(o)); } catch { /* сокет закрылся */ }
   }
 
+  private bankRecoveryTimer = 0;
+  requestBank() { if (this.authenticated && this.bankSupported) this.send({type:'bank_get'}); }
+  requestBankRecovery() {
+    const job=this.bankJobs[0];
+    if (!job || !this.authenticated || !this.bankSupported || this.conflict) return;
+    window.clearTimeout(this.bankRecoveryTimer);
+    this.send({type:'bank_recover',request:job.request});
+    // A lost response is resolved by the same authenticated recovery request,
+    // never by inventing a new operation ID.
+    this.bankRecoveryTimer=window.setTimeout(() => { if (this.bankJobs[0]===job) this.requestBankRecovery(); }, 6000);
+  }
+  startBank(action: BankAction, amount: number, recipient?: string): Promise<BankOutcome> {
+    if (!this.sessionReady || !this.accountSaved || this.accountRevision === null || this.cashEpoch === null || !this.canUseBank || !this.bankJournal) return Promise.resolve({ok:false,error:'not_ready'});
+    if (!this.guardBankJournal()) return Promise.resolve({ok:false,error:'recovery_required'});
+    let requestId: string;
+    try { requestId=crypto.randomUUID(); } catch { return Promise.resolve({ok:false,error:'secure_random_unavailable'}); }
+    const target=recipient?.normalize('NFKC').trim().toLowerCase();
+    const request: BankRequest = {requestId,revision:this.accountRevision,cashEpoch:this.cashEpoch,action,amount,...(action==='transfer' ? {recipient:target} : {})};
+    if (!validBankRequest(request)) return Promise.resolve({ok:false,error:'invalid'});
+    const pending=this.bankJournal.list();
+    if (!pending.ok || pending.requests.length) return Promise.resolve({ok:false,error:'recovery_required'});
+    if (!this.bankJournal.write(request)) return Promise.resolve({ok:false,error:'storage'});
+    return new Promise(resolve => {
+      const job:BankJob={request,source:'live',resolve}; this.bankJobs.push(job);
+      this.send({type:'bank_operation',request});
+      window.clearTimeout(this.bankRecoveryTimer);
+      this.bankRecoveryTimer=window.setTimeout(() => { if (this.bankJobs[0]===job) this.requestBankRecovery(); }, 6000);
+      this.onChange?.();
+    });
+  }
+  private handleBankRecovery(m: Msg) {
+    const job=this.bankJobs[0];
+    if (!this.authenticated || !this.bankSupported || !job || m.requestId !== job.request.requestId || this.conflict) return;
+    if (!m.ok) {
+      if (m.error === 'storage') return; // retry timer is still armed
+      this.conflict=true; this.onSaveError?.('Не удалось восстановить банковую операцию. Сохранение приостановлено; переподключитесь к обновлённому серверу.'); return;
+    }
+    const view=parseBankView(m.balance,m.history), r=job.request;
+    const expected=r.revision + (m.outcome==='committed' && r.action!=='transfer' ? 1 : 0);
+    if (!view || !bankAmount(m.wallet) || !bankAmount(m.playerMoney) || !validCashEpoch(m.cashEpoch) || m.cashEpoch !== this.cashEpoch || !Number.isSafeInteger(m.revision) || m.revision! < expected ||
+        (m.outcome!=='committed' && m.outcome!=='cancelled') ||
+        (m.outcome==='committed' ? m.committedRevision!==expected : m.committedRevision!==null) ||
+        (job.source==='live' ? m.revision!==expected || (this.revision!==r.revision && this.revision!==m.revision) : this.revision!==m.revision)) {
+      this.conflict=true; this.onSaveError?.('Получен несовместимый ответ банка. Прогресс не перезаписан; переподключитесь.'); return;
+    }
+    window.clearTimeout(this.bankRecoveryTimer);
+    const result:BankRecovery={requestId:r.requestId,outcome:m.outcome,revision:m.revision!,committedRevision:m.committedRevision!,wallet:m.wallet,playerMoney:m.playerMoney,cashEpoch:m.cashEpoch,...view};
+    // Keep the recovery hint until installation succeeds. If the page closes
+    // after installation but before deletion, replaying recovery is harmless.
+    try {
+      if (!this.onBankRecovery?.(r,result,job.source)) throw new Error('bank_install_failed');
+    } catch {
+      this.conflict=true; this.onSaveError?.('Не удалось установить ответ банка. Переподключитесь, чтобы загрузить сохранение с сервера.'); return;
+    }
+    if (!this.bankJournal?.clear(r)) { this.conflict=true; this.onSaveError?.('Не удалось завершить восстановление банка в хранилище браузера'); return; }
+    this.pending=null; // any snapshot taken before installation is stale
+    this.revision=result.revision; this.bankView=view; this.money=result.playerMoney;
+    this.bankJobs.shift();
+    if (this.bankJobs.length) this.requestBankRecovery();
+    else { this.onBankIdle?.(); this.flushAccount(); }
+    job.resolve?.(result.outcome==='committed' ? {ok:true,outcome:'committed'} : {ok:false,outcome:'cancelled',error:job.error ?? 'cancelled'});
+    this.onChange?.();
+  }
+
   requestOfflineVehicles() {
     const now=performance.now();
     // Failed or lost updates must not keep stale cosmetic vehicles forever.
@@ -769,15 +999,19 @@ export class NetClient {
   }
   saveAccount(state: unknown) {
     try { this.pending = JSON.stringify(state); } catch { this.onSaveError?.('Не удалось подготовить сохранение'); return; }
+    // A fresh snapshot is produced after the consumer has applied the admin
+    // notification (during a bank freeze this happens only after unfreezing).
+    this.cashSaveRejected=false;
     this.flushAccount();
   }
   private flushAccount() {
-    if (!this.authenticated || this.conflict || this.flight || this.pending === null || this.revision === null || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.authenticated || this.conflict || this.bankRecovering || this.flight || this.pending === null || this.revision === null || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.guardBankJournal()) return;
     const json = this.pending;
     try {
-      const id = crypto.randomUUID();
-      this.ws.send(JSON.stringify({ type: 'account_save', revision: this.revision, saveId: id, state: JSON.parse(json) }));
-      this.flight = { json, revision: this.revision, id }; this.pending = null;
+      const id = crypto.randomUUID(), epoch=this.cashEpochSupported ? this.cashEpoch : null;
+      this.ws.send(JSON.stringify({ type: 'account_save', revision: this.revision, saveId: id, ...(epoch !== null ? {cashEpoch:epoch} : {}), state: JSON.parse(json) }));
+      this.flight = { json, revision: this.revision, id, cashEpoch:epoch }; this.pending = null;
     } catch { /* повтор после переподключения */ }
   }
   /** {type:'move', x, z, rot} — вызывается 15 раз в секунду из игрового цикла */
@@ -797,7 +1031,9 @@ export class NetClient {
     }
     this.send({ type: 'chat', text: PREFIX + JSON.stringify(st) });
   }
-  sendPeds(list: number[][], vehs: (string | number)[][] = []) { if (this.legacy) this.send({ type: 'chat', text: PEDS + JSON.stringify({ p: list, v: vehs }) }); }
+  sendPeds(list: number[][], vehs: (string | number)[][] = [], handoverHints?: number[][]) {
+    if (this.legacy) this.send({ type: 'chat', text: PEDS + JSON.stringify({ p: list, v: vehs, ...(handoverHints===undefined ? {} : {h:handoverHints}) }) });
+  }
   sendVoice(to:number, signal:VoiceSignal) { if(this.authenticated && this.voiceSupported) this.send({type:'voice_signal',to,signal}); }
   sendEvent(ev: NetEvent) { if (this.legacy) this.send({ type: 'chat', text: EV + JSON.stringify(ev) }); }
   /** перевод игроку: работает на любом сервере, который пересылает чат */
@@ -810,6 +1046,18 @@ export class NetClient {
   }
   /** покупка щита: сервер сам проверит текст, цену и занятость, имя берёт из сессии */
   /** попросить у сервера актуальный список объявлений */
+  openNotices(board: string) {
+    this.noticeBoard=board; this.noticePosts=[]; this.noticeResult=null; this.noticePending='';
+    if (this.sessionReady && this.noticesSupported) this.send({type:'notice_list',board});
+  }
+  refreshNotices() { if (this.sessionReady && this.noticesSupported && this.noticeBoard) this.send({type:'notice_list',board:this.noticeBoard}); }
+  postNotice(text: string) {
+    if (!this.sessionReady || !this.noticesSupported || !this.noticeBoard) return false;
+    const requestId=`notice-${++this.noticeSequence}`;
+    this.noticePending=requestId; this.noticeResult=null;
+    this.send({type:'notice_post',board:this.noticeBoard,text,requestId}); return true;
+  }
+  closeNotices(board: string) { if (this.noticeBoard===board) { this.noticeBoard=''; this.noticePosts=[]; this.noticeResult=null; this.noticePending=''; } }
   requestAds() { this.send({ type: 'ads' }); }
   requestKioskOwners() { const now = Date.now(); if (this.authenticated && now - this.kioskOwnersRequested >= 5000) { this.kioskOwnersRequested = now; this.send({ type: 'kiosk_owners' }); } }
   sendAd(id: string, text: string, tag: string) { this.send({ type: 'ad', id, text: text.slice(0, 120), tag }); }
@@ -841,8 +1089,11 @@ export class NetClient {
   others() { return [...this.players.values()].filter((p) => p.id !== this.id); }
   close() {
     this.want = false; this.dead = true;
+    if (this.storageListening) { window.removeEventListener('storage', this.storageChanged); this.storageListening=false; }
     this.resetOfflineVehicles();
-    window.clearTimeout(this.retryTimer); window.clearTimeout(this.connectTimer);
+    window.clearTimeout(this.retryTimer); window.clearTimeout(this.connectTimer); window.clearTimeout(this.bankRecoveryTimer);
+    // Do not delete pending journal entries: a new session must recover them.
+    for (const job of this.bankJobs) { job.resolve?.({ok:false,error:'recovery_required'}); job.resolve=undefined; }
     const ws = this.ws; this.ws = null; this.id = null; this.status = 'offline'; this.authenticated = false; this.lastSaveMoney = NaN;
     try { ws?.close(); } catch { /* */ }
     this.players.clear();

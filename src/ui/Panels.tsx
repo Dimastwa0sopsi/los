@@ -18,6 +18,8 @@ import { TRUNK_CAPACITY, trunkCount } from '../game/trunk';
 import { dealerVehicles, dealerCategories, filterDealerVehicles, type DealerCategory } from '../game/dealerFilter';
 import { DOCUMENT_PRICES } from '../game/documents';
 import {CAT_GUIDE_TOPICS} from '../game/spawnCatGuide';
+import { BankPanel } from './BankPanel';
+import { NoticePanel } from './NoticePanel';
 
 const $ = (n: number) => '$' + Math.round(n).toLocaleString('ru');
 
@@ -150,6 +152,13 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
         </div>)}</div>
       </Modal>;
     }
+    case 'fines': return <Modal title="Мэрия · штрафы камер" onClose={close}>
+      {!(s.cameraFines?.length) && <p>Неоплаченных штрафов нет.</p>}
+      <div className="lg-list">{(s.cameraFines ?? []).map(f => <div className="lg-row wrap" key={f.id}>
+        <div className="flex-1"><b>{f.reason === 'speed' ? 'Превышение скорости' : 'Распознано лицо: нет номеров'}</b><small>{f.speed} км/ч · ограничение {f.limit} · {new Date(f.time).toLocaleString('ru')}</small></div>
+        <button className="lg-btn sm" onClick={wrap(() => g.payCameraFine(f.id))}>Оплатить {$(f.amount)}</button>
+      </div>)}</div>
+    </Modal>;
     case 'police': {
       const insured = Date.now() < (s.insuredUntil ?? 0);
       return (<Modal title={panel.title} onClose={close}>
@@ -182,10 +191,7 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
       </Modal>);
     }
     case 'bank': {
-      return (<Modal title="Банк" onClose={close}>
-        <div className="lg-card"><b>Доход бизнесов</b><p>Накоплено: {$(s.kiosks.reduce((a, k) => a + k.acc, 0))}</p><button className="lg-btn" onClick={wrap(() => g.collectKiosks())}>Получить</button></div>
-        <p className="text-xs opacity-70 mt-2">Банк только хранит доход бизнесов.</p>
-      </Modal>);
+      return (<Modal title="🏦 Лос-Банк" onClose={close}><BankPanel g={g} /></Modal>);
     }
     case 'vadmin': {
       const houses = g.L.buildings.filter((b) => b.kind === 'vhouse' && b.village === panel.village);
@@ -203,6 +209,7 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
         <div className="lg-list">{g.truckOrders().map((o, i) => <div className="lg-row wrap" key={i}><span className="lg-ico">📦</span><div className="flex-1 min-w-[180px]"><b>{o.cargo} → {o.name}</b><small>{(o.dist / 1000).toFixed(1)} км по дорогам</small></div><b className="text-green-400 mr-2">{$(o.pay)}</b><button className="ui-btn sm main" onClick={() => g.takeTruckOrder(o)}>Взять</button></div>)}</div>}
       </Modal>);
     case 'info': return <Modal title={panel.title} onClose={close}><p>{panel.text}</p></Modal>;
+    case 'notices': return <NoticePanel g={g} board={panel.board} close={close} />;
     case 'phone': return <Tablet g={g} close={close} initial={panel.tab} />;
     case 'inventory': return <Modal title="🎒 Инвентарь" onClose={close} wide><InventoryGrid g={g} /></Modal>;
     case 'trunk': return <TrunkPanel g={g} uid={panel.uid} close={close} />;

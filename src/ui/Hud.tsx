@@ -1,3 +1,4 @@
+import { MobileIcon } from './MobileIcon';
 import { useEffect, useRef, useState } from 'react';
 import type { Game, HudState } from '../game/game';
 import { Modal } from './MenuScreens';
@@ -110,22 +111,24 @@ export function Hud({ g, hud, mobile, offlineWalk = false }: { g: Game; hud: Hud
     <div className={`hx ${mobile ? 'mob' : ''}`}>
       {/* мини-карта и показатели */}
       <div className="hx-map">
+        <div className="hx-map-top">
         <div className="hx-mini" onWheel={(e) => zoom(e.deltaY < 0 ? 1.15 : 0.87)}>
           <canvas ref={mini} onClick={() => g.openPanel({ type: 'map', mode: 'waypoint' })} />
           <div className="hx-mini-btns">
-            <button onClick={() => zoom(1.25)} aria-label="Приблизить">+</button>
-            <button onClick={() => zoom(0.8)} aria-label="Отдалить">−</button>
-            <button onClick={() => { g.settings.minimapRotate = !g.settings.minimapRotate; force((x) => x + 1); }} aria-label="Вращение">{g.settings.minimapRotate ? '⟳' : 'N'}</button>
+            <button onClick={() => zoom(1.25)} aria-label="Приблизить">{mobile ? <MobileIcon name="zoomIn" /> : "+"}</button>
+            <button onClick={() => zoom(0.8)} aria-label="Отдалить">{mobile ? <MobileIcon name="zoomOut" /> : "−"}</button>
+            <button onClick={() => { g.settings.minimapRotate = !g.settings.minimapRotate; force((x) => x + 1); }} aria-label="Вращение">{mobile ? <MobileIcon name={g.settings.minimapRotate ? 'reload' : 'compass'} /> : (g.settings.minimapRotate ? '⟳' : 'N')}</button>
           </div>
           <div className="hx-loc">{hud.location}</div>
         </div>
         {hud.nav && (
           <div className="hx-nav" onClick={() => g.openPanel({ type: 'map', mode: 'waypoint' })}>
-            <b>📍 {hud.nav.dist > 950 ? `${(hud.nav.dist / 1000).toFixed(1)} км` : `${hud.nav.dist} м`}</b>
-            <small>≈{hud.nav.eta} мин · в пути {hud.nav.min} мин · {hud.nav.done > 950 ? `${(hud.nav.done / 1000).toFixed(1)} км` : `${hud.nav.done} м`}</small>
-            <button onClick={(e) => { e.stopPropagation(); g.destination = null; g.gpsRoute = null; g.nav = null; force((x) => x + 1); }} title="Сбросить маршрут">✕</button>
+            <b>📍 {hud.nav.dist > 950 ? `${(hud.nav.dist / 1000).toFixed(1)} км` : `${hud.nav.dist} м`}{mobile && <small> · {hud.nav.eta} мин</small>}</b>
+            {!mobile && <small>≈{hud.nav.eta} мин · в пути {hud.nav.min} мин · {hud.nav.done > 950 ? `${(hud.nav.done / 1000).toFixed(1)} км` : `${hud.nav.done} м`}</small>}
+            <button onClick={(e) => { e.stopPropagation(); g.destination = null; g.gpsRoute = null; g.nav = null; force((x) => x + 1); }} title="Сбросить маршрут" aria-label="Сбросить маршрут">{mobile ? <MobileIcon name="close" /> : "✕"}</button>
           </div>
         )}
+        </div>
         {!offlineWalk && <div className="hx-stats">
           <Stat icon="❤" v={hud.health} color="#3ddc84" />
           <Stat icon="🍗" v={hud.food} color="#ffb547" />
@@ -140,10 +143,10 @@ export function Hud({ g, hud, mobile, offlineWalk = false }: { g: Game; hud: Hud
         {hud.gain > 0 && <div className="hx-gain" key={hud.gain}>+${hud.gain.toLocaleString('ru')}</div>}
         {hud.wanted > 0 && <div className="hx-wanted">{[0, 1, 2].map((i) => <span key={i} className={i < hud.wanted ? 'on' : ''}>★</span>)}</div>}
         {hud.chase && <div className={`hx-chase ${hud.chase.dist < 40 ? 'hot' : ''}`}>🚨 погоня · {hud.chase.n} · {hud.chase.dist} м</div>}
-        <div className="hx-weapon">
+        {!mobile && <div className="hx-weapon">
           {hud.gun ? <><span className="ic">🔫</span><span className="wn">{hud.gun.name}</span><b>{hud.gun.reloading ? '⟳' : hud.gun.mag}</b><small>/ {hud.gun.reserve} {hud.gun.ammoName}</small></> : <><span className="ic">{hud.blocking ? '🛡' : '👊'}</span><small>{hud.blocking ? 'блок' : 'кулаки'}</small></>}
           {hud.crouch && <span className="hx-chip">присед</span>}
-        </div>
+        </div>}
       </div>}
       {/* левый верх: онлайн, работа */}
       <div className="hx-tl">
@@ -153,7 +156,7 @@ export function Hud({ g, hud, mobile, offlineWalk = false }: { g: Game; hud: Hud
           {g.voice.micOn && g.voice.micLevel===null && <small>Уровень микрофона недоступен</small>}
           <small>{g.voice.connectionStatus}</small>
         </div>}
-        {hud.online && <div className={`hx-online ${hud.online.status}`}><i /><b>{hud.online.nick}</b><small>{STATUS[hud.online.status] ?? hud.online.status} · {hud.online.players} игр.</small></div>}
+        {hud.online && !mobile && <div className={`hx-online ${hud.online.status}`}><i /><b>{hud.online.nick}</b><small>{STATUS[hud.online.status] ?? hud.online.status} · {hud.online.players} игр.</small></div>}
         {hud.quest && <div className="hx-task quest">📜 {hud.quest}</div>}
         {hud.job && <div className="hx-task">💼 {hud.job}</div>}
         {hud.rental && <div className="hx-task">🛴 Аренда: {hud.rental.min} мин · ${hud.rental.cost}</div>}
@@ -178,7 +181,7 @@ export function Hud({ g, hud, mobile, offlineWalk = false }: { g: Game; hud: Hud
         <div className={`hx-cross ${hud.gun.aiming ? 'aim' : ''} ${hud.hitMarker ? 'hit' : ''}`} style={{ ['--gap' as string]: `${Math.round(4 + hud.gun.spread * 260)}px` }}>
           <i className="t" /><i className="b" /><i className="l" /><i className="r" /><em />
           {hud.gun.reloading && <span>перезарядка…</span>}
-          {!hud.gun.reloading && hud.gun.mag === 0 && <span>{hud.gun.reserve ? 'G — перезарядить' : 'нет патронов'}</span>}
+          {!hud.gun.reloading && hud.gun.mag === 0 && <span>{hud.gun.reserve ? (mobile ? '⟳ — перезарядить' : 'G — перезарядить') : 'нет патронов'}</span>}
         </div>
       )}
       {!hud.gun && hud.hitMarker && <div className="hx-cross hit fist"><em /></div>}
@@ -219,7 +222,18 @@ export function MapCanvas({ g, mode, onDone, height }: { g: Game; mode: 'waypoin
   const [, f] = useState(0);
   const [query, setQuery] = useState('');
   const places = searchPlaces(g.L.buildings, query, g.playerWorldPos(), 8, g.online);
-  const drag = useRef<{ moved: number; pts: Map<number, { x: number; y: number }> } | null>(null);
+  const drag = useRef<{ moved: number; multi: boolean; pts: Map<number, { x: number; y: number }> } | null>(null);
+  useEffect(() => {
+    const reset = () => { drag.current = null; };
+    const hidden = () => { if (document.hidden) reset(); };
+    // If capture was unavailable, a release outside the canvas must cancel,
+    // not leave a stale finger or create a destination at that location.
+    const outside = (e: PointerEvent) => { if (drag.current?.pts.has(e.pointerId) && e.target !== cv.current) reset(); };
+    window.addEventListener('blur', reset); window.addEventListener('pagehide', reset);
+    window.addEventListener('pointerup', outside); window.addEventListener('pointercancel', outside);
+    document.addEventListener('visibilitychange', hidden);
+    return () => { window.removeEventListener('blur', reset); window.removeEventListener('pagehide', reset); window.removeEventListener('pointerup', outside); window.removeEventListener('pointercancel', outside); document.removeEventListener('visibilitychange', hidden); };
+  }, []);
   useEffect(() => {
     const c = cv.current!; let timer = 0; let alive = true;
     const draw = () => {
@@ -234,27 +248,44 @@ export function MapCanvas({ g, mode, onDone, height }: { g: Game; mode: 'waypoin
     return () => { alive = false; clearTimeout(timer); };
   }, [g]);
   const worldAt = (cx: number, cy: number) => {
-    const r = cv.current!.getBoundingClientRect();
+    const r = cv.current?.getBoundingClientRect();
+    if (!r || ![r.left, r.top, r.width, r.height, cx, cy].every(Number.isFinite) || r.width <= 0 || r.height <= 0) return null;
     return toWorld({ cx: view.current.cx, cz: view.current.cz, scale: view.current.scale, rot: 0, ox: r.width / 2, oy: r.height / 2 }, cx - r.left, cy - r.top);
   };
-  const zoomBy = (k: number) => { view.current.scale = Math.max(0.12, Math.min(5, view.current.scale * k)); f((x) => x + 1); };
+  const zoomBy = (k: number) => { if (!Number.isFinite(k) || k <= 0) return; view.current.scale = Math.max(0.12, Math.min(5, view.current.scale * k)); f((x) => x + 1); };
   return (
     <div className="hx-bigmap" style={height ? { height } : undefined}>
       <canvas ref={cv}
         onWheel={(e) => zoomBy(e.deltaY < 0 ? 1.2 : 0.83)}
-        onPointerDown={(e) => { (e.target as HTMLElement).setPointerCapture(e.pointerId); if (!drag.current) drag.current = { moved: 0, pts: new Map() }; drag.current.pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); }}
+        onPointerDown={(e) => {
+          if ((e.pointerType === 'mouse' && e.button !== 0) || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+          if (!drag.current) drag.current = { moved: 0, multi: false, pts: new Map() };
+          const d = drag.current;
+          if (d.pts.size >= 2 && !d.pts.has(e.pointerId)) return;
+          if (d.pts.size && !d.pts.has(e.pointerId)) d.multi = true;
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* release/cancel still works on the canvas */ }
+          d.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        }}
         onPointerMove={(e) => {
-          const d = drag.current; if (!d || !d.pts.has(e.pointerId)) return;
+          const d = drag.current; if (!d || !d.pts.has(e.pointerId) || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
           const prev = d.pts.get(e.pointerId)!;
-          if (d.pts.size >= 2) {
+          if (d.pts.size === 2) {
             const other = [...d.pts.entries()].find(([id]) => id !== e.pointerId)![1];
             const before = Math.hypot(prev.x - other.x, prev.y - other.y), after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
-            if (before > 10) zoomBy(after / before); d.moved += 10;
+            if (before > 10 && after > 0) zoomBy(after / before); d.moved += 10;
           } else { view.current.cx -= (e.clientX - prev.x) / view.current.scale; view.current.cz -= (e.clientY - prev.y) / view.current.scale; d.moved += Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y); }
           d.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
         }}
-        onPointerUp={(e) => { const d = drag.current; if (!d) return; d.pts.delete(e.pointerId); if (d.pts.size === 0) { if (d.moved < 8) { const w = worldAt(e.clientX, e.clientY); g.mapClick(w.x, w.z, mode); onDone?.(); } drag.current = null; } }}
-        onPointerCancel={() => { drag.current = null; }}
+        onPointerUp={(e) => {
+          const d = drag.current; if (!d || !d.pts.has(e.pointerId)) return;
+          d.pts.delete(e.pointerId);
+          if (d.pts.size === 0) {
+            if (!d.multi && d.moved < 8) { const w = worldAt(e.clientX, e.clientY); if (w) { g.mapClick(w.x, w.z, mode); onDone?.(); } }
+            drag.current = null;
+          }
+        }}
+        onPointerCancel={(e) => { if (drag.current?.pts.has(e.pointerId)) drag.current = null; }}
+        onLostPointerCapture={(e) => { if (drag.current?.pts.has(e.pointerId)) drag.current = null; }}
       />
       <div className="hx-map-search" onPointerDown={e => e.stopPropagation()}>
         <input aria-label="Поиск места" value={query} maxLength={100} placeholder="Поиск: автосервис, мэрия…" onChange={e => setQuery(e.target.value)} onKeyDown={e => e.stopPropagation()} />

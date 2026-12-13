@@ -2,13 +2,14 @@
 const fs = require('fs'), path = require('path'), os = require('os'), { spawn } = require('child_process'), assert = require('assert');
 const WebSocket = require('ws');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'los-accounts-'));
-for (const f of ['server.js', 'ads.cjs', 'moderation.cjs', 'account-auth.cjs', 'account-store.cjs', 'account-revisions.cjs', 'auction-store.cjs', 'business-owners.cjs', 'radio-sync.cjs', 'hamster-spawn.cjs', 'hamster-world.cjs', 'vehicle-side-text.cjs', 'offline-vehicles.cjs', 'parked-vehicles-lab.cjs', 'vehicle-visual-catalogue.cjs', 'vehicle-visual-catalogue.json']) fs.copyFileSync(path.join(__dirname, '../server', f), path.join(dir, f));
+for (const f of ['server.js', 'ads.cjs', 'notices.cjs', 'moderation.cjs', 'account-auth.cjs', 'account-store.cjs', 'account-revisions.cjs', 'bank-store.cjs', 'auction-store.cjs', 'business-owners.cjs', 'radio-sync.cjs', 'hamster-spawn.cjs', 'hamster-world.cjs', 'vehicle-side-text.cjs', 'offline-vehicles.cjs', 'parked-vehicles-lab.cjs', 'vehicle-visual-catalogue.cjs', 'vehicle-visual-catalogue.json']) fs.copyFileSync(path.join(__dirname, '../server', f), path.join(dir, f));
 fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}');
 const db = path.join(dir, 'db.sqlite');
 const port = 23000 + Math.floor(Math.random() * 20000);
 let proc;
 const start = () => new Promise((resolve, reject) => {
-  proc = spawn(process.execPath, [path.join(dir, 'server.js')], { env: { ...process.env, PORT: String(port), DB_FILE: db, ADMIN_TOKEN: 'test-admin-token' } });
+  const nodePath = [process.env.LOS_TEST_NODE_MODULES, path.join(__dirname, '../node_modules'), process.env.NODE_PATH].filter(Boolean).join(path.delimiter);
+  proc = spawn(process.execPath, [path.join(dir, 'server.js')], { env: { ...process.env, NODE_PATH: nodePath, PORT: String(port), DB_FILE: db, ADMIN_TOKEN: 'test-admin-token' } });
   let logs = ''; proc.stdout.on('data', d => { logs += d; if (logs.includes('Los-Gorod server on')) resolve(); });
   proc.stderr.on('data', d => logs += d); proc.on('exit', code => { if (code) reject(new Error(logs)); });
   setTimeout(() => reject(new Error('server startup timeout: ' + logs)), 10000).unref();
@@ -84,8 +85,43 @@ async function auth(name, mode, password, backup) { const c = client(); assert.e
   rp.send({type:'account_save',state:rs,revision:0,saveId:rid}); assert((await rp.next('account_saved')).ok);
   assert((await admin('money_set_1m',{name:'ReplayUser'})).ok); await rp.next('adm');
   rp.send({type:'account_save',state:rs,revision:0,saveId:rid}); assert((await rp.next('account_saved')).replay);
+  rp.send({type:'account_save',state:rs,revision:1,cashEpoch:0,saveId:'fresh-stale-after-admin-01'});
+  assert.equal((await rp.next('account_saved')).error,'cash_changed');
   const rp2 = await auth('replayuser','login','replay-user-password'); const rpLogin=await rp2.next('login_success');
-  assert.equal(rpLogin.player.money,1000000); assert.equal(rpLogin.accountState.money,8000); rp2.ws.close();
+  assert.equal(rpLogin.player.money,1000000); assert.equal(rpLogin.accountState.money,8000);
+  // A legacy client may reconnect retaining the stale in-memory wallet. Never
+  // treat the new connection's epoch as proof that its snapshot is fresh.
+  rp2.send({type:'account_save',state:rs,revision:1,saveId:'legacy-reconnected-stale-1'});
+  assert.equal((await rp2.next('account_saved')).error,'upgrade_required');
+  assert.match((await rp2.next('chat')).text,/обновите игру/i,'older clients receive an actionable message');
+  rp2.send({type:'account_save',state:{...rs,money:1000000},revision:1,cashEpoch:rpLogin.cashEpoch,saveId:'updated-reconnected-save-1'});
+  assert((await rp2.next('account_saved')).ok);
+  const closed=new Promise(resolve=>rp2.ws.once('close',resolve));rp2.ws.close();await closed;
+  let stillOnline=true;
+  for(let i=0;i<50&&stillOnline;i++){
+    stillOnline=(await (await adminReq('test-admin-token')).json()).online.includes('ReplayUser');
+    if(stillOnline)await new Promise(resolve=>setTimeout(resolve,20));
+  }
+  assert(!stillOnline,'server has completed the offline transition');
+  // The actual panel uses a custom additive action, not a preset. Its value
+  // must survive the older saved snapshot and a stale in-flight save.
+  assert((await admin('money_give',{name:'ReplayUser',amount:100000000,mode:'add'})).ok,'admin may give money offline');
+  const rp3=await auth('ReplayUser','login','replay-user-password'),offlineLogin=await rp3.next('login_success');
+  assert.equal(offlineLogin.player.money,101000000);assert.equal(offlineLogin.accountState.money,1000000);
+  rp3.send({type:'account_save',state:{...rs,money:1000000},revision:2,cashEpoch:rpLogin.cashEpoch,saveId:'offline-change-stale-save'});
+  assert.equal((await rp3.next('account_saved')).error,'cash_changed');
+  rp3.send({type:'account_save',state:{...rs,money:101000000},revision:2,cashEpoch:offlineLogin.cashEpoch,saveId:'offline-change-current-save'});
+  assert((await rp3.next('account_saved')).ok);
+  // Keep compatibility with the server's existing preset to set exactly zero.
+  assert((await admin('money_set_0',{name:'ReplayUser'})).ok,'legacy zero preset remains valid');
+  assert.equal((await rp3.next('adm')).money,0);
+  const closed3=new Promise(resolve=>rp3.ws.once('close',resolve));rp3.ws.close();await closed3;
+  const rp4=await auth('ReplayUser','login','replay-user-password'),zeroLogin=await rp4.next('login_success');
+  assert.equal(zeroLogin.player.money,0);assert.equal(zeroLogin.accountState.money,101000000);
+  rp4.send({type:'account_save',state:{...rs,money:101000000},revision:3,cashEpoch:offlineLogin.cashEpoch,saveId:'zero-change-stale-save'});
+  assert.equal((await rp4.next('account_saved')).error,'cash_changed');
+  rp4.send({type:'account_save',state:{...rs,money:0},revision:3,cashEpoch:zeroLogin.cashEpoch,saveId:'zero-change-current-save'});
+  assert((await rp4.next('account_saved')).ok);rp4.ws.close();
   let r = await admin('mute', {minutes:30}); assert(r.ok); b.send({type:'chat',text:'привет'}); assert.match((await b.next('chat')).text, /запрещён/);
   b.send({type:'chat',text:'§LGMдействие'}); assert.match((await b.next('chat')).text, /запрещён/);
   r = await admin('warn', {minutes:30}); assert(r.ok);

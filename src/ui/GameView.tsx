@@ -4,6 +4,7 @@ import { type Settings, resolveMobile } from '../game/config';
 import { Hud, BigMap } from './Hud';
 import { GamePanel } from './Panels';
 import { MobileControls } from './MobileControls';
+import { MobileCameraLook } from './MobileCameraLook';
 import { OnlineJoin, ServerDownModal, type JoinLaunch } from './OnlineJoin';
 import { OfflineWalkBar, OfflineWalkLogin } from './OfflineWalk';
 import { watchGameServer, type ServerAvailability } from '../game/serverAvailability';
@@ -164,7 +165,7 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
       {game && hud && phase === 'play' && hud.camera && !panel && <CameraOverlay g={game} mode={hud.camera.mode} />}
       {hud && hud.flash > 0 && <div className="cam-flash" />}
       {game && hud && phase === 'play' && mobile && !panel && !walkLogin && !hud.camera && <MobileControls g={game} hud={hud} />}
-      {game && hud && phase === 'play' && mobile && !panel && hud.camera && <div className="lg-touch"><div className="lg-look" style={{ left: 0 }} onPointerDown={(e) => { (e.target as HTMLElement).setPointerCapture(e.pointerId); (e.target as HTMLElement).dataset.x = String(e.clientX); (e.target as HTMLElement).dataset.y = String(e.clientY); }} onPointerMove={(e) => { const t = e.target as HTMLElement; if (!t.dataset.x) return; game.input.lookDX += e.clientX - +t.dataset.x; game.input.lookDY += e.clientY - +(t.dataset.y ?? 0); t.dataset.x = String(e.clientX); t.dataset.y = String(e.clientY); }} onPointerUp={(e) => { delete (e.target as HTMLElement).dataset.x; }} /></div>}
+      {game && hud && phase === 'play' && mobile && !panel && hud.camera && <MobileCameraLook g={game} />}
       {game && hud && phase === 'play' && !hud.editor && mode !== 'walk' && <ChatBox g={game} mobile={mobile} online={!!hud.online} />}
       {mode === 'walk' && phase === 'play' && !panel && !walkLogin && <OfflineWalkBar status={walkStatus} checking={walkChecking} configured={walkConfigured}
         onCheck={() => { monitor.current?.check(); }}
@@ -203,11 +204,12 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
           text={netErr || undefined}
           warning={game?.online ? 'После потери связи сохраняется только подтверждённый сервером прогресс.' : undefined}
           onMenu={() => { setNetErr(null); if (mode === 'online') onExit(); else game?.fallbackOffline(); }}
-          retryLabel={netErr && !game?.online ? '🔑 Изменить данные входа' : undefined}
+          retryLabel={game?.net?.saveConflict ? '🔄 Перезагрузить для восстановления' : netErr && !game?.online ? '🔑 Изменить данные входа' : undefined}
           onRetry={game?.net ? () => {
+            if (game.net?.saveConflict) { window.location.reload(); return; }
             setNetErr(null);
             if (netErr && !game.online) { game.cancelPendingOnline(); game.openPanel({ type: 'onlineJoin' }); }
-            else { game.input.enabled = true; game.input.releaseAll(); game.net?.retryLogin(); }
+            else { game.input.enabled = !game.bankBusy && !game.panel; game.input.releaseAll(); game.net?.retryLogin(); }
           } : undefined}
           onWalk={mode === 'online' ? () => {
             if (game?.online && !window.confirm('Неподтверждённый онлайн-прогресс может потеряться. Начать отдельную офлайн-прогулку?')) return;

@@ -5,6 +5,7 @@ import { type Look, SKINS, HAIR_COLORS, CLOTH_COLORS, EYE_COLORS, FACE_SHAPES, E
 import { CELL, ROAD_W, SIDEWALK, N, RNG, clamp, angleDiff } from './config';
 import type { WorldLayout } from './worldgen';
 import type { Collision } from './collision';
+import { BeachNavigation, type BeachPoint } from './beachNavigation';
 
 /** Obstacles intersecting the walking body, excluding low steps and ceilings. */
 export function pedestrianObstacle(col: Collision, x: number, z: number, y: number) {
@@ -12,7 +13,34 @@ export function pedestrianObstacle(col: Collision, x: number, z: number, y: numb
 }
 
 export type PedKind = 'city' | 'village' | 'beach' | 'park' | 'static' | 'vendor' | 'puppet';
+interface BeachPedRoute {
+  exit: BeachPoint;
+  /** A hidden visitor waits before walking back in; undefined means not waiting. */
+  arrivalDelay?: number;
+  waypoints?: BeachPoint[];
+  goalX?: number; goalZ?: number;
+  /** Last position adopted from a previous owner, used for a bounded edge margin. */
+  transferAnchor?: BeachPoint;
+  retry: number; best: number; stalled: number;
+}
 export const POSE_CODES: Pose[] = ['idle', 'walk', 'run', 'lie', 'swim', 'shoot', 'dead', 'guard', 'jab', 'cross', 'hook', 'block', 'flinch', 'knock', 'sitbench', 'punch'];
+/** Local Manhattan radius used both to select an owner and send their peds. */
+export const NPC_OWNERSHIP_RADIUS = 200;
+/** Non-city NPCs normally simulate to this distance, beyond the render range. */
+export const NPC_SIMULATION_RADIUS = 220;
+/** Margin outside a beach visitor's maximum render distance for other players. */
+export const BEACH_OBSERVER_RADIUS = 150;
+/** Bounds for the beach-only, constant-heading vehicle steering hint. */
+export const BEACH_VEHICLE_LOOKAHEAD_SECONDS = 2.5;
+export const BEACH_VEHICLE_LOOKAHEAD_DISTANCE = 25;
+/** Bound cosmetic relay traffic while allowing a full beach and city crowd. */
+export const PED_SNAPSHOT_LIMIT = 64;
+// An omitted snapshot may race the new owner's next frame. Only retain a
+// recently observed source just outside the boundary, and never indefinitely.
+const BEACH_HANDOVER_GRACE_MS = 750;
+const BEACH_HANDOVER_FRESH_MS = 1000;
+const BEACH_HANDOVER_EDGE_MARGIN = NPC_SIMULATION_RADIUS - NPC_OWNERSHIP_RADIUS;
+interface BeachOutsideObservation { seed:number; distance:number }
 export interface Ped {
   char: Character; kind: PedKind; x: number; z: number; y: number; a: number; speed: number;
   state: 'walk' | 'idle' | 'flee' | 'fight' | 'down' | 'lie' | 'swim' | 'leave' | 'gone' | 'stand' | 'hands' | 'knocked' | 'dance';
@@ -22,6 +50,7 @@ export interface Ped {
   bi: number; bj: number; corner: number; crossing: boolean; waitAxisEW: boolean | null; crossNode: number;
   // деревня/пляж
   homeX: number; homeZ: number; spot: number; lineA?: { x: number; z: number }; lineB?: { x: number; z: number };
+  beachRoute?: BeachPedRoute;
   /** парк: центр парка и его границы — гуляем только внутри */
   park?: { cx: number; cz: number; r: number };
   attackCd: number; role?: string; brave: boolean; active: boolean;
@@ -29,11 +58,31 @@ export interface Ped {
   steerSide?: number; steerT?: number; steerA?: number; stuckT?: number;
   /** запас «испуга»: пока > 0, повторно не пугаем */
   scareT?: number;
-  foe?: number; hitByMe?: number; dropped?: boolean; seed: number; uid: number; lastPose: Pose; lastPh: number; owner?: number; netT?: number; netPose?: number; netPh?: number; tx2?: number; tz2?: number; ta?: number;
+  foe?: number; hitByMe?: number; dropped?: boolean; seed: number; uid: number; lastPose: Pose; lastPh: number; owner?: number; netT?: number; netPose?: number; netPh?: number; netKind?: number; tx2?: number; tz2?: number; ta?: number;
 }
 
 export type PedVehicleMotion = {x:number; y?:number; z:number; heading:number; speed:number};
 export type PedVehicle = {x:number; y?:number; z:number; height?:number; speed:number; r:number; heading?:number; length?:number; width?:number; mine?:boolean; previous?:PedVehicleMotion; canHit?:boolean};
+export interface PedestrianContext {
+  px: number; pz: number; py: number; playerVisible: boolean;
+  otherPlayers?: readonly {x:number; y?:number; z:number}[];
+  /** Street observers, including players in vehicles, for off-screen transitions. */
+  observers?: readonly {x:number; z:number}[];
+  /** Authenticated local ID, used for best-effort beach ownership handover. */
+  ownerId?: number;
+  /** Reject a source already known to have disconnected or entered an interior. */
+  isOutdoorOwner?: (id:number) => boolean;
+  /** Lowest-ID outdoor peer currently suppressing this point, if known. */
+  beachYieldOwner?: (x:number, z:number) => number | undefined;
+  lightState: (node: number, ew: boolean) => string;
+  hitPlayer: (dmg: number, fx: number, fz: number, heavy: boolean) => boolean;
+  foePos?: (id: number) => { x: number; z: number } | null;
+  suppress?: (x: number, z: number) => boolean;
+  hitFoe?: (id: number, dmg: number, fx: number, fz: number, heavy: boolean) => void;
+  inside: boolean; viewDist: number;
+  obstacles: (x: number, z: number, y: number) => boolean;
+  vehicles: PedVehicle[];
+}
 /** Local movement only: ignore teleports and data without trustworthy geometry. */
 export function pedestrianVehicleHit(p: {x:number;y:number;z:number}, v: PedVehicle, dt: number) {
   // Interpolated network copies are useful for avoidance, but cannot prove
@@ -84,7 +133,7 @@ export function randomLook(swim = false, seed?: number): Look {
     gender: f ? 'f' : 'm', skin: r.pick(SKINS), hair: f ? r.pick(['long', 'bob', 'ponytail', 'bun']) : r.pick(['short', 'buzz', 'side', 'bald', 'short']),
     hairColor: r.pick(HAIR_COLORS.slice(0, 6)), top: swim ? 'swim' : f && r.chance(0.25) ? 'dress' : r.pick(['tshirt', 'hoodie', 'shirt', 'suit', 'tank']),
     topColor: r.pick(CLOTH_COLORS), bottom: swim ? (f ? 'swim' : 'shorts') : f && r.chance(0.3) ? 'skirt' : r.pick(['jeans', 'trousers', 'shorts']),
-    bottomColor: r.pick(CLOTH_COLORS), shoes: r.pick(['#111', '#fff', '#78350f', '#1e3a8a']), eyes: r.pick(EYE_COLORS),
+    bottomColor: r.pick(CLOTH_COLORS), shoes: r.pick(swim ? ['@barefoot'] : ['#111', '#fff', '#78350f', '#1e3a8a']), eyes: r.pick(EYE_COLORS),
     face: r.pick(FACE_SHAPES).id, eyeShape: r.pick(EYE_SHAPES).id, cheeks: r.pick(CHEEKS).id,
     lashes: f ? r.pick(['none', 'soft', 'long', 'dramatic', 'lower']) : 'none',
     marks: r.chance(0.35) ? r.pick(FACE_MARKS).id : 'none',
@@ -126,6 +175,17 @@ export class PedSystem {
   // Отдельный генератор позиций: раскладка отдыхающих меняется при каждом запуске,
   // но не меняет фиксированные идентификаторы NPC или геометрию мира.
   private beachRandom = new RNG(Math.floor(Math.random() * 0x100000000));
+  private beachNavigation?: BeachNavigation;
+  // Only sources observed outside our ownership area are eligible for a
+  // best-effort handover; this avoids reviving a late, stale snapshot when a
+  // new client joins an area we already own.
+  private beachSeenOutside = new Map<string, BeachOutsideObservation>();
+  // Detached, invisible models awaiting at most one brief ownership race.
+  private beachPending = new Map<string, {source:Ped; missingAt:number; observed:BeachOutsideObservation}>();
+  private beachClaims = new Map<string, {x:number; z:number; seed:number; time:number; missingAt?:number}>();
+  // Rebuilt each tick; hints never create NPCs and only describe suppressed
+  // local departures already omitted from the normal cosmetic snapshot.
+  private beachYields: {ped:Ped; to:number}[] = [];
   constructor(L: WorldLayout) { this.L = L; }
   private uidN = 0;
   private make(kind: PedKind, look?: Look, seed?: number): Ped {
@@ -178,20 +238,71 @@ export class PedSystem {
         p.y = 0.17;
       }
     }
-    // пляж: много отдыхающих
-    const b = this.L.beach;
+    // Пляжные точки каждый запуск другие, но не внутри коллайдера или друг друга.
+    // Доступность выхода проверяется по той же статической геометрии, что и маршрут.
+    const b = this.L.beach, nav = this.beachNavigation = new BeachNavigation(this.L);
+    const homes: BeachPoint[] = [], exits: BeachPoint[] = [];
     for (let k = 0; k < 26; k++) {
-      const p = this.make('beach');
       const mode = k % 4; // 0 лежит, 1 стоит, 2 гуляет, 3 плавает
       const br = this.beachRandom;
-      p.homeZ = b.z0 + 18 + br.next() * (b.z1 - b.z0 - 36);
-      const bank = this.L.river.center(p.homeZ) + this.L.river.half;
-      // Вода и песок привязаны к фактической изогнутой линии берега.
-      p.homeX = mode === 3 ? bank - 12 - br.next() * 12 : bank + 10 + br.next() * Math.max(1, b.x1 - bank - 25);
-      p.spot = mode; p.x = p.homeX; p.z = p.homeZ; p.a = br.next() * Math.PI * 2;
-      p.state = mode === 0 ? 'lie' : mode === 1 ? 'stand' : mode === 3 ? 'swim' : 'walk';
-      p.tx = p.homeX; p.tz = p.homeZ + (mode === 3 ? 5 : 30); p.speed = 1.0;
+      // Несколько разнесённых точек на променаде у центрального прохода.
+      const desiredExit = { x: b.x1 + 4 + (k % 2) * 3, z: 468 + Math.floor(k / 2) * 2 };
+      const exit = nav.nearby(desiredExit, q => q.x > b.x1 && q.x < b.x1 + 16 && q.z > 460 && q.z < 500 &&
+        exits.every(e => Math.hypot(e.x - q.x, e.z - q.z) >= 1.5));
+      if (!exit) continue; // не создавать персонажа в занятом проходе
+      const valid = (q: BeachPoint) => {
+        const depth = this.L.river.depth(q.x, q.z);
+        return (mode === 3 ? depth >= 0.55 : depth === 0) && nav.free(q) &&
+          Math.hypot(q.x - playerX, q.z - playerZ) >= 1.2 &&
+          homes.every(h => Math.hypot(h.x - q.x, h.z - q.z) >= 2) && !!nav.route(q, exit);
+      };
+      let home: BeachPoint | null = null;
+      for (let tries = 0; tries < 80 && !home; tries++) {
+        const z = b.z0 + 18 + br.next() * (b.z1 - b.z0 - 36);
+        const bank = this.L.river.center(z) + this.L.river.half;
+        const x = mode === 3 ? bank - 12 - br.next() * 12 : bank + 10 + br.next() * Math.max(1, b.x1 - bank - 25);
+        const q = { x, z }; if (valid(q)) home = q;
+      }
+      // Bounded fallback for an unusually unlucky random sequence.
+      for (let z = b.z0 + 18; z <= b.z1 - 18 && !home; z += 3) {
+        const bank = this.L.river.center(z) + this.L.river.half;
+        for (const offset of mode === 3 ? [-12, -16, -20, -24] : [10, 14, 18, 22, 26]) {
+          const q = { x: bank + offset, z };
+          if (q.x < b.x1 - 8 && valid(q)) { home = q; break; }
+        }
+      }
+      if (!home) continue;
+      exits.push(exit); homes.push(home);
+      const p = this.make('beach');
+      p.homeX = p.x = home.x; p.homeZ = p.z = home.z; p.a = br.next() * Math.PI * 2;
+      p.spot = mode; p.speed = 1.0;
+      p.beachRoute = { exit, retry: 0, best: Infinity, stalled: 0 };
+      this.beachActivity(p);
     }
+  }
+  /** Restore the visitor's day activity after a completed return. */
+  private beachActivity(p: Ped) {
+    p.timer = 0;
+    p.state = p.spot === 0 ? 'lie' : p.spot === 1 ? 'stand' : p.spot === 3 ? 'swim' : 'walk';
+    if (p.state === 'walk' || p.state === 'swim') this.beachNextTarget(p, 1);
+    else { p.tx = p.homeX; p.tz = p.homeZ; }
+    this.resetBeachRoute(p);
+  }
+  private resetBeachRoute(p: Ped) {
+    const route = p.beachRoute;
+    if (route) { route.waypoints = undefined; route.retry = 0; route.best = Infinity; route.stalled = 0; }
+    p.steerT = 0; p.steerA = undefined; p.stuckT = 0;
+  }
+  /** Keep the patrol parallel to the curved shoreline and off solid props. */
+  private beachNextTarget(p: Ped, direction: number) {
+    const b = this.L.beach, swimming = p.spot === 3;
+    const z = clamp(p.homeZ + direction * (swimming ? 5 : 25), b.z0 + 8, b.z1 - 8);
+    const offset = p.homeX - (this.L.river.center(p.homeZ) + this.L.river.half);
+    const q = { x: this.L.river.center(z) + this.L.river.half + offset, z };
+    const target = this.beachNavigation?.nearby(q, pt => pt.z > b.z0 && pt.z < b.z1 && pt.x < b.x1 - 6 &&
+      (swimming ? this.L.river.depth(pt.x, pt.z) >= 0.55 : this.L.river.depth(pt.x, pt.z) === 0));
+    p.tx = target?.x ?? p.homeX; p.tz = target?.z ?? p.homeZ;
+    this.resetBeachRoute(p);
   }
   /** новая точка прогулки в парке: кольцо, аллея или площадь у ракеты */
   parkTarget(p: Ped): { x: number; z: number } {
@@ -233,28 +344,202 @@ export class PedSystem {
       return;
     }
   }
-  /** дневной цикл пляжа */
+  /** Днём посетители возвращаются по отдельным точкам, ночью уходят. */
   setBeachDay(day: boolean) {
     if (day === this.dayBeach) return;
-    this.dayBeach = day;
-    for (const p of this.peds) if (p.kind === 'beach') {
-      if (!day) { p.state = 'leave'; p.tx = -165; p.tz = 480 + (rng.next() - 0.5) * 20; }
-      else { p.char.root.visible = true; p.x = -165; p.z = 480; p.state = 'walk'; p.tx = p.homeX; p.tz = p.homeZ; p.timer = -1; }
+    this.dayBeach = day; this.beachYields.length = 0;
+    let index = 0;
+    for (const p of this.peds) if (p.kind === 'beach' && p.beachRoute) {
+      const route = p.beachRoute;
+      // A previous night's handover must not extend a later day's snapshot.
+      route.transferAnchor = undefined;
+      if (!day) {
+        route.arrivalDelay = undefined;
+        if (p.state !== 'gone') { p.state = 'leave'; p.tx = route.exit.x; p.tz = route.exit.z; p.timer = 0; }
+      } else if (p.state === 'gone') {
+        // Никакой общей точки телепорта: появляемся постепенно и только в свободном месте.
+        route.arrivalDelay = index * 0.5;
+        p.active = false; p.char.root.visible = false;
+      } else {
+        // Если рассвет застал по дороге, разворачиваемся на месте.
+        p.state = 'walk'; p.tx = p.homeX; p.tz = p.homeZ; p.timer = -1;
+      }
+      this.resetBeachRoute(p);
+      index++;
     }
   }
-  update(dt: number, t: number, ctx: { px: number; pz: number; py: number; playerVisible: boolean; otherPlayers?: readonly {x:number;y?:number;z:number}[]; lightState: (node: number, ew: boolean) => string; hitPlayer: (dmg: number, fx: number, fz: number, heavy: boolean) => boolean; foePos?: (id: number) => { x: number; z: number } | null; suppress?: (x: number, z: number) => boolean; hitFoe?: (id: number, dmg: number, fx: number, fz: number, heavy: boolean) => void; inside: boolean; viewDist: number; obstacles: (x: number, z: number, y: number) => boolean; vehicles: PedVehicle[] }) {
+  /** Do not materialize an arriving visitor on a player, vehicle or NPC. */
+  private beachPointOccupied(p: Ped, ctx: PedestrianContext, point: BeachPoint, ignore?: Ped): boolean {
+    const { x, z } = point;
+    if (ctx.obstacles(x, z, p.y) || ctx.suppress?.(x, z)) return true;
+    if (ctx.playerVisible && samePedLevel(p.y, ctx.py, 1.8) && Math.hypot(x - ctx.px, z - ctx.pz) < 1.1) return true;
+    if (ctx.otherPlayers?.some(o => samePedLevel(p.y, o.y, 1.8) && Math.hypot(x - o.x, z - o.z) < 1.1)) return true;
+    for (const v of ctx.vehicles) {
+      if (!samePedLevel(p.y, v.y, v.height)) continue;
+      const dx = x - v.x, dz = z - v.z;
+      if (v.heading !== undefined && v.length !== undefined && v.width !== undefined) {
+        const fx = Math.sin(v.heading), fz = Math.cos(v.heading);
+        if (Math.abs(dx * fx + dz * fz) < v.length / 2 + 0.6 && Math.abs(dx * fz - dz * fx) < v.width / 2 + 0.6) return true;
+      } else if (Math.hypot(dx, dz) < v.r + 0.6) return true;
+    }
+    for (const other of this.peds) {
+      if (other === p || other === ignore || other.state === 'gone' || other.state === 'down' || other.state === 'knocked') continue;
+      if (this.onlineMode && other.kind !== 'puppet' && other.role !== 'police') continue;
+      if (other.kind === 'static' || (other.kind === 'puppet' && performance.now() - (other.netT ?? 0) >= 3000)) continue;
+      if (other.kind !== 'puppet' && ctx.suppress?.(other.x, other.z)) continue;
+      if (samePedLevel(p.y, other.kind === 'puppet' ? undefined : other.y, 1.8) && Math.hypot(x - other.x, z - other.z) < 1.1) return true;
+    }
+    return false;
+  }
+  private dropPendingBeach(key: string) {
+    const pending=this.beachPending.get(key);
+    if (pending) { pending.source.char.dispose(); this.beachPending.delete(key); }
+  }
+  private clearPendingBeach() {
+    for (const key of this.beachPending.keys()) this.dropPendingBeach(key);
+  }
+  private expirePendingBeach(now: number) {
+    for (const [key, pending] of this.beachPending)
+      if (now-pending.missingAt >= BEACH_HANDOVER_GRACE_MS || now-(pending.source.netT ?? 0) >= 3000) this.dropPendingBeach(key);
+  }
+  /**
+   * Continue a freshly observed outgoing beach NPC when this client becomes
+   * its lower-ID owner after already retiring its own visitors. This uses the
+   * existing cosmetic snapshot, not a server-authoritative transfer: stale or
+   * unavailable snapshots, occupied positions and full local pools are skipped.
+   */
+  private handoverBeachDepartures(ctx: PedestrianContext) {
+    const id = ctx.ownerId, now = performance.now();
+    if (!Number.isSafeInteger(id) || ctx.inside || this.onlineMode) {
+      this.beachSeenOutside.clear(); this.clearPendingBeach(); this.beachClaims.clear(); return;
+    }
+    this.expirePendingBeach(now);
+    for (const [key, claim] of this.beachClaims) {
+      if (now-claim.time >= 3000 || (claim.missingAt!==undefined && now-claim.missingAt>=BEACH_HANDOVER_GRACE_MS) ||
+          Math.abs(claim.x-ctx.px) + Math.abs(claim.z-ctx.pz) > NPC_OWNERSHIP_RADIUS ||
+          ctx.suppress?.(claim.x,claim.z)) this.beachClaims.delete(key);
+    }
+    if (this.dayBeach || !this.beachNavigation) { this.beachSeenOutside.clear(); this.clearPendingBeach(); return; }
+    for (const key of this.beachSeenOutside.keys()) if (!this.puppets.has(key)) this.beachSeenOutside.delete(key);
+    const b = this.L.beach;
+    const sources: [string,Ped][] = [...this.puppets, ...[...this.beachPending].map(([key,pending]):[string,Ped]=>[key,pending.source])];
+    for (const [key, source] of sources) {
+      const x=source.tx2, z=source.tz2, seed=source.seed, pose=source.netPose;
+      if (!Number.isSafeInteger(source.owner) || source.owner! <= id! || (ctx.isOutdoorOwner && !ctx.isOutdoorOwner(source.owner!)) ||
+          !Number.isSafeInteger(source.uid) || source.uid < 0 ||
+          source.netKind !== 2 || !Number.isSafeInteger(seed) || seed < 0 || seed > 1_000_000 ||
+          (pose !== POSE_CODES.indexOf('walk') && pose !== POSE_CODES.indexOf('swim')) ||
+          !Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(source.ta) || now-(source.netT ?? 0) >= 3000 ||
+          x! < b.x0-35 || x! > b.x1+20 || z! < b.z0-35 || z! > b.z1+35) {
+        this.beachSeenOutside.delete(key); this.dropPendingBeach(key); continue;
+      }
+      const pending=this.beachPending.get(key);
+      const distance = Math.abs(x!-ctx.px) + Math.abs(z!-ctx.pz);
+      if (distance > NPC_OWNERSHIP_RADIUS) {
+        if (!pending) this.beachSeenOutside.set(key,{seed,distance});
+        continue;
+      }
+      if ((pending?.observed ?? this.beachSeenOutside.get(key))?.seed !== seed || ctx.suppress?.(x!,z!)) continue;
+      const point={x:x!,z:z!};
+      // A different number of city peds gives each client different local UIDs.
+      // Pick a retired beach slot by route, never by the sender's UID.
+      const slots=this.peds.filter(p=>p.kind==='beach' && p.state==='gone' && !!p.beachRoute)
+        .sort((a,c)=>{
+          const swimBias = pose === POSE_CODES.indexOf('swim') ? Number(c.spot===3)-Number(a.spot===3) : 0;
+          return swimBias || Math.hypot(a.beachRoute!.exit.x-x!,a.beachRoute!.exit.z-z!) - Math.hypot(c.beachRoute!.exit.x-x!,c.beachRoute!.exit.z-z!);
+        });
+      for (const p of slots) {
+        if (this.beachPointOccupied(p,ctx,point,source)) continue;
+        const route=p.beachRoute!, path=this.beachNavigation.route(point,route.exit);
+        if (!path) continue;
+        p.x=x!; p.z=z!; p.a=source.ta!; p.seed=seed;
+        // Reuse the already-rendered network character instead of rebuilding
+        // many models in the same handover frame. Removing the source below
+        // disposes the retired slot's old character, not the transferred one.
+        const retired=p.char; p.char=source.char; source.char=retired;
+        p.state='leave'; p.timer=0; p.active=true; p.hp=100; p.foe=undefined;
+        p.stagger=0; p.atkT=0; p.atkKind=0; p.atkHit=false; p.blockT=0; p.knockT=0; p.combo=0;
+        p.hurtFlash=0; p.attackCd=0; p.scareT=0; p.hitByMe=undefined; p.dropped=false;
+        p.phase=Number.isFinite(source.netPh) ? source.netPh! : 0;
+        p.tx=route.exit.x; p.tz=route.exit.z; p.lastPose=POSE_CODES[pose!]; p.lastPh=p.phase;
+        route.arrivalDelay=undefined; this.resetBeachRoute(p);
+        route.transferAnchor=point;
+        route.goalX=p.tx; route.goalZ=p.tz; route.waypoints=path;
+        // Keep the source hidden locally while the other client learns about
+        // the new owner. It normally disappears on the next empty snapshot.
+        this.beachClaims.set(key,{x:x!,z:z!,seed,time:now});
+        this.beachSeenOutside.delete(key); this.puppets.delete(key);
+        if (pending) {
+          // The pending source was detached from the update list already; its
+          // swapped-in retired model still needs the normal disposal.
+          this.beachPending.delete(key); source.char.dispose();
+        } else this.removePed(source);
+        break;
+      }
+    }
+  }
+  update(dt: number, t: number, ctx: PedestrianContext) {
+    this.beachYields.length=0;
+    this.handoverBeachDepartures(ctx);
     for (const p of this.peds) {
-      if (p.state === 'gone') { p.char.root.visible = false; continue; }
+      const route = p.kind === 'beach' ? p.beachRoute : undefined;
+      let far = Math.abs(p.x - ctx.px) + Math.abs(p.z - ctx.pz);
+      const homeFar = route ? Math.abs(p.homeX - ctx.px) + Math.abs(p.homeZ - ctx.pz) : Infinity;
+      const observers = ctx.observers ?? ctx.otherPlayers ?? [];
+      const unseen = (x:number, z:number) =>
+        (ctx.inside || Math.abs(x-ctx.px) + Math.abs(z-ctx.pz) > Math.min(ctx.viewDist, 140) + 10) &&
+        observers.every(o => Math.abs(x-o.x) + Math.abs(z-o.z) > BEACH_OBSERVER_RADIUS);
+      // The arrival's entrance or current position can be visible even when
+      // its destination is not. Only fast-forward when all are unobserved.
+      const unobservedArrival = !!route && this.dayBeach &&
+        (p.state === 'gone' || (p.state === 'walk' && p.timer === -1)) &&
+        unseen(p.homeX,p.homeZ) && unseen(route.exit.x,route.exit.z) && (p.state === 'gone' || unseen(p.x,p.z));
+      // A distant lower-ID client may soon take ownership from somebody who is
+      // watching this departure. Keep its outdoor route moving instead of
+      // instantly discarding it and sending an empty snapshot on handover. If
+      // the client is indoors, retain the departure but don't simulate it there.
+      const watchedDeparture = !!route && !this.dayBeach && p.state === 'leave' &&
+        observers.some(o => Math.abs(p.x-o.x) + Math.abs(p.z-o.z) <= BEACH_OBSERVER_RADIUS);
+      if (route && !this.dayBeach && p.state === 'leave' && (ctx.inside || far > NPC_SIMULATION_RADIUS) && !watchedDeparture) {
+        // Без наблюдателей не симулируем весь далёкий путь, но ночь всё равно наступает.
+        p.state = 'gone'; p.active = false; p.char.root.visible = false;
+      }
+      if (route && this.dayBeach && p.state === 'gone' && route.arrivalDelay !== undefined) {
+        if (unobservedArrival && !this.beachPointOccupied(p, ctx, { x: p.homeX, z: p.homeZ })) {
+          // За пределами видимости можно сразу восстановить дневную сцену.
+          p.x = p.homeX; p.z = p.homeZ; route.arrivalDelay = undefined; this.beachActivity(p);
+          far = homeFar;
+        } else {
+          route.arrivalDelay -= Math.max(0, dt);
+          if (route.arrivalDelay > 0 || this.beachPointOccupied(p, ctx, route.exit)) { p.active = false; p.char.root.visible = false; continue; }
+          p.x = route.exit.x; p.z = route.exit.z; p.state = 'walk'; p.tx = p.homeX; p.tz = p.homeZ; p.timer = -1;
+          route.arrivalDelay = undefined; this.resetBeachRoute(p);
+          far = Math.abs(p.x - ctx.px) + Math.abs(p.z - ctx.pz);
+        }
+      }
+      if (route && this.dayBeach && p.state === 'walk' && p.timer === -1 && far > NPC_SIMULATION_RADIUS && unobservedArrival &&
+          !this.beachPointOccupied(p, ctx, { x: p.homeX, z: p.homeZ })) {
+        p.x = p.homeX; p.z = p.homeZ; this.beachActivity(p); far = homeFar;
+      }
+      if (p.state === 'gone') { p.active = false; p.char.root.visible = false; continue; }
       if (this.onlineMode && p.kind !== 'puppet' && p.role !== 'police') { p.active = false; p.char.root.visible = false; continue; }
-      const far = Math.abs(p.x - ctx.px) + Math.abs(p.z - ctx.pz);
       if (p.kind === 'static') { p.active = ctx.inside; } else if (p.kind === 'puppet') { p.active = !ctx.inside && performance.now() - (p.netT ?? 0) < 3000; } else p.active = !ctx.inside;
       if (!p.active) { p.char.root.visible = false; continue; }
-      if (p.kind !== 'puppet' && p.kind !== 'static' && ctx.suppress?.(p.x, p.z)) { p.active = false; p.char.root.visible = false; continue; }
+      if (p.kind !== 'puppet' && p.kind !== 'static' && ctx.suppress?.(p.x, p.z)) {
+        p.active = false; p.char.root.visible = false;
+        if (route && !this.dayBeach && p.state==='leave') {
+          const to=ctx.beachYieldOwner?.(p.x,p.z);
+          if (Number.isSafeInteger(to) && to!>=0 && Number.isSafeInteger(ctx.ownerId) && to!<ctx.ownerId!) this.beachYields.push({ped:p,to:to!});
+        }
+        continue;
+      }
       if (p.kind === 'city' && far > 260) { this.respawnCity(p, ctx.px, ctx.pz); continue; }
       const visible = far < Math.min(ctx.viewDist, 140);
       p.char.root.visible = visible;
       if (p.kind === 'puppet') { this.updatePuppet(p, dt, t, visible); continue; }
-      if (far > 220 && p.kind !== 'city') continue; // далеко — не обновляем
+      // Возвращающийся к видимому месту отдыха и наблюдаемый уходящий гость
+      // продолжают путь за обычной границей симуляции.
+      if (far > NPC_SIMULATION_RADIUS && p.kind !== 'city' && !watchedDeparture && !(route && this.dayBeach && p.state === 'walk' && p.timer === -1)) continue;
       p.attackCd -= dt;
       if (p.scareT && p.scareT > 0) p.scareT -= dt;
       let moving = false; let pose: Pose = 'idle'; let ph = -1; let mv = 0;
@@ -308,7 +593,41 @@ export class PedSystem {
           p.a += clamp(angleDiff(p.a, want), -6 * dt, 6 * dt);
           moving = true; return d;
         }
+        // A moving vehicle can enter the pedestrian's path between frames even
+        // when every probe against its current footprint is clear. For beach
+        // routes, conservatively project nearby cars and candidate walking
+        // directions for at most 2.5 s / 25 m. This is a steering hint, not a
+        // collision guarantee: a driver may turn, accelerate or arrive late.
+        const movingCars: {v:PedVehicle; fx:number; fz:number; halfLength:number; halfWidth:number; horizon:number}[] = [];
+        if (p.kind === 'beach') for (const v of ctx.vehicles) {
+          if (!samePedLevel(p.y,v.y,v.height) || v.heading === undefined || !Number.isFinite(v.heading) ||
+              v.length === undefined || !Number.isFinite(v.length) || v.length <= 0 ||
+              v.width === undefined || !Number.isFinite(v.width) || v.width <= 0 ||
+              !Number.isFinite(v.speed) || Math.abs(v.speed) <= .3) continue;
+          const horizon = Math.min(BEACH_VEHICLE_LOOKAHEAD_SECONDS, BEACH_VEHICLE_LOOKAHEAD_DISTANCE / Math.abs(v.speed));
+          const halfLength = v.length / 2 + 1, halfWidth = v.width / 2 + 1;
+          const broad = Math.hypot(halfLength,halfWidth) + (Math.abs(v.speed) + sp) * horizon;
+          if (Math.abs(v.x-p.x) > broad || Math.abs(v.z-p.z) > broad) continue;
+          movingCars.push({v,fx:Math.sin(v.heading),fz:Math.cos(v.heading),halfLength,halfWidth,horizon});
+        }
+        const movingBeachRisk = (ang: number) => {
+          const pxv = Math.sin(ang), pzv = Math.cos(ang);
+          for (const {v,fx,fz,halfLength,halfWidth,horizon} of movingCars) {
+            for (let j=1;j<=10;j++) {
+              const t=horizon*j/10, cx=v.x+fx*v.speed*t, cz=v.z+fz*v.speed*t;
+              const travel=Math.min(d,sp*t), dx=p.x-cx, dz=p.z-cz;
+              const still=Math.max(Math.abs(dx*fx+dz*fz)-halfLength,Math.abs(dx*fz-dz*fx)-halfWidth);
+              const mx=dx+pxv*travel, mz=dz+pzv*travel;
+              const moving=Math.max(Math.abs(mx*fx+mz*fz)-halfLength,Math.abs(mx*fz-mz*fx)-halfWidth);
+              // If a vehicle is already bearing down on the current position,
+              // allow directions that improve clearance so the NPC can escape.
+              if (moving < 0 && moving <= still + 1e-5) return true;
+            }
+          }
+          return false;
+        };
         const probe = (ang: number, dist = step) => {
+          if (movingCars.length && movingBeachRisk(ang)) return null;
           // Проверяем весь отрезок, а не только его конец: при длинном кадре
           // пешеход иначе мог перепрыгнуть через тонкую стену или машину.
           const segments = Math.max(1, Math.ceil(dist / 0.2));
@@ -360,6 +679,33 @@ export class PedSystem {
         p.stuckT = (p.stuckT ?? 0) + dt;
         moving = true; return d;
       };
+      const beachToward = (sp: number) => {
+        const distance = Math.hypot(p.tx - p.x, p.tz - p.z);
+        if (!route || !this.beachNavigation || distance < 0.3) return toward(p.tx, p.tz, sp);
+        if (route.goalX !== p.tx || route.goalZ !== p.tz) {
+          route.goalX = p.tx; route.goalZ = p.tz; this.resetBeachRoute(p);
+        }
+        if (route.retry > 0) { route.retry -= dt; return distance; }
+        if (!route.waypoints) {
+          const path = this.beachNavigation.route({ x: p.x, z: p.z }, { x: p.tx, z: p.tz });
+          if (!path) { route.retry = 2; return distance; }
+          route.waypoints = path; route.best = Infinity; route.stalled = 0;
+        }
+        const next = route.waypoints[0];
+        if (!next) return distance;
+        toward(next.x, next.z, sp);
+        const remaining = Math.hypot(next.x - p.x, next.z - p.z);
+        if (remaining < 0.3 && route.waypoints.length > 1) {
+          route.waypoints.shift(); route.best = Infinity; route.stalled = 0;
+        } else if (remaining < route.best - 0.15) {
+          route.best = remaining; route.stalled = 0;
+        } else if ((route.stalled += dt) > 8) {
+          // Локальный обход может кружить вокруг временной преграды без
+          // полного прекращения движения. Перестраиваем маршрут, не проходя сквозь неё.
+          this.resetBeachRoute(p); p.steerSide = -(p.steerSide ?? (p.seed % 2 === 0 ? 1 : -1));
+        }
+        return distance;
+      };
       // удар машиной
       if (p.state !== 'down' && p.kind !== 'static') for (const v of ctx.vehicles) {
         if (pedestrianVehicleHit(p,v,dt)) { p.state = 'down'; p.timer = 12; p.hp = 0; p.atkT = 0; this.onDeath?.(p, !!v.mine); break; }
@@ -386,10 +732,11 @@ export class PedSystem {
               p.tx = t.x; p.tz = t.z;
             }
           } else if (p.kind === 'beach') {
-            const d = toward(p.tx, p.tz, p.speed);
+            const deep = this.L.river.depth(p.x, p.z) >= 0.55;
+            const d = beachToward(deep ? 0.65 : p.speed);
             if (d < 0.4) {
-              if (p.timer === -1) { p.timer = 0; p.state = p.spot === 0 ? 'lie' : p.spot === 1 ? 'stand' : p.spot === 3 ? 'swim' : 'walk'; p.tx = p.homeX; p.tz = p.homeZ + (p.tz > p.homeZ ? -1 : 1) * (p.spot === 3 ? 5 : 30); }
-              else { p.tz = p.tz > p.homeZ ? p.homeZ - 30 : p.homeZ + 30; }
+              if (p.timer === -1) this.beachActivity(p);
+              else this.beachNextTarget(p, p.tz > p.homeZ ? -1 : 1);
             }
           }
           pose = 'walk';
@@ -403,12 +750,17 @@ export class PedSystem {
         case 'swim': {
           // Небольшой заплыв вдоль берега, не выходя в фарватер.
           pose = 'swim'; p.phase += dt * 3;
-          const d = toward(p.tx, p.tz, 0.65);
-          if (d < 0.4) { p.tz = p.tz > p.homeZ ? p.homeZ - 5 : p.homeZ + 5; p.tx = this.L.river.center(p.tz) + this.L.river.half - (this.L.river.center(p.homeZ) + this.L.river.half - p.homeX); }
+          const d = beachToward(0.65);
+          if (d < 0.4) this.beachNextTarget(p, p.tz > p.homeZ ? -1 : 1);
           break;
         }
         case 'hands': pose = 'handsup'; p.timer -= dt; if (p.timer <= 0) p.state = 'stand'; break;
-        case 'leave': { const d = toward(p.tx, p.tz, 1.4); pose = 'walk'; if (d < 0.5) { p.state = 'gone'; p.char.root.visible = false; } break; }
+        case 'leave': {
+          const deep = p.kind === 'beach' && this.L.river.depth(p.x, p.z) >= 0.55;
+          const d = p.kind === 'beach' ? beachToward(deep ? 0.65 : 1.4) : toward(p.tx, p.tz, 1.4);
+          pose = 'walk'; if (d < 0.5) { p.state = 'gone'; p.active = false; p.char.root.visible = false; }
+          break;
+        }
         case 'flee': {
           const ff = p.foe !== undefined ? ctx.foePos?.(p.foe) ?? null : null;
           const ax = p.x - (ff ? ff.x : ctx.px), az = p.z - (ff ? ff.z : ctx.pz), l = Math.hypot(ax, az) || 1;
@@ -471,11 +823,17 @@ export class PedSystem {
       }
       // если NPC застрял в геометрии — меняем маршрут/цель, а не стоим на месте
       if (p.kind !== 'static' && (p.stuckT ?? 0) > 2.2) this.unstick(p, ctx);
+      // Купальщик действительно выплывает на берег и снова плывёт на обратном
+      // пути; поза и сетевой снимок переключаются по глубине, а не по таймеру.
+      if (p.kind === 'beach' && (p.state === 'walk' || p.state === 'leave' || p.state === 'swim') && this.L.river.depth(p.x, p.z) >= 0.55) {
+        if (pose !== 'swim') p.phase += dt * 3;
+        pose = 'swim';
+      }
       if (moving && pose === 'walk') p.phase += dt * p.speed * 4.2;
       if (moving && pose === 'run') p.phase += dt * 11;
       if (moving && pose === 'guard') p.phase += dt * 7;
       if (visible) {
-        p.char.root.position.set(p.x, p.state === 'swim' && p.kind === 'beach' ? this.L.waterY : p.y + (p.kind === 'beach' && p.state === 'lie' ? 0.12 : 0), p.z);
+        p.char.root.position.set(p.x, pose === 'swim' && p.kind === 'beach' ? this.L.waterY : p.y + (p.kind === 'beach' && p.state === 'lie' ? 0.12 : 0), p.z);
         p.char.root.rotation.y = p.a;
         p.char.pose(pose, t + p.phase, ph >= 0 ? ph : p.phase, 0, mv);
       }
@@ -495,7 +853,7 @@ export class PedSystem {
       p.state = 'walk'; return;
     }
     if (p.kind === 'park') { const t = this.parkTarget(p); p.tx = t.x; p.tz = t.z; p.state = 'walk'; return; }
-    if (p.kind === 'beach') { p.tx = p.homeX; p.tz = p.homeZ; p.state = 'walk'; return; }
+    if (p.kind === 'beach') { this.resetBeachRoute(p); return; }
     const a = rng.next() * Math.PI * 2, r = 6 + rng.next() * 8;
     p.tx = ctx.px + Math.cos(a) * r; p.tz = ctx.pz + Math.sin(a) * r;
     p.state = 'walk';
@@ -621,34 +979,133 @@ export class PedSystem {
     const out: number[][] = [];
     for (const p of this.peds) {
       if (p.kind === 'puppet' || p.kind === 'static' || p.state === 'gone' || !p.active) continue;
-      if (Math.abs(p.x - px) + Math.abs(p.z - pz) > r) continue;
+      const distance=Math.abs(p.x-px)+Math.abs(p.z-pz), anchor=p.kind==='beach' && p.state==='leave' ? p.beachRoute?.transferAnchor : undefined;
+      // The previous owner's suppressed visitor can remain frozen at the
+      // handover point while our adopted copy takes a step outside 200 m.
+      // Publish a bounded 20 m edge margin only while that point is still in
+      // our area. This is not a general enlargement of the ownership radius.
+      const margin=anchor && Math.abs(anchor.x-px)+Math.abs(anchor.z-pz)<=r &&
+        distance<=r+NPC_SIMULATION_RADIUS-NPC_OWNERSHIP_RADIUS;
+      if (distance>r && !margin) continue;
       out.push([p.uid, Math.round(p.x * 10) / 10, Math.round(p.z * 10) / 10, Math.round(p.a * 100) / 100, Math.max(0, POSE_CODES.indexOf(p.lastPose)), Math.round(p.lastPh * 100) / 100, p.seed, p.kind === 'beach' ? 2 : p.kind === 'vendor' ? 3 : 0]);
-      if (out.length >= 36) break;
+      if (out.length >= PED_SNAPSHOT_LIMIT) break;
+    }
+    return out;
+  }
+  /** Optional [local uid, appearance seed, lower-ID owner] handover hints. */
+  snapshotBeachYields(px: number, pz: number, r: number): number[][] {
+    if (this.dayBeach) return [];
+    const out: number[][] = [];
+    for (const {ped,to} of this.beachYields) {
+      if (ped.kind!=='beach' || ped.state!=='leave' || ped.active || !this.peds.includes(ped) ||
+          !Number.isSafeInteger(ped.uid) || ped.uid<0 || !Number.isSafeInteger(ped.seed) || ped.seed<0 || ped.seed>1_000_000 ||
+          Math.abs(ped.x-px)+Math.abs(ped.z-pz)>r) continue;
+      out.push([ped.uid,ped.seed,to]);
+      if (out.length>=PED_SNAPSHOT_LIMIT) break;
     }
     return out;
   }
   private puppets = new Map<string, Ped>();
   /** применить снимок NPC другого игрока */
-  applySnapshot(owner: number, list: number[][]) {
-    const now = performance.now(); const seen = new Set<string>();
-    for (const r of list) {
-      if (!Array.isArray(r) || r.length < 8) continue;
-      const [uid, x, z, a, pc, ph, seed, kc] = r;
-      if (![x, z, a].every(Number.isFinite)) continue;
-      const key = owner + ':' + uid; seen.add(key);
+  applySnapshot(owner: number, list: number[][], hints?: unknown, recipientId?: number | null) {
+    if (!Number.isSafeInteger(owner) || owner < 0) return;
+    const now = performance.now(), seen = new Set<string>(), invalid = new Set<string>();
+    this.expirePendingBeach(now);
+    // An absent field means an old sender. An explicit (even malformed) field
+    // is a complete list: only a matching uid, seed and recipient can justify
+    // retaining an omitted source. Treat conflicting duplicate UIDs as invalid.
+    const explicitHints=hints!==undefined, yields=new Map<number,{seed:number;to:number}|null>();
+    if (Array.isArray(hints)) for (const entry of hints.slice(0,PED_SNAPSHOT_LIMIT)) {
+      if (!Array.isArray(entry) || !Number.isSafeInteger(entry[0]) || entry[0]<0) continue;
+      const [uid,seed,to]=entry;
+      if (yields.has(uid)) { yields.set(uid,null); continue; }
+      yields.set(uid,entry.length===3 && Number.isSafeInteger(seed) && seed>=0 && seed<=1_000_000 &&
+        Number.isSafeInteger(to) && to>=0 && to<owner ? {seed,to} : null);
+    }
+    const yielded=(p:Ped) => {
+      const hint=yields.get(p.uid);
+      return !!hint && Number.isSafeInteger(recipientId) && hint.to===recipientId && hint.seed===p.seed;
+    };
+    // Cosmetic snapshots originate on another client; bound model creation and
+    // reject malformed values before rendering or handing them to the AI.
+    for (const r of list.slice(0,PED_SNAPSHOT_LIMIT)) {
+      if (!Array.isArray(r) || !Number.isSafeInteger(r[0]) || r[0] < 0) continue;
+      const [uid, x, z, rawAngle, pc, rawPhase, seed, kc] = r, key = owner + ':' + uid;
+      if (r.length < 8 || !Number.isSafeInteger(seed) || seed < 0 || seed > 1_000_000 ||
+          !Number.isSafeInteger(kc) || kc < 0 || kc > 3 || !Number.isSafeInteger(pc) || pc < 0 || pc >= POSE_CODES.length ||
+          ![x,z,rawAngle,rawPhase].every(Number.isFinite) || Math.abs(x) > 1_000_000 || Math.abs(z) > 1_000_000) {
+        // A malformed replacement is not evidence of a valid handover.
+        invalid.add(key); seen.delete(key); this.beachSeenOutside.delete(key); this.dropPendingBeach(key); continue;
+      }
+      if (seen.has(key) || invalid.has(key)) continue;
+      // angleDiff uses loops; a finite but enormous value must not freeze it.
+      const a=Math.atan2(Math.sin(rawAngle),Math.cos(rawAngle));
+      const ph=Math.abs(rawPhase) > 1_000_000 ? 0 : rawPhase;
+      seen.add(key);
+      let claim=this.beachClaims.get(key);
+      if (claim && (now-claim.time>=3000 || (claim.missingAt!==undefined && now-claim.missingAt>=BEACH_HANDOVER_GRACE_MS))) {
+        this.beachClaims.delete(key); claim=undefined;
+      }
+      // Hide only the transferred identity, briefly. A changed seed or kind
+      // may be a genuinely different actor reusing this sender-local UID.
+      if (claim && kc===2 && seed===claim.seed) { claim.x=x; claim.z=z; continue; }
+      if (claim) this.beachClaims.delete(key);
       let p = this.puppets.get(key);
-      if (!p || p.seed !== seed) {
-        if (p) this.removePed(p);
+      const pending=this.beachPending.get(key);
+      if (pending) {
+        this.beachPending.delete(key);
+        if (pending.source.seed===seed && kc===2 && (pc===POSE_CODES.indexOf('walk') || pc===POSE_CODES.indexOf('swim'))) {
+          p=pending.source; this.puppets.set(key,p); this.peds.push(p); this.beachSeenOutside.set(key,pending.observed);
+        } else pending.source.char.dispose();
+      }
+      if (!p || p.seed !== seed || (p.netKind !== undefined && p.netKind !== kc)) {
+        if (p) { this.beachSeenOutside.delete(key); this.removePed(p); }
         p = this.make('puppet', randomLook(kc === 2, seed), seed);
         p.owner = owner; p.uid = uid; p.x = x; p.z = z; p.a = a; p.y = 0.15; p.role = kc === 3 ? 'vendor' : undefined;
         this.puppets.set(key, p);
       }
-      p.tx2 = x; p.tz2 = z; p.ta = a; p.netPose = pc; p.netPh = ph; p.netT = now;
+      p.tx2 = x; p.tz2 = z; p.ta = a; p.netPose = pc; p.netPh = ph; p.netKind=kc; p.netT = now;
     }
-    for (const [key, p] of this.puppets) if (p.owner === owner && !seen.has(key)) { this.removePed(p); this.puppets.delete(key); }
+    // An updated sender can also withdraw a previous hint (e.g. the owner
+    // changed again); do not keep a detached model until its timeout then.
+    if (explicitHints) for (const [key,pending] of this.beachPending)
+      if (pending.source.owner===owner && !yielded(pending.source)) this.dropPendingBeach(key);
+    for (const [key, p] of this.puppets) if (p.owner === owner && !seen.has(key)) {
+      const observed=this.beachSeenOutside.get(key), pose=p.netPose;
+      this.puppets.delete(key); this.beachSeenOutside.delete(key);
+      if (!invalid.has(key) && (!explicitHints || yielded(p)) && observed?.seed===p.seed &&
+          observed.distance<=NPC_OWNERSHIP_RADIUS+BEACH_HANDOVER_EDGE_MARGIN &&
+          p.netKind===2 && (pose===POSE_CODES.indexOf('walk') || pose===POSE_CODES.indexOf('swim')) &&
+          now-(p.netT ?? 0)<BEACH_HANDOVER_FRESH_MS) {
+        // Keep a small, invisible model cache for a possible next-frame
+        // handover. Old senders omit hints, so their reason remains ambiguous;
+        // updated senders must explicitly name this recipient and identity.
+        p.active=false; p.char.root.visible=false;
+        const index=this.peds.indexOf(p); if (index>=0) this.peds.splice(index,1);
+        while (this.beachPending.size>=PED_SNAPSHOT_LIMIT) {
+          const oldest=this.beachPending.keys().next().value;
+          if (oldest===undefined) break;
+          this.dropPendingBeach(oldest);
+        }
+        this.beachPending.set(key,{source:p,missingAt:now,observed});
+      } else this.removePed(p);
+    }
+    for (const [key, claim] of this.beachClaims) if (key.startsWith(owner+':')) {
+      if (invalid.has(key) || now-claim.time>=3000 || (claim.missingAt!==undefined && now-claim.missingAt>=BEACH_HANDOVER_GRACE_MS)) this.beachClaims.delete(key);
+      // Allow a short in-flight replay after omission without hiding a reused
+      // UID indefinitely. WebSockets normally preserve each sender's order.
+      else if (!seen.has(key) && claim.missingAt===undefined) claim.missingAt=now;
+    }
   }
-  removeOwner(owner: number) { for (const [key, p] of this.puppets) if (p.owner === owner) { this.removePed(p); this.puppets.delete(key); } }
-  clearPuppets() { for (const p of this.puppets.values()) this.removePed(p); this.puppets.clear(); }
+  removeOwner(owner: number) {
+    for (const [key, p] of this.puppets) if (p.owner === owner) { this.removePed(p); this.puppets.delete(key); this.beachSeenOutside.delete(key); }
+    for (const [key, pending] of this.beachPending) if (pending.source.owner===owner) this.dropPendingBeach(key);
+    for (const key of this.beachClaims.keys()) if (key.startsWith(owner+':')) this.beachClaims.delete(key);
+  }
+  clearPuppets() {
+    for (const p of this.puppets.values()) this.removePed(p);
+    this.puppets.clear(); this.beachSeenOutside.clear(); this.clearPendingBeach(); this.beachClaims.clear(); this.beachYields.length=0;
+  }
   byUid(uid: number) { return this.peds.find((p) => p.uid === uid && p.kind !== 'puppet') ?? null; }
   private updatePuppet(p: Ped, dt: number, t: number, visible: boolean) {
     const k = Math.min(1, dt * 8);
@@ -666,5 +1123,8 @@ export class PedSystem {
     }
   }
   clearStatic() { for (const p of [...this.peds]) if (p.kind === 'static') this.removePed(p); }
-  dispose() { for (const p of this.peds) p.char.dispose(); this.peds = []; this.group.parent?.remove(this.group); }
+  dispose() {
+    for (const p of this.peds) p.char.dispose();
+    this.peds = []; this.puppets.clear(); this.beachSeenOutside.clear(); this.clearPendingBeach(); this.beachClaims.clear(); this.beachYields.length=0; this.group.parent?.remove(this.group);
+  }
 }

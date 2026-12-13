@@ -21,8 +21,17 @@ function _Slider({ label, min, max, step, value, set, fmt }: { label: string; mi
 export function CharacterEditor({ g, fresh }: { g: Game; fresh: boolean }) {
   const [l, setL] = useState<Look>({ ...g.getState().look });
   const [tab, setTab] = useState<Tab>('body');
-  const drag = useRef<number | null>(null);
+  const drag = useRef<{ id: number; x: number } | null>(null);
   useEffect(() => { g.previewLook(l); }, [l, g]);
+  useEffect(() => {
+    const reset = () => { drag.current = null; };
+    const hidden = () => { if (document.hidden) reset(); };
+    const end = (e: PointerEvent) => { if (drag.current?.id === e.pointerId) reset(); };
+    window.addEventListener('blur', reset); window.addEventListener('pagehide', reset);
+    window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+    document.addEventListener('visibilitychange', hidden);
+    return () => { window.removeEventListener('blur', reset); window.removeEventListener('pagehide', reset); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end); document.removeEventListener('visibilitychange', hidden); };
+  }, []);
   const set = (p: Partial<Look>) => setL((o) => ({ ...o, ...p }));
   const f = l.gender === 'f';
   const hairs = HAIR_STYLES; // все причёски доступны обоим полам
@@ -35,9 +44,15 @@ export function CharacterEditor({ g, fresh }: { g: Game; fresh: boolean }) {
   };
   return (
     <>
-      <div className="ce-rotate" onPointerDown={(e) => { drag.current = e.clientX; (e.target as HTMLElement).setPointerCapture(e.pointerId); }}
-        onPointerMove={(e) => { if (drag.current === null) return; g.editorYaw += (e.clientX - drag.current) * 0.01; drag.current = e.clientX; }}
-        onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)}>
+      <div className="ce-rotate" onPointerDown={(e) => {
+        if (drag.current || !Number.isFinite(e.clientX) || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        drag.current = { id: e.pointerId, x: e.clientX }; try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* optional capture */ }
+      }} onPointerMove={(e) => {
+        const p = drag.current; if (!p || p.id !== e.pointerId || !Number.isFinite(e.clientX)) return;
+        g.editorYaw += (e.clientX - p.x) * 0.01; p.x = e.clientX;
+      }} onPointerUp={(e) => { if (drag.current?.id === e.pointerId) drag.current = null; }}
+        onPointerCancel={(e) => { if (drag.current?.id === e.pointerId) drag.current = null; }}
+        onLostPointerCapture={(e) => { if (drag.current?.id === e.pointerId) drag.current = null; }}>
         <span>⟲ потяните, чтобы повернуть</span>
       </div>
       <div className="ce" onPointerDown={(e) => e.stopPropagation()}>

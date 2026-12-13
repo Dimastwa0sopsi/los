@@ -57,6 +57,8 @@ export interface GameState {
   lastBonus?: number;
   /** страховка (техосмотр): скидка на ремонт в автосервисе */
   insuredUntil?: number;
+  /** Счёт только одиночной игры. В онлайне баланс хранится в серверном реестре. */
+  localBank?: number;
   /** последний баланс, который прислал сервер (нужен для слияния денег без потерь) */
   serverMoney?: number;
   /** открытые достижения */
@@ -67,6 +69,9 @@ export interface GameState {
   raceBest?: number;
   /** купленная одежда: переодеваться можно где угодно через инвентарь */
   wardrobe?: string[];
+  /** Обычная одежда сохнет пять реальных минут; комплект в кабинке хранится отдельно. */
+  wetClothes?: import('./beachClothes').WetClothes;
+  beachOutfit?: import('./beachClothes').BeachOutfit;
   /** Позиции перенесены при смещении Сосновки (один раз). */
   sosnovkaShifted?: boolean;
 }

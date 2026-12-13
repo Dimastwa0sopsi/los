@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { probeGameServer, SERVER_CHECK_INTERVAL, watchGameServer } from '../src/game/serverAvailability';
 import { NetClient } from '../src/game/net';
+import { MemoryStorage } from './memory-storage';
 
 type Message = { data: string };
 class Socket {
@@ -21,7 +22,7 @@ class Socket {
   close() { this.readyState = 3; this.closed = true; }
   send(data: string) { this.sent.push(JSON.parse(data)); }
 }
-Object.assign(globalThis, { WebSocket: Socket, window: globalThis });
+Object.assign(globalThis, { WebSocket: Socket, window: globalThis, localStorage: new MemoryStorage() });
 const latest = () => Socket.all[Socket.all.length - 1];
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 const response = (body: unknown, ok = true, content = 'application/json') => ({

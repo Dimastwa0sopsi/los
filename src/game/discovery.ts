@@ -9,7 +9,7 @@
 //   4) встроенный ONLINE_URL.
 // Каждый кандидат проверяется живым WebSocket-подключением, поэтому мёртвый
 // туннель никогда не «залипает»: игра сама перейдёт на актуальный.
-import { getServerUrl, normalizeServerUrl, probeServer, setServerUrl } from './net';
+import { getServerUrl, isIsolatedTestBuild, normalizeServerUrl, probeServer, setServerUrl } from './net';
 
 /** GitHub-репозиторий и файл с актуальным адресом сервера */
 const REPO = 'Dimastwa0sopsi/los';
@@ -80,6 +80,11 @@ async function alive(url: string): Promise<boolean> {
  * Возвращает рабочий wss://-адрес либо '' если ни один не ответил.
  */
 export async function discoverServer(force = false): Promise<string> {
+  // No production discovery, cached address or fallback in an isolated test.
+  if (isIsolatedTestBuild()) {
+    const own = getServerUrl();
+    return own && await alive(own) ? own : '';
+  }
   const cached = readCache();
   if (!force && cached && Date.now() - cached.ts < TTL && (await alive(cached.url))) return cached.url;
 

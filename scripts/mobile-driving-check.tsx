@@ -11,7 +11,7 @@ Object.assign(globalThis,{localStorage:{getItem:()=>null,setItem:()=>{}}});
 const held=new Set<string>(); const taps:string[]=[];
 const input:any={enabled:true,releaseGeneration:0,vbtn:held,joy:{x:0,y:0},lookDX:0,lookDY:0,zoomDelta:0,setV:(n:string,on:boolean)=>on?held.add(n):held.delete(n),tapV:(n:string)=>{taps.push(n);},releaseAll:()=>{input.releaseGeneration++;held.clear();input.joy.x=0;input.joy.y=0;}};
 const g:any={input,voice:{micOn:false},toggleVoice:()=>{g.voice.micOn=!g.voice.micOn;},settings:{moveStyle:'joy',padStyle:'grid',hints:'off'}};
-const hud:any={online:{status:'online'},vehicle:null,promptKeys:[],prompt:null,gun:null};
+const hud:any={online:{status:'online'},vehicle:null,promptKeys:['E'],prompt:'E — Действие',gun:null,hotbar:[{id:'fists',name:'Кулаки'}],weapon:'fists'};
 const ev=(pointerId:number)=>({pointerId,preventDefault(){},stopPropagation(){}});
 (async()=>{
  let view!:TestRenderer.ReactTestRenderer;await act(async()=>{view=TestRenderer.create(<MobileControls g={g} hud={hud}/>, {createNodeMock:()=>({getBoundingClientRect:()=>({left:0,top:0,width:100,height:100}),setPointerCapture(){}})});});
@@ -34,10 +34,10 @@ const ev=(pointerId:number)=>({pointerId,preventDefault(){},stopPropagation(){}}
  await act(async()=>stick.props.onPointerUp(stickEvent(91,20)));assert.equal(input.joy.x,0);
  await act(async()=>find('Бег')!.props.onPointerDown(ev(80))); assert(held.has('run'));
  input.releaseAll(); await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
- assert.equal(find('Бег')!.findByType('span').children.join(''),'🚶 шаг');
+ assert.equal(find('Бег')!.findByType('small').children.join(''),'шаг');
  await act(async()=>find('Бег')!.props.onPointerDown(ev(81))); assert(held.has('run'),'после сброса бег включается с первого нажатия');
  input.enabled=false; input.releaseAll(); await act(async()=>find('Бег')!.props.onPointerDown(ev(82))); assert(!held.has('run'));
- input.enabled=true; await act(async()=>{for(const f of listeners.blur ?? []) f();}); assert.equal(find('Бег')!.findByType('span').children.join(''),'🚶 шаг');
+ input.enabled=true; await act(async()=>{for(const f of listeners.blur ?? []) f();}); assert.equal(find('Бег')!.findByType('small').children.join(''),'шаг');
  const look=view.root.findByProps({className:'mui-look'});
  await act(async()=>look.props.onPointerDown({...ev(83),clientX:10,clientY:10,currentTarget:{setPointerCapture(){}}}));
  input.enabled=false; await act(async()=>look.props.onPointerMove({...ev(83),clientX:30,clientY:30}));
@@ -52,10 +52,12 @@ const ev=(pointerId:number)=>({pointerId,preventDefault(){},stopPropagation(){}}
  await act(async()=>forward.props.onPointerUp(ev(72))); assert.equal(input.joy.x,0);assert.equal(input.joy.y,0,'сброс не восстанавливает старые направления');
  await act(async()=>leftWalk.props.onPointerDown(ev(74)));assert(input.joy.x<0&&input.joy.y===0);
  await act(async()=>leftWalk.props.onPointerUp(ev(74)));assert.equal(input.joy.x,0);
- g.settings.moveStyle='joy';await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
+ g.settings.moveStyle='joy';g.settings.padFoot=[];await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
+ assert(find('Перезарядка')); await act(async()=>find('Перезарядка')!.props.onPointerDown(ev(29))); assert(taps.includes('reload'));
  await act(async()=>find('Ещё кнопки')!.props.onPointerDown(ev(30)));
- const tray=view.root.findByProps({className:'mui-tray foot'}); const reload=tray.findAllByType('button').find(x=>x.props['aria-label']==='reload'); assert(reload);
- await act(async()=>reload!.props.onPointerDown(ev(31))); assert(taps.includes('reload'));
+ const tray=view.root.findByProps({className:'mui-tray foot'}); const crouch=tray.findAllByType('button').find(x=>x.props['aria-label']==='Присед'); assert(crouch);
+ await act(async()=>crouch!.props.onPointerDown(ev(31))); assert(held.has('crouch'));
+ await act(async()=>crouch!.props.onPointerUp(ev(31))); assert(!held.has('crouch'));
  await act(async()=>view.root.findByProps({className:'mui-sheet-back'}).props.onPointerDown());
  assert.equal(view.root.findAllByProps({className:'mui-tray foot'}).length,0);
  input.joy.x=1;
@@ -83,7 +85,7 @@ const ev=(pointerId:number)=>({pointerId,preventDefault(){},stopPropagation(){}}
  hud.vehicle={...hud.vehicle,passenger:true};await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
  assert(!held.has('steerR'));assert(find('Выйти из транспорта'));assert(!find('Газ'));assert(!find('Руль влево'));assert.equal(view.root.findAll(x=>x.props.className?.includes('mui-stick')).length,0);
  hud.vehicle={...hud.vehicle,passenger:false,heli:true};await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));
- assert(!find('Ручник')); assert.deepEqual(view.root.findByProps({className:'mui-pedals'}).findAllByType('button').map(b=>b.props['aria-label']), ['вверх','down']);
+ assert(!find('Ручник')); assert.deepEqual(view.root.findByProps({className:'mui-pedals'}).findAllByType('button').map(b=>b.props['aria-label']), ['вверх','вниз']);
  hud.vehicle=null;await act(async()=>view.update(<MobileControls g={g} hud={hud}/>));assert(view.root.findAll(x=>x.props.className?.includes('mui-stick')).length);
  await act(async()=>{find('Меню')!.props.onPointerDown(ev(50));}); assert(view.root.findAllByProps({className:'mui-sheet'}).length===1);
  await act(async()=>{find('Меню')!.props.onPointerDown(ev(51));}); assert(view.root.findAllByProps({className:'mui-sheet'}).length===0);

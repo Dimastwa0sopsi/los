@@ -36,13 +36,28 @@ t('светофоры в парке не строятся', W.lights.every((l) =
 }), `${W.lights.length} перекрёстков со светофором`);
 
 const beachLot = L.lots.find(l => l.name === 'Парковка у пляжа');
-t('у пляжа размечена парковка на 26 мест', !!beachLot && beachLot.spaces.length === 26);
+t('у пляжа размечены 20 мест и оставлен свободный въезд', !!beachLot && beachLot.spaces.length === 20 && beachLot.spaces.every(s => s.z !== 455 || Math.abs(s.x + 132) >= 10));
 t('рабочий автобус не перекрывает декоративный', !L.staticVehicles.some(v => v.tag === 'bus-depot'));
 
 W.root.updateMatrixWorld(true);
 const ground: THREE.Object3D[] = [];
 W.root.traverse(o => { if (o.userData.matKey === 'tex:grass' || o.userData.matKey === 'tex:asphalt') ground.push(o); });
 const ray = new THREE.Raycaster();
+// Inspect the actual batched boardwalk geometry, not just the prop position:
+// every plank must lie in the jetty's forward direction and reach the water.
+const jetty = L.props.find(p => p.t === 'jetty');
+const boardwalk: THREE.Object3D[] = [];
+W.root.traverse(o => { if (o.userData.matKey === 'tex:boardwalk') boardwalk.push(o); });
+if (jetty) {
+  const a = jetty.r ?? 0, dx = Math.sin(a), dz = Math.cos(a), start = 2.4;
+  const endX = jetty.x + dx * (start + 6), endZ = jetty.z + dz * (start + 6);
+  const hits = Array.from({length:6},(_,i) => {
+    const along = start + i * 1.2;
+    ray.set(new THREE.Vector3(jetty.x + dx * along, 1, jetty.z + dz * along), new THREE.Vector3(0,-1,0));
+    return ray.intersectObjects(boardwalk,false).some(hit => Math.abs(hit.point.y - .22) < .005);
+  });
+  t('доски схода повёрнуты к воде и соединены с берегом', L.river.depth(jetty.x,jetty.z) === 0 && L.river.depth(endX,endZ) > 0 && hits.every(Boolean), `${hits.filter(Boolean).length}/6 досок`);
+} else t('сход к воде существует', false);
 let covered = 0;
 for (const pool of L.pools) {
   ray.set(new THREE.Vector3(pool.x, 2, pool.z), new THREE.Vector3(0, -1, 0));

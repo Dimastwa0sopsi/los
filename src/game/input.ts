@@ -14,19 +14,26 @@ export class Input {
   private el: HTMLElement;
   onKey: ((code: string, event: KeyboardEvent) => void) | null = null;
   private handlers: [EventTarget, string, EventListener, AddEventListenerOptions?][] = [];
+  private releaseListeners = new Set<() => void>();
   constructor(el: HTMLElement) {
     this.el = el;
     const on = (t: EventTarget, n: string, f: EventListener, o?: AddEventListenerOptions) => { t.addEventListener(n, f, o); this.handlers.push([t, n, f, o]); };
     on(window, 'keydown', ((e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      const target = e.target as HTMLElement | null;
+      if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       if (e.code === 'Tab' || e.code === 'Space' || e.code === 'F1' || e.code.startsWith('Arrow') || e.code === 'ControlLeft' || e.code === 'BracketRight' || e.code === 'Backquote') e.preventDefault();
-      if (!this.keys.has(e.code)) this.pressedOnce.add(e.code);
-      this.keys.add(e.code);
+      // A panel can still process its global shortcuts, but keys pressed while
+      // gameplay is disabled must not become held when the panel closes.
+      if (this.enabled) {
+        if (!this.keys.has(e.code)) this.pressedOnce.add(e.code);
+        this.keys.add(e.code);
+      }
       if (!e.repeat) this.onKey?.(e.code, e);
     }) as EventListener);
     on(window, 'keyup', ((e: KeyboardEvent) => { this.keys.delete(e.code); }) as EventListener);
     on(window, 'blur', () => this.releaseAll());
-    on(document, 'visibilitychange', () => this.releaseAll());
+    on(window, 'pagehide', () => this.releaseAll());
+    on(document, 'visibilitychange', () => { if (document.hidden) this.releaseAll(); });
     on(el, 'mousedown', ((e: MouseEvent) => {
       if (this.touchMode) return;
       if (e.button === 2) this.rmb = true;
@@ -50,10 +57,17 @@ export class Input {
   vDown(n: string) { return this.enabled && this.vbtn.has(n); }
   vPressed(n: string) { return this.enabled && this.vOnce.has(n); }
   setV(n: string, on: boolean) { if (on) { if (!this.vbtn.has(n)) this.vOnce.add(n); this.vbtn.add(n); } else this.vbtn.delete(n); }
+  /** A cancelled pointer must not leave an unconsumed one-shot action. */
+  cancelV(n: string) { this.vbtn.delete(n); this.vOnce.delete(n); }
   tapV(n: string) { this.vOnce.add(n); }
+  /** UI gestures subscribe so pause/blur also cancels delayed taps and highlights. */
+  subscribeRelease(listener: () => void) { this.releaseListeners.add(listener); return () => { this.releaseListeners.delete(listener); }; }
   /** сброс в конце кадра */
   endFrame() { this.pressedOnce.clear(); this.vOnce.clear(); this.mouseClicked = false; this.lookDX = 0; this.lookDY = 0; this.zoomDelta = 0; }
-  releaseAll() { this.releaseGeneration++; this.keys.clear(); this.vbtn.clear(); this.mouseDown = false; this.mouseClicked = false; this.rmb = false; this.dragging = false; this.lookDX = 0; this.lookDY = 0; this.zoomDelta = 0; this.joy.x = 0; this.joy.y = 0; this.pressedOnce.clear(); this.vOnce.clear(); }
+  releaseAll() {
+    this.releaseGeneration++; this.keys.clear(); this.vbtn.clear(); this.mouseDown = false; this.mouseClicked = false; this.rmb = false; this.dragging = false; this.lookDX = 0; this.lookDY = 0; this.zoomDelta = 0; this.joy.x = 0; this.joy.y = 0; this.pressedOnce.clear(); this.vOnce.clear();
+    for (const listener of [...this.releaseListeners]) { try { listener(); } catch { /* one control must not block the others */ } }
+  }
   unlock() { if (document.pointerLockElement) document.exitPointerLock?.(); }
   move() {
     if (!this.enabled) return { x: 0, y: 0 };
@@ -66,5 +80,5 @@ export class Input {
     const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; }
     return { x, y };
   }
-  dispose() { for (const [t, n, f, o] of this.handlers) t.removeEventListener(n, f, o); this.handlers = []; this.unlock(); }
+  dispose() { this.releaseAll(); this.releaseListeners.clear(); for (const [t, n, f, o] of this.handlers) t.removeEventListener(n, f, o); this.handlers = []; this.unlock(); }
 }

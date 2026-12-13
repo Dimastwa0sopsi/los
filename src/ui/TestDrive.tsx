@@ -5,24 +5,27 @@ import { testDriveCollision, testDriveSeconds } from '../game/testDrive';
 import { VEHICLES } from '../game/data';
 import type { Game } from '../game/game';
 import './test-drive.css';
-
-type Control = 'left' | 'right' | 'gas' | 'brake' | 'handbrake';
+import { TestDriveInput, TEST_DRIVE_KEYS, type TestDriveControl as Control } from './testDriveInput';
 
 /** Изолированная сцена: не создаёт автомобиль в мире и не меняет сохранение. */
 export function TestDrive({ g, type, color, close }: { g: Game; type: string; color: string; close: () => void }) {
   const host = useRef<HTMLDivElement>(null);
-  const held = useRef(new Set<Control>());
+  const held = useRef(new TestDriveInput());
   const onClose = useRef(close); onClose.current = close;
   const [seconds, setSeconds] = useState(300);
   const [speed, setSpeed] = useState(0);
   const [error, setError] = useState('');
+  // Reflect held inputs immediately for assistive technology as well as the
+  // physics loop; pointer ownership can change without a speed update.
+  const [, refreshControls] = useState(0);
+  const changed = () => refreshControls(n => n + 1);
   useEffect(() => {
     const el = host.current; if (!el || !VEHICLES[type]) return;
     g.input.releaseAll();
     const priorInput = g.input.enabled; g.input.enabled = false;
     let renderer: THREE.WebGLRenderer;
     try { renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'low-power' }); }
-    catch { setError('Не удалось открыть площадку. Вернитесь в автосалон.'); return () => { g.input.enabled = priorInput; }; }
+    catch { setError('Не удалось открыть площадку. Вернитесь в автосалон.'); return () => { held.current.clear(); g.input.enabled = priorInput; g.input.releaseAll(); }; }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setClearColor(0x96c8e3); el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
@@ -46,14 +49,17 @@ export function TestDrive({ g, type, color, close }: { g: Game; type: string; co
     camera.position.set(0, 3.5 + car.spec.hei, -15 - Math.max(10, car.spec.len * 2));
     const resize = () => { const w = el.clientWidth, h = el.clientHeight; if (!w || !h) return; renderer.setSize(w,h); camera.aspect = w/h; camera.updateProjectionMatrix(); };
     resize(); window.addEventListener('resize', resize);
-    const keys: Record<string, Control> = { KeyW:'gas', ArrowUp:'gas', KeyS:'brake', ArrowDown:'brake', KeyA:'left', ArrowLeft:'left', KeyD:'right', ArrowRight:'right', Space:'handbrake' };
     const key = (e: KeyboardEvent) => {
       if (e.code === 'Escape' || e.code === 'KeyF') { e.preventDefault(); e.stopImmediatePropagation(); if (e.type === 'keydown' && !e.repeat) onClose.current(); return; }
-      const control = keys[e.code]; if (!control) return;
-      e.preventDefault(); e.stopImmediatePropagation(); if (e.type === 'keydown') held.current.add(control); else held.current.delete(control);
+      if (!TEST_DRIVE_KEYS[e.code]) return;
+      e.preventDefault(); e.stopImmediatePropagation(); if (e.type === 'keydown') held.current.keyDown(e.code); else held.current.keyUp(e.code); changed();
     };
-    const blur = () => held.current.clear();
+    const blur = () => { held.current.clear(); changed(); };
+    const hidden = () => { if (document.hidden) blur(); };
+    const releasePointer = (e: PointerEvent) => { held.current.pointerUp(e.pointerId); changed(); };
     window.addEventListener('keydown', key, true); window.addEventListener('keyup', key, true); window.addEventListener('blur', blur);
+    window.addEventListener('pagehide', blur); window.addEventListener('orientationchange', blur); document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pointerup', releasePointer, true); window.addEventListener('pointercancel', releasePointer, true);
     let frame = 0, last = performance.now(), start = last, lastUi = 0, stopped = false;
     const render = (now: number) => {
       if (stopped) return;
@@ -73,11 +79,18 @@ export function TestDrive({ g, type, color, close }: { g: Game; type: string; co
     return () => {
       stopped = true; cancelAnimationFrame(frame); window.removeEventListener('resize', resize);
       window.removeEventListener('keydown', key, true); window.removeEventListener('keyup', key, true); window.removeEventListener('blur', blur);
+      window.removeEventListener('pagehide', blur); window.removeEventListener('orientationchange', blur); document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('pointerup', releasePointer, true); window.removeEventListener('pointercancel', releasePointer, true);
       held.current.clear(); g.input.enabled = priorInput; g.input.releaseAll();
       car.model.dispose(); geometries.forEach(geo=>geo.dispose()); materials.forEach(mat=>mat.dispose()); renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove();
     };
   }, [g,type,color]);
-  const control = (label:string, name:Control) => <button type="button" onPointerDown={e=>{ e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); held.current.add(name); }} onPointerUp={()=>held.current.delete(name)} onPointerCancel={()=>held.current.delete(name)} onLostPointerCapture={()=>held.current.delete(name)}>{label}</button>;
+  const release = (id:number) => { held.current.pointerUp(id); changed(); };
+  const control = (label:string, name:Control) => <button type="button" aria-pressed={held.current.has(name)} onPointerDown={e=>{
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault(); held.current.pointerDown(e.pointerId, name); changed();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* window release is a fallback */ }
+  }} onPointerUp={e=>release(e.pointerId)} onPointerCancel={e=>release(e.pointerId)} onLostPointerCapture={e=>release(e.pointerId)}>{label}</button>;
   return <div className="td-overlay" onPointerDown={e=>e.stopPropagation()}>
     <div className="td-canvas" ref={host}/>
     <div className="td-bar"><span>🚗 {VEHICLES[type]?.name} · {speed} км/ч · {Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')}</span><button type="button" onClick={close}>Завершить ✕</button></div>

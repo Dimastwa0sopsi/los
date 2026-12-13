@@ -6,11 +6,11 @@ import { carValue } from '../game/state';
 import { loadPhotos, deletePhoto, QUEST_STEPS } from '../game/game';
 import { MapCanvas } from './Hud';
 import { InventoryGrid } from './InventoryGrid';
-import { SUPPORT_BOT } from '../game/support';
 import { type Settings, defaultSettings } from '../game/config';
 import { currentAccount, removeAccount, logout } from '../game/accounts';
 import {wipeOfflineSaves} from '../game/offlineSaveCleanup';
 import { MicrophonePermission } from './MicrophonePermission';
+import { BankPanel } from './BankPanel';
 
 const $ = (n: number) => '$' + Math.round(n).toLocaleString('ru');
 type Scr = 'rules' | 'store' | 'tg' | 'gallery' | 'vzhuh' | 'food' | 'coffee' | 'pizza' | 'pharm' | 'limited' | 'quest' | 'home' | 'map' | 'taxi' | 'homes' | 'cars' | 'bazaar' | 'jobs' | 'biz' | 'bank' | 'inv' | 'players' | 'support' | 'promo' | 'settings' | 'profile' | 'estate' | 'all' | 'tasks' | 'ach' | 'danger';
@@ -23,7 +23,12 @@ export function Tablet({ g, close, initial, embedded = false }: { g: Game; close
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 700); return () => clearInterval(t); }, []);
   const s = g.getState();
   const hh = Math.floor(s.gameTime / 60), mm = Math.floor(s.gameTime % 60);
-  const go = (x: Scr) => { g.sound.click(); setScr(x); };
+  const go = (x: Scr) => {
+    // A bank operation freezes the simulation and save queue. Do not let
+    // another tablet screen spend cash or mutate inventory before it settles.
+    if (g.bankBusy) { g.toast('Дождитесь подтверждения банка'); return; }
+    g.sound.click(); setScr(x);
+  };
   return (
     <div className={embedded ? 'tb-back tb-embedded' : 'tb-back'} onPointerDown={(e) => { e.stopPropagation(); if (!embedded && e.target === e.currentTarget) close(); }}>
       <div className="tb tb2">
@@ -42,7 +47,7 @@ export function Tablet({ g, close, initial, embedded = false }: { g: Game; close
           {scr === 'bazaar' && <Bazaar g={g} go={go} close={close} />}
           {scr === 'jobs' && <Jobs g={g} go={go} close={close} />}
           {scr === 'biz' && <Biz g={g} go={go} close={close} />}
-          {scr === 'bank' && <Bank g={g} go={go} close={close} />}
+          {scr === 'bank' && <BankPanel g={g} />}
           {scr === 'inv' && <InventoryGrid g={g} />}
           {scr === 'quest' && <Quest g={g} go={go} close={close} />}
           {scr === 'store' && <Store g={g} go={go} close={close} />}
@@ -441,22 +446,6 @@ function Biz({ g }: P) {
   );
 }
 
-function Bank({ g }: P) {
-  const s = g.getState();
-  const acc = s.kiosks.reduce((a, k) => a + k.acc, 0);
-  return (
-    <div className="tb-list">
-      <div className="tb-card big">🏦 <div><small>Баланс</small><b className="price">{$(s.money)}</b></div></div>
-      <h4 className="tb-h">Сбережения</h4>
-      <div className="tb-card">💳 <div className="grow"><b>{$(s.money)}</b><small>наличные на руках</small></div></div>
-      {acc > 0 && <button className="ui-btn main" onClick={() => g.collectKiosks()}>Забрать доход — {$(acc)}</button>}
-      <p className="tb-note">Банк хранит только доход бизнесов: деньги никто не списывает.</p>
-      <h4 className="tb-h">Доход бизнесов</h4>
-      <div className="tb-card">💰 <div className="grow"><b>{$(s.kiosks.reduce((a, k) => a + k.acc, 0))}</b><small>накоплено в ларьках</small></div><button className="ui-btn sm" onClick={() => g.collectKiosks()}>Получить</button></div>
-    </div>
-  );
-}
-
 function Inv({ g }: P) {
   const [, f] = useState(0); const r = () => f((x) => x + 1);
   const s = g.getState(); const fridge = g.homeFridge();
@@ -512,7 +501,6 @@ function Support({ g }: P) {
   const stop = (e: React.KeyboardEvent) => e.stopPropagation();
   return (
     <div className="tb-list">
-      <p className="tb-note">Ваше обращение придёт в Telegram-бот поддержки {SUPPORT_BOT} всем его участникам.</p>
       <label className="tb-lbl">Тема</label>
       <div className="chips">{CATS.map((c) => <button key={c} className={`ui-chip ${cat === c ? 'on' : ''}`} onClick={() => setCat(c)}>{c}</button>)}</div>
       <label className="tb-lbl">Суть жалобы *</label>
@@ -575,8 +563,6 @@ function Store({ g, go }: P) {
 }
 const NPC_CONTACTS: Record<string, { name: string; icon: string; num: string }> = {
   vasya: { name: 'Дядя Вася', icon: '🧔', num: '+0955341772' },
-  mama: { name: 'Мама', icon: '👩', num: '+0933712468' },
-  support: { name: 'LosSt Поддержка', icon: '🛟', num: '+0800555353' },
 };
 function Telegram({ g }: P) {
   const s = g.getState();
@@ -589,7 +575,9 @@ function Telegram({ g }: P) {
   const custNames = s.contacts ?? {};
   const nameOf = (k: string) => NPC_CONTACTS[k]?.name ?? custNames[k] ?? k;
   const numOf = (k: string) => NPC_CONTACTS[k]?.num ?? '';
-  const keys = [...new Set([...Object.keys(NPC_CONTACTS), ...online, ...Object.keys(custNames), ...Object.keys(s.dms ?? {})])];
+  // Hide retired built-in contacts even if an old save still contains chats.
+  // The messages themselves are left intact in the player's save.
+  const keys = [...new Set([...Object.keys(NPC_CONTACTS), ...online, ...Object.keys(custNames), ...Object.keys(s.dms ?? {})])].filter((k) => k !== 'mama' && k !== 'support');
   const qq = q.trim().toLowerCase().replace(/[\s\-()]/g, '');
   const found = qq ? keys.filter((k) => (nameOf(k).toLowerCase().includes(qq) || numOf(k).replace(/[\s\-()]/g, '').includes(qq) || k.toLowerCase().includes(qq))) : keys;
   const exactHit = qq && (found.length > 0 || /^\+?\d{4,}$/.test(qq));

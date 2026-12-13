@@ -295,7 +295,9 @@ export function dressInterior(ib: IB, kind: string, o: DressInfo): void {
     greenhouse: '#4d7c0f', bar: '#7c3aed', ozgim: '#0ea5e9', mine: '#57534e', casino: '#b45309',
   };
   const accent = accents[kind];
-  if (accent && !ib.residential) {
+  // The hall has apartment doors in its side walls; a continuous skirting
+  // strip there was visibly drawn across the bottoms of the door leaves.
+  if (accent && !ib.residential && kind !== 'hall') {
     // Неброский цветной цоколь снаружи центрального прохода, не мешает действиям.
     for (const side of [-1, 1]) ib.f('c:' + accent, side * (W / 2 - 0.18), 0.14, 0, 0.06, 0.12, D - 0.7, false);
   }
@@ -311,9 +313,20 @@ export function dressInterior(ib: IB, kind: string, o: DressInfo): void {
   // в узких фургонах и будках стены заняты оборудованием — общие мелочи не лепим
   if (!ib.residential && W > 5.5) {
     coatHooks(ib, -W / 2 + 0.12, D / 2 - 2.4, Math.PI / 2, 4);
-    noticeBoard(ib, W / 2 - 0.12, D / 2 - 2.6, -Math.PI / 2, 1.4);
+    if (kind === 'hall') {
+      // Opposite the stairs: the right wall is blocked by their lower steps.
+      noticeBoard(ib, -W/2 + .12, 1.6, Math.PI/2, 1.4);
+      ib.act(-W/2 + 1, 1.6, 1.4, 'Доска объявлений', 'notice_board');
+    } else if (['service','greenhouse','bar'].includes(kind)) {
+      // These rooms have furniture along the right wall; use the entry wall.
+      const x=kind==='bar' ? -4 : kind==='service' ? -3 : 2.5;
+      noticeBoard(ib, x, D/2-.12, Math.PI, 1.4);
+      ib.act(kind==='greenhouse' ? 1.3 : x, D/2-1, 1.5, 'Доска объявлений', 'notice_board');
+    } else {
+      noticeBoard(ib, W / 2 - 0.12, D / 2 - 2.6, -Math.PI / 2, 1.4);
+      ib.act(W / 2 - 1.0, D / 2 - 2.6, 1.25, 'Доска объявлений', 'notice_board');
+    }
   }
-  if (!ib.residential && W > 6.5) fireHose(ib, -W / 2 + 0.14, -D / 2 + 2.2, Math.PI / 2);
   // видимые светильники по сетке: в маленьких комнатах — 1–2, в залах — ряды
   const area = W * D;
   if (!ib.residential && area > 70) lampGrid(ib, W, D, H, area > 500 ? 6.2 : 4.6, !wood.has(kind));
@@ -425,13 +438,15 @@ export function dressInterior(ib: IB, kind: string, o: DressInfo): void {
     }
     case 'cityhall': {
       hangSign(ib, 0, H - 1.3, 2.2, 'ПРИЁМНАЯ · АРХИВ · КАБИНЕТ МЭРА', Math.PI, 5.2, H);
-      posterRow(ib, W / 2 - 0.14, -2.6, -Math.PI / 2, 3, 2.2);
+      // The public city map now occupies the right wall; posters here would
+      // overlap the map and obscure its streets.
       break;
     }
     case 'bank': {
-      hangSign(ib, 0, H - 1.0, 1.6, 'КАССА · СЕЙФ · БАНКОМАТ', Math.PI, 4.2, H);
-      queue(ib, -2.4, 0.6, 0.6, 0.6, 3);
-      serviceDoor(ib, W / 2 - 0.14, -4.0, -Math.PI / 2, 'СЕЙФОВАЯ КОМНАТА', '#6b7280');
+      hangSign(ib, 0, H - 1.0, 1.0, 'КАССЫ · СЧЕТА · ПЕРЕВОДЫ', Math.PI, 4.5, H);
+      queue(ib, -3.2, 0.2, -3.2, 2.5, 2);
+      queue(ib, 3.2, 0.2, 3.2, 2.5, 2);
+      serviceDoor(ib, W / 2 - 0.14, -4.0, -Math.PI / 2, 'СЕЙФОВАЯ КОМНАТА', '#38665a');
       break;
     }
     case 'vadmin': {

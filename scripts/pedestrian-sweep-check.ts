@@ -22,14 +22,15 @@ assert(!pedestrianVehicleHit(person,car,1),'большой или некорре
  const ctx={px:20,pz:20,py:0,playerVisible:false,lightState:()=>'',hitPlayer:()=>false,inside:false,viewDist:100,obstacles:()=>false,vehicles:[car]};
  sys.update(.05,0,ctx);sys.update(.05,0,ctx);assert.equal(p.state,'down');assert.equal(count,1);sys.dispose();
 }
-// Game captures an immutable starting position only for local visible vehicles.
+// Game captures an immutable starting position for local vehicles, regardless
+// of rendering; interpolated network copies still cannot establish a sweep.
 {
  const g=Object.create(Game.prototype) as any;
  const make=(role:string,visible=true)=>({x:1,y:2,z:3,heading:.5,speed:9,role,model:{group:{visible}}});
  const owned=make('owned'),ai=make('traffic'),remote=make('remote'),puppet=make('npcpuppet'),hidden=make('traffic',false);
  g.vehicles=[owned,ai,remote,puppet,hidden];const starts=g.capturePedVehicleMotion();owned.x=50;
- assert.equal(starts.size,2);assert.equal(starts.get(owned).x,1);assert(starts.has(ai));
- assert(!starts.has(remote)&&!starts.has(puppet)&&!starts.has(hidden));
+ assert.equal(starts.size,3);assert.equal(starts.get(owned).x,1);assert(starts.has(ai));
+ assert(!starts.has(remote)&&!starts.has(puppet)&&starts.has(hidden));
 }
 // The game passes network copies as obstacles, not damage sources. Check the
 // real context mapping and a pedestrian update, including online police.
@@ -51,7 +52,7 @@ for(const role of ['owned','traffic','remote','npcpuppet'] as const){
  const g=Object.create(Game.prototype) as any;
  const v={x:0,y:0,z:-5,heading:0,speed:200,role:'owned',model:{group:{visible:true}}};let worldCalled=false;
  Object.assign(g,{vehicles:[v],economyLabPaused:false,onlineExitPending:false,onlineRequired:false,online:false,
- state:{playTime:0,gameTime:0},panel:null,intro:false,lying:false,interior:null,saveT:0,
+ state:{playTime:0,gameTime:0,look:{top:'tshirt',bottom:'jeans'}},player:{setWet:()=>{}},panel:null,intro:false,lying:false,interior:null,saveT:0,
  ensureOwnedMask:()=>{},soloDetained:()=>false,survival:()=>{},handleInput:()=>{},
  updatePlayer:()=>{v.z=5;},updateSoloCustody:()=>{},enforceWorldBounds:()=>{},updateGates:()=>{},updateCamera:()=>{},updateUnderwater:()=>{},emitHud:()=>{},save:()=>{},
  updateWorldSystems:(_dt:number,starts:Map<any,any>)=>{worldCalled=true;assert.equal(starts.get(v).z,-5);assert.equal(v.z,5);}});

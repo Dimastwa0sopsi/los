@@ -4,7 +4,7 @@ import { NetClient } from '../src/game/net';
 (globalThis as any).window.clearTimeout = clearTimeout;
 (globalThis as any).window.setTimeout = setTimeout;
 const storage = new Map<string, string>();
-(globalThis as any).localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v) };
+(globalThis as any).localStorage = { get length() { return storage.size; }, key: (i:number) => [...storage.keys()][i] ?? null, getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k:string) => storage.delete(k) };
 const n = new NetClient('tester', 'm', 'wss://test', { mode:'login', password:'password-123' }) as any;
 const sent: any[] = [];
 n.ws = { readyState: 1, send: (s: string) => sent.push(JSON.parse(s)), close: () => {} };
