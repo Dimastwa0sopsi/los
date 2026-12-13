@@ -23,6 +23,7 @@ jobs:
       - run: npm run check:mobile-controls
       - run: npm run check:mobile-browser
       - run: npm run check:offline-walk
+      - run: npm run check:server-availability
       - run: npm run check:admin
       - run: npm run check:chat-keyboard
       - run: npm run check:buybiz-command

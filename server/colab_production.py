@@ -628,7 +628,7 @@ def main(scope):
             if urllib.parse.urlsplit(runtime.public_url).hostname != DEFAULT_DOMAIN:
                 _say('⚠️', 'Адрес запасной: отправляйте игрокам именно эту ссылку; после перезапуска он может измениться.')
             elif runtime.public_verified:
-                _say('🌐', 'Постоянный домен работает; обычная ссылка на игру:', SITE)
+                _say('🌐', 'Постоянный домен работает. Ссылка выше обновляет адрес сервера в браузере.')
         else:
             _say('⚠️', 'Публичной ссылки нет: для игроков сервер пока недоступен.')
         _say('🗃️', 'Основная база:', Path('/content/drive/MyDrive/los-gorod/data/game.db'))
