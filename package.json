@@ -92,7 +92,7 @@
     "check:local-plates-ui": "esbuild scripts/local-plate-ui-check.tsx --bundle --platform=node --format=cjs --outfile=.check/local-plate-ui.cjs --log-level=error --loader:.jpg=empty --loader:.png=empty --loader:.md=text --define:import.meta.env={} && node .check/local-plate-ui.cjs",
     "check:plate-readiness": "python3 scripts/plate_readiness_check.py",
     "check:colab-economy-audit": "python3 scripts/colab_economy_audit_check.py",
-    "check:colab-production": "python3 scripts/colab-production-check.py",
+    "check:colab-production": "python3 scripts/colab-backup-check.py && python3 scripts/colab-production-check.py",
     "check:account-client": "esbuild scripts/account-client-check.ts --bundle --platform=node --format=cjs --outfile=.check/account-client.cjs --log-level=error --define:import.meta.env={} && node .check/account-client.cjs",
     "check:vehicle-visual-catalogue": "esbuild scripts/export-vehicle-visual-catalogue.ts --bundle --platform=node --format=cjs --outfile=.check/export-vehicle-visual-catalogue.cjs --log-level=error && node .check/export-vehicle-visual-catalogue.cjs --check",
     "check:auction-catalogue": "esbuild scripts/export-auction-catalogue.ts --bundle --platform=node --format=cjs --outfile=.check/export-auction-catalogue.cjs --log-level=error && node .check/export-auction-catalogue.cjs --check",
