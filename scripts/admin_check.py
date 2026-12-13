@@ -62,6 +62,12 @@ t('пропавший игрок помечен, а не подменён пер
 t('карточка честно говорит, что игрока нет', not pl.card()['found'])
 pl.select('')
 t('пустой выбор — это «никого», а не первый игрок', pl.selected == '' and pl.restore_index(['Вася', 'Аня']) is None)
+pl.update([{'id': 10, 'name': 'Петя'}], ['Петя'])
+pl.select('Петя')
+pl.update([{'id': 11, 'name': 'Петя'}], ['Петя'])
+t('замена аккаунта с тем же ником не подменяет выбранного игрока', pl.stale and pl.current() is None)
+pl.select('Петя')
+t('новый аккаунт доступен только после явного выбора', not pl.stale and pl.selected_id == 11)
 
 print('  разделы и действия:')
 ACTS = [
@@ -76,11 +82,11 @@ ACTS = [
 ]
 GROUPS = {'money': '💵 Деньги', 'mod': '🛡 Модерация', 'chat': '📢 Чат и объявления',
           'car': '🚗 Транспорт', 'server': '🖥 Сервер', 'event': '🎉 События', 'tp': '🚀 Телепорт'}
-t('вкладок восемь', len(TABS) == 8, ', '.join(k for k, *_ in TABS))
-t('деньги — свой раздел', action_count(ACTS, 'money') == 2)
-t('сервер собирает server+event', action_count(ACTS, 'server') == 2)
-t('поиск по действиям', [a['id'] for _g, acts in group_actions(ACTS, GROUPS, 'money', 'обнул') for a in acts] == ['money_set_0'])
-t('пустые группы не рисуются', group_actions(ACTS, GROUPS, 'car') == [('🚗 Транспорт', [ACTS[4]])])
+t('ровно четыре нужных раздела', [title for _, title, *_ in TABS] == ['ИГРОКИ', 'ПРЕДМЕТЫ', 'ЛОГИ', 'АДМИН'])
+t('деньги и телепорт относятся к игрокам', action_count(ACTS, 'players') == 3)
+t('модерация и машина относятся к админу', action_count(ACTS, 'admin') == 2)
+t('поиск по действиям', [a['id'] for _g, acts in group_actions(ACTS, GROUPS, 'players', 'обнул') for a in acts] == ['money_set_0'])
+t('пустые группы не рисуются', group_actions(ACTS, GROUPS, 'admin', 'Починить') == [('🚗 Транспорт', [ACTS[4]])])
 
 print('  диагностика связи:')
 d = diagnose(200, 200, '{"server":"los-gorod"}')
@@ -113,24 +119,14 @@ ADMIN_SRC = open(os.path.join(ROOT, 'server', 'colab_admin.py'), encoding='utf-8
 SERVER_SRC = open(os.path.join(ROOT, 'server', 'server.js'), encoding='utf-8').read()
 
 server_ids = set(_re.findall(r"id:\s*'([a-z0-9_]+)'", SERVER_SRC))
-panel_ids = set(_re.findall(r"run\(\s*'([a-z0-9_]+)'", ADMIN_SRC))
+panel_ids = set(_re.findall(r"run_action\(\s*'([a-z0-9_]+)'", ADMIN_SRC))
+panel_ids |= set(_re.findall(r"\('([a-z0-9_]+)',\s*'[^']+',\s*'(?:danger|success|)'\)", ADMIN_SRC))
 missing = sorted(i for i in panel_ids if i not in server_ids)
-t('каждое действие панели есть на сервере', not missing, 'нет на сервере: ' + ', '.join(missing))
-t('панель не шлёт kit_give (набора с таким именем не существует)',
-  'kit_give' not in panel_ids and 'kit_start' in server_ids)
-t('наборы берутся из ответа сервера', 'kit_sel.options = [(str(k), str(k)) for k in kits]' in ADMIN_SRC)
-t('каталог кнопок тоже с сервера', "/admin/actions" in ADMIN_SRC)
-
-srv_groups = set(_re.findall(r"g: '([a-z]+)'", SERVER_SRC))
-covered = set()
-for _k, *_rest in TABS:
-    covered |= set(lib.TAB_GROUPS.get(_k, ()))
-# give/kit — это раздел «Инвентарь»: там свои поля выбора предмета и количества,
-# поэтому каталог ITEM_ACTIONS в общий список групп сознательно не входит
-covered |= {'give', 'kit'}
-lost = sorted(srv_groups - covered)
-t('ни одна группа кнопок не потерялась', not lost, 'некуда положить: ' + ', '.join(lost))
+t('каждое действие панели есть на сервере', bool(panel_ids) and not missing, 'нет на сервере: ' + ', '.join(missing))
+t('в панели нет выдачи готовых наборов', 'kit_sel' not in ADMIN_SRC and 'kit_start' not in ADMIN_SRC)
+t('каталог предметов и доступные действия берутся с сервера', '/admin/items' in ADMIN_SRC and '/admin/actions' in ADMIN_SRC)
 t('телепорт доступен из раздела «Игроки»', 'tp' in lib.TAB_GROUPS['players'])
+t('у каждого из четырёх разделов есть выбор игрока', all("selector_block('" + key + "')" in ADMIN_SRC for key in ('players', 'items', 'log', 'admin')))
 
 print('\n✗ провалов: %d' % fail if fail else '\n✓ логика админ-панели в порядке')
 sys.exit(1 if fail else 0)

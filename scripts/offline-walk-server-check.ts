@@ -6,8 +6,9 @@ import { spawn } from 'node:child_process';
 import { probeGameServer } from '../src/game/serverAvailability';
 import { NetClient } from '../src/game/net';
 import { newState } from '../src/game/state';
+import { MemoryStorage } from './memory-storage';
 const WS = require('ws');
-Object.assign(globalThis, { WebSocket: WS, window: globalThis });
+Object.assign(globalThis, { WebSocket: WS, window: globalThis, localStorage: new MemoryStorage() });
 
 async function main() {
   const dir = mkdtempSync(join(tmpdir(), 'los-walk-server-'));

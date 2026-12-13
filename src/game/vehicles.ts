@@ -365,6 +365,10 @@ function aiSameLevel(y: number, height: number, otherY: number | undefined, othe
 }
 export const laneOff = (kind: string) => (kind === 'highway' ? 4 : kind === 'city' || kind === 'avenue' ? 3 : kind === 'village' ? 2.1 : kind === 'industrial' ? 2.5 : 1.6);
 const cruiseFor = (kind: string) => (kind === 'highway' ? 22 : kind === 'avenue' ? 15 : kind === 'city' ? 13 : kind === 'village' ? 11 : kind === 'industrial' ? 8 : 8);
+const PASSING_HOLD_SECONDS = 4, PASSING_SHIFT_PER_SECOND = 1.8;
+const PASSING_START_BUFFER_SECONDS = .5, PASSING_INCOMING_HORIZON_SECONDS = 4.5, PASSING_UNKNOWN_SPEED_RANGE = 300;
+const JUNCTION_APPROACH_RADIUS = 45, JUNCTION_PRIORITY_BAND = 1.2;
+const JUNCTION_WAIT_LINE = 15, JUNCTION_TURN_CLEAR_RADIUS = 14.5;
 
 export class AIDriver {
   route: number[] = []; k = 0;
@@ -381,10 +385,13 @@ export class AIDriver {
   private speedTimer = 20; private speeding = 0;
   private lightDecisionNode = -1; private ignoreThisLight = false;
   private passingT = 0; private passingOffset = 0;
+  /** Локальное намерение: на этом тике выезд занят, поэтому мы ждём до узла. */
+  private blockedExitNode = -1;
   setRoute(L: WorldLayout, from: number, to: number, final: { x: number; z: number } | null): boolean {
     const p = astar(L, from, to);
     if (!p) return false;
     this.route = p; this.k = 0; this.mode = 'route'; this.final = final; this.arrived = false;
+    this.blockedExitNode = -1;
     return true;
   }
   /** перестрелка рядом: водитель жмёт газ и уходит от опасности, забыв про светофоры */
@@ -439,6 +446,7 @@ export class AIDriver {
   }
   step(v: Vehicle, dt: number, ctx: AICtx, speedLimit = Infinity): { desired: number; target: number } {
     const L = ctx.L;
+    this.blockedExitNode = -1;
     // паника затихает: уехали достаточно далеко от места стрельбы — снова обычная езда
     if (this.panicT > 0) {
       this.panicT = Math.max(0, this.panicT - dt);
@@ -544,8 +552,14 @@ export class AIDriver {
       const dot = Math.cos(o.heading)*uz + Math.sin(o.heading)*ux;
       const cross = Math.sin(o.heading)*uz - Math.cos(o.heading)*ux;
       return {side: Math.abs(cross)*o.spec.len/2 + Math.abs(dot)*o.spec.wid/2,
-        front: Math.abs(dot)*o.spec.len/2 + Math.abs(cross)*o.spec.wid/2};
+        front: Math.abs(dot)*o.spec.len/2 + Math.abs(cross)*o.spec.wid/2, roadSpeed: o.speed * dot};
     };
+    const plannedSpeed = Math.min(v.spec.maxSpeed, speedLimit, Math.max(
+      cruiseFor(kind) * this.speedMul * (this.speeding > 0 ? 1.35 : 1), panic ? this.panicSpeed : 0));
+    const ownSpeed = Math.max(0, v.speed, Number.isFinite(plannedSpeed) ? plannedSpeed : 0);
+    const passMargin = v.spec.len / 2 + 4;
+    const forwardReserve = (otherSpeed:number, seconds:number, minimum:number) =>
+      Number.isFinite(otherSpeed) && Number.isFinite(ownSpeed) ? Math.max(minimum, (ownSpeed - otherSpeed) * seconds + passMargin) : PASSING_UNKNOWN_SPEED_RANGE;
     this.passingT = Math.max(0, this.passingT - dt);
     const junction=L.nodes[b];
     if (!this.passingT && this.passingOffset > -0.1 && (this.mode === 'wander' || this.mode === 'route') && (kind === 'city' || kind === 'avenue' || kind === 'highway' || kind === 'village') && roomOnRoad && segmentRemaining > 8) {
@@ -568,10 +582,23 @@ export class AIDriver {
         if ([...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])].some(p=>samePersonLevel(p) && Math.hypot(p.x-junction.x,p.z-junction.z)<20)) return false;
         return true;
       });
+      // Оставляем место на весь выезд и возвращение, а не только на текущем
+      // кадре: быстрая встречная или машина сзади может быть дальше старых
+      // фиксированных 65/18 м и всё равно успеть к полосе объезда.
+      const passTime = PASSING_HOLD_SECONDS + passDistance / PASSING_SHIFT_PER_SECOND + PASSING_START_BUFFER_SECONDS;
       const clear = !ctx.vehicles.some(o => {
         if (o === v || !o.model.group.visible || !sameVehicleLevel(o)) return false;
         const f = along(o.x,o.z), side = laneSide(o.x,o.z), size=body(o);
-        return f + size.front > -18 && f - size.front < 65 && Math.abs(side + passDistance) < size.side + v.spec.wid/2 + .5;
+        if (Math.abs(side + passDistance) >= size.side + v.spec.wid/2 + .5) return false;
+        const otherSpeed = size.roadSpeed;
+        // Сетевая копия с неизвестной скоростью не считается свободным путём
+        // в доступном локальном диапазоне. Это не авторитетный прогноз сети.
+        if (!Number.isFinite(otherSpeed) || !Number.isFinite(ownSpeed)) return f + size.front > -PASSING_UNKNOWN_SPEED_RANGE && f - size.front < PASSING_UNKNOWN_SPEED_RANGE;
+        const front = forwardReserve(otherSpeed, passTime, 65);
+        // Своя машина может затормозить перед препятствием, поэтому для
+        // приближения сзади нельзя рассчитывать на сохранение её скорости.
+        const rear = Math.max(18, Math.max(0, otherSpeed) * passTime + passMargin);
+        return f + size.front > -rear && f - size.front < front;
       });
       const people = [...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])];
       const clearPeople = !people.some(p => {
@@ -597,7 +624,7 @@ export class AIDriver {
             }
           }
         }
-        if (clearWall) this.passingT = 4;
+        if (clearWall) this.passingT = PASSING_HOLD_SECONDS;
       }
     }
     // Если встречная машина появилась уже во время манёвра, тормозим;
@@ -630,8 +657,12 @@ export class AIDriver {
     const passHazard = passing && (junctionHazard || passWallHazard || ctx.vehicles.some(o => {
       if (o === v || !o.model.group.visible || !sameVehicleLevel(o)) return false;
       const f=along(o.x,o.z), side=laneSide(o.x,o.z), size=body(o);
-      return f + size.front > 0 && f - size.front < 35 && Math.abs(side + passDistance) < size.side + v.spec.wid/2 + .5 &&
-        (Math.abs(o.speed) < .5 || Math.cos(angleDiff(o.heading, v.heading)) < -.3);
+      if (f + size.front <= 0 || Math.abs(side + passDistance) >= size.side + v.spec.wid/2 + .5) return false;
+      const otherSpeed=size.roadSpeed, approaching=!Number.isFinite(otherSpeed) || otherSpeed < -.5;
+      // Новую встречную машину замечаем раньше фиксированных 35 м: при
+      // высокой скорости этого расстояния не хватало даже для торможения.
+      const horizon=approaching ? forwardReserve(otherSpeed, PASSING_INCOMING_HORIZON_SECONDS, 35) : 35;
+      return f - size.front < horizon && (approaching || Math.abs(o.speed) < .5 || Math.cos(angleDiff(o.heading, v.heading)) < -.3);
     }) || [...(ctx.pedestrians ?? []), ...(!ctx.player.inVehicle ? [ctx.player] : [])].some(p => {
       if (!samePersonLevel(p)) return false;
       const f=along(p.x,p.z), side=laneSide(p.x,p.z);
@@ -670,7 +701,7 @@ export class AIDriver {
       return f > -v.spec.len/2-4 && f < v.spec.len/2+10 && returnCorridor(side, v.spec.wid/2 + 1);
     }));
     const wantOffset = this.passingT > 0 || returnBlocked ? -passDistance : 0;
-    this.passingOffset += clamp(wantOffset - this.passingOffset, -dt * 1.8, dt * 1.8);
+    this.passingOffset += clamp(wantOffset - this.passingOffset, -dt * PASSING_SHIFT_PER_SECOND, dt * PASSING_SHIFT_PER_SECOND);
     tx += -uz * this.passingOffset; tz += ux * this.passingOffset;
     const desired = Math.atan2(tx - v.x, tz - v.z);
     // скорость
@@ -747,7 +778,10 @@ export class AIDriver {
           });
         }
         if (blockedVehicle || blockedPerson || blockedWall) {
-          const stopLine = 9 + Math.max(0, (v.spec.len - 4.4) / 2);
+          this.blockedExitNode = b;
+          // Оставляем место не только для себя, но и для поворота автобуса
+          // или тягача из соседнего потока, пока этот выезд занят.
+          const stopLine = JUNCTION_WAIT_LINE + Math.max(0, (v.spec.len - 4.4) / 2);
           target = Math.min(target, Math.sqrt(2 * 4 * Math.max(0, segmentRemaining - stopLine)) * 0.9);
         }
       }
@@ -771,11 +805,12 @@ export class AIDriver {
         this.lightDecisionNode = b;
         this.ignoreThisLight = this.trafficViolations && this.mode === 'wander' && ctx.rand() < 0.03;
       }
-      // Длинный кузов должен останавливаться дальше от узла: иначе его
-      // передняя часть остаётся на пути поперечного транспорта на зелёный.
+      // Место для размаха поворачивающего грузовика на зелёный. Если
+      // водитель уже внутри узла, ему нужно освободить его, а не замереть.
       const lightExtra = Number.isFinite(v.spec.len) ? Math.max(0, (v.spec.len - 4.4) / 2) : 0;
-      const dn = Math.hypot(bn.x - v.x, bn.z - v.z) - 10.5 - lightExtra;
-      if (!this.ignoreThisLight && (st === 'red' || (st === 'yellow' && dn > 4)) && dn > -1.5) target = Math.min(target, Math.sqrt(2 * 5 * Math.max(0, dn)) * 0.9);
+      const lightDistance = Math.hypot(bn.x - v.x, bn.z - v.z);
+      const dn = lightDistance - (JUNCTION_WAIT_LINE + .5) - lightExtra;
+      if (!this.ignoreThisLight && (st === 'red' || (st === 'yellow' && dn > 4)) && lightDistance > 9 + lightExtra) target = Math.min(target, Math.sqrt(2 * 5 * Math.max(0, dn)) * 0.9);
       if (st === 'flash' && dn < 12) target = Math.min(target, 7);
     }
     return this.apply(v, dt, desired, target, ctx);
@@ -806,13 +841,13 @@ export class AIDriver {
         const nb = nodes[index], nd = ctx.L.nodes[nb];
         if (!nd || !Number.isFinite(nd.x) || !Number.isFinite(nd.z)) continue;
         const myD = Math.hypot(nd.x - v.x, nd.z - v.z), leaving = index === 1;
-        if (myD > (leaving ? 12 + extraLength(v) : 26 + extraLength(v))) continue;
+        if (myD > (leaving ? 12 + extraLength(v) : JUNCTION_APPROACH_RADIUS + extraLength(v))) continue;
         for (const o of ctx.vehicles) {
           if (o === v || !o.ai || !o.model.group.visible || !aiSameLevel(v.y,v.spec.hei,o.role === 'npcpuppet' ? undefined : o.y,o.spec.hei)) continue;
           const od = Math.hypot(nd.x - o.x, nd.z - o.z);
           const otherLeaving = o.ai.route[o.ai.k] === nb && od < 12 + extraLength(o);
           if (!otherLeaving && o.ai.route[o.ai.k + 1] !== nb) continue;
-          if (od > 26 + extraLength(o) || !Number.isFinite(od)) continue;
+          if (od > JUNCTION_APPROACH_RADIUS + extraLength(o) || !Number.isFinite(od)) continue;
           // Встречные машины, поворачивающие на перекрёстке, могут пересечься,
           // хотя их направления до начала манёвра противоположны. Сохраняем
           // направление въезда и после раннего переключения отрезка.
@@ -835,24 +870,36 @@ export class AIDriver {
               (dot > 0.7 && (myApproach.turn || otherApproach.turn));
           }
           if (!conflicting) continue;
-          // Остановившийся до перекрёстка водитель на красный не блокирует
-          // зелёный поток; уже вошедшую или нарушающую машину не игнорируем.
           const from = ctx.L.nodes[o.ai.route[o.ai.k]];
           const safeStop = Number.isFinite(o.spec.len) && o.spec.len > 0 ? 7 + o.spec.len / 2 : Infinity;
-          if (!otherLeaving && od > Math.max(12, safeStop) && Math.abs(o.speed) < 0.3 && o.ai.mode === 'idle') continue;
-          if (!otherLeaving && od > safeStop && Math.abs(o.speed) < 0.3 && nd.light && from && o.ai.obeyLights && o.ai.panicT <= 0 && !o.ai.ignoreThisLight) {
+          const turnRoom = Math.max(safeStop, JUNCTION_TURN_CLEAR_RADIUS + extraLength(o));
+          const stopped = !otherLeaving && Math.abs(o.speed) < 0.3;
+          // Уступаем потокам, пока собственный выезд занят, но только если
+          // действительно стоим достаточно далеко от размаха чужого кузова.
+          if (stopped && od > turnRoom && o.ai.blockedExitNode === nb) continue;
+          const requiredRoom = myApproach?.turn && extraLength(v) > 0 ? turnRoom : safeStop;
+          if (stopped && od > Math.max(12, requiredRoom) && o.ai.mode === 'idle') continue;
+          // Стоящий на красный не блокирует зелёный. Машину, уже оказавшуюся
+          // слишком близко для нашего поворота, нарушителя и едущую не игнорируем.
+          if (stopped && od > requiredRoom && nd.light && from && o.ai.obeyLights && o.ai.panicT <= 0 && !o.ai.ignoreThisLight) {
             const ew = Math.abs(nd.x - from.x) > Math.abs(nd.z - from.z);
             if (ctx.lightState(nb, ew) === 'red') continue;
           }
-          // На равной дистанции единый приоритет предотвращает одновременный
-          // старт двух машин; для старых тестовых объектов без ID — ось дороги.
-          const byId = Number.isSafeInteger(v.id) && Number.isSafeInteger(o.id) && v.id !== o.id;
+          // Общий порядок полос расстояния и ID транзитивен: попарный допуск
+          // «плюс-минус метр» мог создать круг из трёх уступающих водителей.
+          // Для старых объектов без уникального ID используем порядок списка.
+          const myHasId = Number.isSafeInteger(v.id), otherHasId = Number.isSafeInteger(o.id);
+          const myRank = Math.floor(myD / JUNCTION_PRIORITY_BAND), otherRank = Math.floor(od / JUNCTION_PRIORITY_BAND);
+          const tieFirst = myHasId !== otherHasId ? otherHasId :
+            myHasId && o.id !== v.id ? o.id < v.id :
+            ctx.vehicles.indexOf(v) < 0 || ctx.vehicles.indexOf(o) < ctx.vehicles.indexOf(v);
           const otherFirst = otherLeaving !== leaving ? otherLeaving :
-            leaving ? (od > myD + 1.2 ? true : od < myD - 1.2 ? false : byId ? o.id < v.id : false) :
-            od < myD - 1.2 ? true : od > myD + 1.2 ? false :
-            byId ? o.id < v.id : Math.abs(Math.sin(o.heading)) > Math.abs(Math.sin(v.heading));
+            myRank !== otherRank ? (leaving ? otherRank > myRank : otherRank < myRank) : tieFirst;
           const longPairMargin = extraLength(v) > 0 && extraLength(o) > 0 ? 2 : 0;
-          if (otherFirst) { target = Math.min(target, Math.max(0, (myD - 8 - extraLength(v) - extraLength(o) - longPairMargin) * 0.85)); break; }
+          const turnMargin = (extraLength(v) > 0 || extraLength(o) > 0) && (myApproach?.turn || otherApproach?.turn) ? 5 : 0;
+          // Проверяем всех соседей, а не первого уступаемого: более дальний
+          // автобус может требовать большего запаса, чем легковая рядом.
+          if (otherFirst) target = Math.min(target, Math.max(0, (myD - 8 - extraLength(v) - extraLength(o) - longPairMargin - turnMargin) * 0.85));
         }
       }
       // Дистанция зависит от скорости и реальных габаритов соседнего кузова.

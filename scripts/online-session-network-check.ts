@@ -4,9 +4,11 @@ import {tmpdir} from 'node:os';
 import {join,delimiter} from 'node:path';
 import {spawn} from 'node:child_process';
 import {NetClient} from '../src/game/net';
+import {MemoryStorage} from './memory-storage';
 const WS=require('ws');
 (globalThis as any).WebSocket=WS;
 (globalThis as any).window=globalThis;
+(globalThis as any).localStorage=new MemoryStorage();
 async function main(){
  const dir=mkdtempSync(join(tmpdir(),'los-online-only-'));cpSync(join(process.cwd(),'server'),dir,{recursive:true});writeFileSync(join(dir,'package.json'),'{"type":"commonjs"}');
  const port=23000+Math.floor(Math.random()*20000);
@@ -16,9 +18,9 @@ async function main(){
  try {
   await new Promise<void>((resolve,reject)=>{let text='';const timer=setTimeout(()=>reject(Error('server startup timeout '+text)),10000);proc.stdout.on('data',d=>{text+=d;if(text.includes('Los-Gorod server on')){clearTimeout(timer);resolve();}});proc.stderr.on('data',d=>text+=d);proc.once('exit',code=>{clearTimeout(timer);reject(Error('server exited '+code+': '+text));});});
   net=new NetClient('OnlineOnlyTest','m',`ws://127.0.0.1:${port}`,{mode:'register',password:'example-password-123'});
-  let opens=0;let loginResolve:(first:boolean)=>void=()=>{};
+  let opens=0;let restoredAccount:any=null;let loginResolve:(first:boolean)=>void=()=>{};
   net.onChange=()=>{if(net!.ready && !net!.sessionReady)opens++;};
-  net.onLogin=(_p,first)=>loginResolve(first);
+  net.onLogin=(_p,first,state)=>{restoredAccount=state;loginResolve(first);};
   const login=()=>new Promise<boolean>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('login timeout')),10000);loginResolve=(first)=>{clearTimeout(timer);resolve(first);};});
   const firstWorld=new Promise<any>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('hamster snapshot timeout')),10000);net!.onHamsterWorld=w=>{clearTimeout(timer);resolve(w);};});
   let logged=login();net.connect();assert.equal(await logged,true);assert(net.sessionReady);assert(opens>=1,'период до подтверждения логина не замечен');
@@ -37,15 +39,21 @@ async function main(){
   const pv:[string,string,string,number,number,number,number,string]=['car1','lada','#aabbcc',initial.x,0,initial.z,0,''];
   const pp:[string,string,0|1,0|1]=['car1','А123ВС 77',1,0];
   const camp={x:initial.x,y:0,z:initial.z,a:1};
-  net.sendState({x:initial.x,y:0,z:initial.z,a:0,s:0,v:'',c:'',seat:0,tr:[tr],th:'car1',pv:[pv],pp:[pp],camp,fl:1});await receivedTrunk;
+  const look=['m','#ccaa88','short','#302010','tshirt','#123456','jeans','#654321','#222222'] as [string,string,string,string,string,string,string,string,string];
+  net.sendState({x:initial.x,y:0,z:initial.z,a:0,s:0,v:'',c:'',seat:0,tr:[tr],th:'car1',pv:[pv],pp:[pp],camp,fl:1,wet:3,l:look});await receivedTrunk;
+  assert.equal(other.players.get(net.id!)!.st!.wet,3);assert.deepEqual(other.players.get(net.id!)!.st!.l,look);
+  const receivedDry=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('dry update timeout')),5000);const sock=(other as any).ws;const handler=(data:any)=>{const m=JSON.parse(String(data));if(m.type==='chat' && typeof m.text==='string' && m.text.startsWith('§LG{') && JSON.parse(m.text.slice(3)).wet===0){clearTimeout(timer);sock.off('message',handler);resolve();}};sock.on('message',handler);});
+  net.sendState({x:initial.x,y:0,z:initial.z,a:0,s:0,v:'',c:'',seat:0,tr:[tr],th:'car1',pv:[pv],pp:[pp],camp,fl:1,wet:0});await receivedDry;
+  assert.equal(other.players.get(net.id!)!.st!.wet,0);assert.deepEqual(other.players.get(net.id!)!.st!.l,look,'appearance persists between full snapshots');
   assert.deepEqual(other.players.get(net.id!)!.st!.camp,camp);assert.equal(other.players.get(net.id!)!.st!.fl,1);
   assert.deepEqual(other.players.get(net.id!)!.st!.tr,[tr]);assert.deepEqual(other.players.get(net.id!)!.st!.pv,[pv]);assert.deepEqual(other.players.get(net.id!)!.st!.pp,[pp]);assert.equal(other.players.get(net.id!)!.st!.th,'car1');
   const socket=(net as any).ws;
   const ack=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('save timeout')),5000);socket.addEventListener('message',(e:any)=>{const m=JSON.parse(e.data);if(m.type==='account_saved'){clearTimeout(timer);assert(m.ok);resolve();}},{once:false});});
   const olderCars=Array.from({length:12},(_,i)=>({uid:`older-${i}`,type:'lada',color:'#aabbcc',pos:{x:initial.x+100+i,z:initial.z,y:0,a:0},tuning:{}}));
-  net.saveAccount({money:24500,inventory:{water:2},lastCar:'saved-car',vehicles:[...olderCars,{uid:'saved-car',type:'lada',color:'#aabbcc',pos:{x:initial.x,z:initial.z,y:2.5,a:0},tuning:{plate:'А123ВС 77',plateFront:true,plateBack:false},trunk:{water:7}}],privateNote:'must-not-leak'});await ack;assert(net.accountSaved);
+  const clothes={wetClothes:{topUntil:Date.now()+300000,bottomUntil:0},beachOutfit:{top:'tshirt',topColor:'#123456',bottom:'jeans',bottomColor:'#654321',shoes:'#222222',wet:{topUntil:Date.now()+300000,bottomUntil:0}}};
+  net.saveAccount({...clothes,money:24500,inventory:{water:2},lastCar:'saved-car',vehicles:[...olderCars,{uid:'saved-car',type:'lada',color:'#aabbcc',pos:{x:initial.x,z:initial.z,y:2.5,a:0},tuning:{plate:'А123ВС 77',plateFront:true,plateBack:false},trunk:{water:7}}],privateNote:'must-not-leak'});await ack;assert(net.accountSaved);
   const rejoinedWorld=eventFor(net);logged=login();const closed=new Promise<void>(resolve=>socket.once('close',()=>resolve()));socket.terminate();await closed;assert(!net.sessionReady);
-  assert.equal(await logged,false);assert(net.sessionReady);assert(opens>=2,'после переподключения готовность не должна наступать до авторизации');assert(net.accountSaved);
+  assert.equal(await logged,false);assert.deepEqual(restoredAccount.wetClothes,clothes.wetClothes);assert.deepEqual(restoredAccount.beachOutfit,clothes.beachOutfit);assert(net.sessionReady);assert(opens>=2,'после переподключения готовность не должна наступать до авторизации');assert(net.accountSaved);
   assert.deepEqual((await rejoinedWorld).event,ev1.event);
   const otherId=other.id!;assert(net.players.has(otherId));
   const left=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('player leave timeout')),3000);net!.onChange=()=>{if(!net!.players.has(otherId)){clearTimeout(timer);net!.onChange=null;resolve();}};});

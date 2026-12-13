@@ -2,6 +2,8 @@ import './domstub';
 import { strict as assert } from 'node:assert';
 import { NetClient } from '../src/game/net';
 import { Game } from '../src/game/game';
+import { MemoryStorage } from './memory-storage';
+(globalThis as any).localStorage=new MemoryStorage();
 let clock=1000;
 Object.defineProperty(globalThis,'performance',{value:{now:()=>clock},configurable:true});
 (globalThis as any).WebSocket={OPEN:1};

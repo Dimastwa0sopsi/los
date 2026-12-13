@@ -1,3 +1,4 @@
+import { changeBeachOutfit, changeWornLook, soakWornClothes, wetClothingFlags, WET_ENERGY_MULTIPLIER } from './beachClothes';
 import { canUseWingJump, equipLimited, slipperSpeedMultiplier } from './limitedLook';
 import {stepCustody,validCustodyState} from './policeCustodyLab';
 import {planCustodyRoute} from './policeRouteLab';
@@ -10,7 +11,8 @@ import { generateSpeedCameras, cameraDetects, cameraFine, type SpeedCamera } fro
 import * as THREE from 'three';
 import { CITY_SIZE, CHUNK, SAVE_KEY, clamp, angleDiff, RNG, type Settings, resolveMobile, LANE_OFF, saveSettings, qualityPreset } from './config';
 import { generateLayout, nearestRoadPoint, astar, validRoadLink, type WorldLayout, type Building } from './worldgen';
-import { NetClient, genderColor, type RemoteState, type NetEvent, type Listing, type ChatMsg, type ServerPlayer } from './net';
+import { NetClient, genderColor, type RemoteState, type NetEvent, type Listing, type ChatMsg, type ServerPlayer, type BankOutcome } from './net';
+import { BANK_MAX, type BankAction } from './bankJournal';
 import { sendTicket } from './support';
 import { Combat } from './combat';
 import { runCommand, COMMANDS, CAT_NAMES, type CmdCat } from './commands';
@@ -23,7 +25,7 @@ import { EconomyBarrier, type EconomyRequest, type EconomyRecovery } from './eco
 import { EconomyJournal } from './economyJournal';
 import { Character, type Pose } from './character';
 import { Vehicle, AIDriver, playerDrive, damagedSpeedLimit, heliLanded, nearestNodeFast, trafficCrash, trafficSpawnOverlap, vehicleAxisContact, vehicleSweepContact, laneOff, type AICtx, type DriveResult } from './vehicles';
-import { PedSystem, randomLook, pedestrianObstacle, type Ped, type PedVehicle, type PedVehicleMotion } from './npc';
+import { PedSystem, randomLook, pedestrianObstacle, NPC_OWNERSHIP_RADIUS, NPC_SIMULATION_RADIUS, BEACH_OBSERVER_RADIUS, BEACH_VEHICLE_LOOKAHEAD_SECONDS, BEACH_VEHICLE_LOOKAHEAD_DISTANCE, type Ped, type PedVehicle, type PedVehicleMotion } from './npc';
 import { buildInterior, interiorForBuilding, MALL_SHOP_KINDS, type Interior, type InteriorKind, type InteriorSeat } from './interiors';
 import { Sound } from './audio';
 import { Input } from './input';
@@ -82,11 +84,11 @@ export interface HudState {
   gain: number; crouch: boolean; cover: boolean; editor: boolean; stunt: null | { angle: number; t: number; kind: string };
   gun: null | { mag: number; reserve: number; aiming: boolean; spread: number; reloading: boolean; name: string; ammoName: string; driveBy: boolean }; hitMarker: boolean; hurt: number; blocking: boolean; riding: boolean; drift: number; driftAssist: boolean; firstPerson: boolean;
 }
-export interface Remote { plate: string; crouch: boolean; listings: Vehicle[]; listKey: string; props: [string, number][]; taxi: boolean; id: number; char: Character; tag: THREE.Sprite; veh: Vehicle | null; vehKey: string; x: number; z: number; y: number; a: number; phase: number; lookKey: string; color: string; name: string; spd: number; flinch: number; inVeh: boolean; ikey: string; visible: boolean; weapon: number; tagName: string; hp: number; driving: boolean; vehSeat: number; vehIdle: number }
+export interface Remote { plate: string; crouch: boolean; listings: Vehicle[]; listKey: string; props: [string, number][]; taxi: boolean; id: number; char: Character; tag: THREE.Sprite; veh: Vehicle | null; vehKey: string; x: number; z: number; y: number; a: number; phase: number; lookKey: string; color: string; name: string; spd: number; flinch: number; inVeh: boolean; rideOwner: number | null; ikey: string; visible: boolean; weapon: number; tagName: string; hp: number; driving: boolean; vehSeat: number; vehIdle: number }
 export type Panel =
   | { type: 'context'; choices: { label: string; run: () => void }[] }
   | { type: 'shop'; kind: ShopKind; title: string; items: string[] } | { type: 'kiosk'; id: number } | { type: 'market'; sellUid?: string }
-  | { type: 'cityhall' } | { type: 'tuning'; uid: string } | { type: 'trunk'; uid: string } | { type: 'clothes' } | { type: 'barber' } | { type: 'hospital' } | { type: 'police'; title: string }
+  | { type: 'cityhall' } | { type: 'fines' } | { type: 'notices'; board: string } | { type: 'tuning'; uid: string } | { type: 'trunk'; uid: string } | { type: 'clothes' } | { type: 'barber' } | { type: 'hospital' } | { type: 'police'; title: string }
   | { type: 'property'; b: number; unit: number } | { type: 'garage'; id: number } | { type: 'vadmin'; village: string } | { type: 'factory' } | { type: 'bank' }
   | { type: 'catGuide' } | { type: 'pc'; mode: 'office' | 'home' } | { type: 'officehr' } | { type: 'livestock' } | { type: 'dealer'; scooter?: boolean } | { type: 'trucker' } | { type: 'emotes'; dance?: boolean } | { type: 'passport' } | { type: 'trade' } | { type: 'tradeInvite' } | { type: 'plant'; key: string; basement: boolean } | { type: 'quest' } | { type: 'editor'; fresh: boolean } | { type: 'listing'; uid: string; slot: number } | { type: 'info'; title: string; text: string } | { type: 'map'; mode: 'waypoint' | 'taxi' | 'autopilot' } | { type: 'phone'; tab?: string } | { type: 'onlineJoin' } | { type: 'inventory' } | { type: 'promo' } | { type: 'settings' } | { type: 'help'; tab?: string } | { type: 'farm' } | { type: 'radio'; listenOnly?: boolean } | { type: 'bar'; name?: string; casino?: boolean } | { type: 'ozgim' } | { type: 'casino'; name?: string } | { type: 'roulette'; name?: string } | { type: 'svc'; kind: SvcKind } | { type: 'ads' };
 /** городские услуги: мойка, шиномонтаж, доставка, парковка, автомат, ломбард, садок, стоянка, запчасти */
@@ -302,6 +304,15 @@ export class Game {
   private onlineExitPending = false;
   private economyLabBase: string | null = null;
   private economyLabInstalledId: string | null = null;
+  /** Freeze the legacy simulation/save queue while a bank wallet operation is reconciled. */
+  private bankSync = false;
+  private bankCashInterrupted = false;
+  private bankBaseMoney: number | null = null;
+  private bankDeferred: (() => void)[] = [];
+  /** Pending optimistic ad charges are tracked separately from remote boards,
+   * which may be replaced by a broadcast before the server rejects a buy. */
+  private pendingAdBuys = new Map<string, {price:number; text:string; tag:AdTag; who:string}>();
+  get bankBusy() { return this.bankSync; }
   voice = new NearbyVoice((id,signal)=>this.net?.sendVoice(id,signal), text=>this.toast(text));
   toggleVoice() {
     if (this.voice.micOn || this.voice.starting) { this.voice.stopMicrophone(); return; }
@@ -772,7 +783,7 @@ export class Game {
     }
     let owned: boolean[] | undefined;
     if (b.kind === 'apartment') owned = [0, 1, 2, 3].map((u) => this.state.properties.includes(`${b.id}:${u}`));
-    const it = buildInterior(kind, { seed: b.id, owned, name: b.name });
+    const it = buildInterior(kind, { seed: b.id, owned, name: b.name, layout: this.L });
     this.setInterior(it, kind);
     this.state.location = { b: b.id };
     this.syncHomeSpeakerVisual();
@@ -831,7 +842,7 @@ export class Game {
   }
   // ================= ГЛОБАЛЬНЫЕ КЛАВИШИ =================
   private globalKey(code: string, event?: KeyboardEvent) {
-    if (this.intro || this.onlineExitPending || (this.onlineRequired && (!this.online || !this.net?.sessionReady))) return;
+    if (this.intro || this.bankSync || this.onlineExitPending || (this.onlineRequired && (!this.online || !this.net?.sessionReady))) return;
     if (this.offlineWalk) {
       // Модальная форма автовхода отключает ввод вне игрового panel.
       if (this.input && !this.input.enabled && !this.panel) return;
@@ -910,7 +921,7 @@ export class Game {
   }
   openComputerRadio() { if (this.selectComputerRadioSource()) this.openPanel({type:'radio'}); }
   openPanel(p: Panel) {
-    if (this.economyLabPaused || this.onlineExitPending) return;
+    if (this.economyLabPaused || this.bankSync || this.onlineExitPending) return;
     if (this.offlineWalk && !['settings', 'map', 'help'].includes(p.type)) { this.toast('Во время прогулки доступны поездка, карта и настройки'); return; }
     if (this.offlineWalk) this.stopOfflineWalkCar();
     if (this.soloDetained() && p.type !== 'settings') { this.toast('Вы задержаны'); return; }
@@ -922,7 +933,7 @@ export class Game {
       const car = this.vehicles.find(v => v.owned?.uid === uid);
       const anim = car && this.testTrunks.get(car); if (anim) anim.opening = false;
     }
-    this.panel = null; this.lookOrbit = 0; if (this.input) { this.input.enabled = true; this.input.releaseAll(); } this.cb.onPanel(null);
+    this.panel = null; this.lookOrbit = 0; if (this.input) { this.input.enabled = !this.bankSync && !this.economyLabPaused && !this.onlineExitPending; this.input.releaseAll(); } this.cb.onPanel(null);
   }
   toast(t: string) { this.cb.onToast(t); }
   // ================= ЦИКЛ =================
@@ -948,7 +959,7 @@ export class Game {
   }
   private update(dt: number) {
     // Freeze timers, movement, jobs and autosaves while reconciling; rendering continues.
-    if (this.economyLabPaused || this.onlineExitPending) return;
+    if (this.economyLabPaused || this.bankSync || this.onlineExitPending) return;
     if (this.onlineRequired && !this.intro && (!this.online || !this.net?.sessionReady)) { this.emitHud(dt); return; }
     const s = this.state;
     this.ensureOwnedMask();
@@ -966,6 +977,7 @@ export class Game {
     if (detained && this.state.soloCustody?.phase === 'jailed') {
       this.player.root.position.set(this.px, this.py, this.pz); this.player.root.rotation.set(0, this.pa, 0); this.player.pose('idle', performance.now()/1000);
     } else this.updatePlayer(dt);
+    this.player.setWet(wetClothingFlags(this.state));
     this.updateSoloCustody(dt);
     this.enforceWorldBounds();
     this.updateWorldSystems(dt, pedVehicleStarts);
@@ -979,14 +991,53 @@ export class Game {
     const result = new Map<Vehicle, PedVehicleMotion>();
     for (const v of this.vehicles) {
       // Interpolated remote snapshots cannot establish a reliable travelled path.
-      if (v.role === 'remote' || v.role === 'npcpuppet' || !v.model.group.visible) continue;
+      if (v.role === 'remote' || v.role === 'npcpuppet') continue;
       result.set(v,{x:v.x,y:v.y,z:v.z,heading:v.heading,speed:v.speed});
     }
     return result;
   }
+  /** Only use a handover source while its owner is known online and outdoors. */
+  private isOutdoorBeachOwner(id: number): boolean {
+    const net=this.net, remote=this.remotes.get(id), peer=net?.players.get(id);
+    return !!(this.online && net?.sessionReady && remote && !remote.ikey && peer?.st && !peer.st.i && performance.now()-peer.stT<3000);
+  }
+  /** Points of off-screen beach transitions that an outdoor peer can watch. */
+  private observedDistantBeachPoints(): {x:number;z:number}[] {
+    if (!this.online || this.interior || !this.peds?.peds.length) return [];
+    const observers = [...this.remotes.values()].filter(r=>!r.ikey);
+    if (!observers.length) return [];
+    const points: {x:number;z:number}[] = [];
+    for (const p of this.peds.peds) {
+      const route = p.kind === 'beach' ? p.beachRoute : undefined;
+      if (!route || !(p.state === 'leave' || (p.state === 'walk' && p.timer === -1) || (p.state === 'gone' && route.arrivalDelay !== undefined))) continue;
+      const spots = [{x:p.x,z:p.z},{x:p.homeX,z:p.homeZ},route.exit];
+      // An arrival can start far from its saved position, so test every
+      // transition point rather than only the visitor's current coordinates.
+      if (spots.some(q=>Math.abs(q.x-this.px)+Math.abs(q.z-this.pz) > NPC_SIMULATION_RADIUS) &&
+          observers.some(r=>spots.some(q=>Math.abs(r.x-q.x)+Math.abs(r.z-q.z) <= BEACH_OBSERVER_RADIUS))) points.push(...spots);
+    }
+    return points;
+  }
   private pedestrianVehicles(starts?: Map<Vehicle, PedVehicleMotion>): PedVehicle[] {
     if (this.interior) return [];
-    return this.vehicles.filter(v=>v.model.group.visible && Math.abs(v.x-this.px)+Math.abs(v.z-this.pz)<160).map(v=>({
+    // A model hidden by draw distance still exists for a pedestrian owned by
+    // this client. Only exclude a driven remote car in another interior;
+    // parked network snapshots remain on the street even if their owner left it.
+    const indoors = new Set<Vehicle>();
+    if (this.online) for (const r of this.remotes.values()) if (r.ikey && r.veh) indoors.add(r.veh);
+    const beachPoints = this.observedDistantBeachPoints();
+    return this.vehicles.filter(v=>{
+      if (indoors.has(v)) return false;
+      // Include a long rotated body at the simulation edge and the bounded
+      // distance a moving car can cover in the beach steering lookahead.
+      const extent = Math.SQRT2 * ((v.spec.len + v.spec.wid) / 2 + 1);
+      const motion = Number.isFinite(v.speed) && Math.abs(v.speed) > .3
+        ? Math.SQRT2 * Math.min(BEACH_VEHICLE_LOOKAHEAD_DISTANCE, Math.abs(v.speed) * BEACH_VEHICLE_LOOKAHEAD_SECONDS) : 0;
+      if (Math.abs(v.x-this.px)+Math.abs(v.z-this.pz) <= NPC_SIMULATION_RADIUS + extent + motion) return true;
+      // Include vehicles near a remotely watched transition even if its owner
+      // is elsewhere. The extra margin covers a running pedestrian's forecast.
+      return beachPoints.some(q=>Math.abs(v.x-q.x)+Math.abs(v.z-q.z) <= 20 + extent + motion);
+    }).map(v=>({
       x:v.x,y:v.role==='npcpuppet' ? undefined : v.y,z:v.z,height:v.spec.hei,speed:v.speed,r:v.spec.len/2,
       heading:v.heading,length:v.spec.len,width:v.spec.wid,mine:v===this.inVeh && !this.passenger,
       canHit:v.role!=='remote' && v.role!=='npcpuppet',previous:starts?.get(v),
@@ -1043,7 +1094,11 @@ export class Game {
     // Стоящие машины тоже препятствия; скорость по-прежнему учитывается отдельно для наезда.
     const vehs = this.pedestrianVehicles(pedVehicleStarts);
     this.peds.update(dt, performance.now() / 1000, {
-      px: this.px, pz: this.pz, py: this.py, playerVisible: !this.inVeh && !this.rideRemote && this.state.health > 0, otherPlayers: this.nearbyRemotePedestrians(), inside, viewDist: this.drawDist(),
+      px: this.px, pz: this.pz, py: this.py, playerVisible: !this.inVeh && !this.rideRemote && this.state.health > 0, otherPlayers: this.nearbyRemotePedestrians(),
+      observers: this.online ? [...this.remotes.values()].filter(r => !r.ikey).map(r => ({x:r.x,z:r.z})) : [], inside, viewDist: this.drawDist(),
+      ownerId: this.online && this.net?.sessionReady ? this.net.id ?? undefined : undefined,
+      isOutdoorOwner: id => this.isOutdoorBeachOwner(id),
+      beachYieldOwner: (x,z) => this.beachSuppressionOwner(x,z),
       suppress: (x, z) => this.suppressed(x, z), lightState: (n, ew) => this.lightState(n, ew),
       hitPlayer: (d, fx, fz, heavy) => { this.trafficPanic(fx, fz, 45); return this.combat.takeHit(d, fx, fz, { heavy }); },
       foePos: (id) => { const r = this.remotes.get(id); return r && r.visible && r.hp > 0 && !r.inVeh ? { x: r.x, z: r.z } : null; },
@@ -1121,10 +1176,11 @@ export class Game {
   // ================= ВЫЖИВАНИЕ =================
   private survival(dt: number) {
     const s = this.state; if (this.panel?.type === 'settings') return;
-    const run = this.input?.down('ShiftLeft') ? 1.6 : 1;
+    const run = (this.input?.down('ShiftLeft') || this.input?.vDown('run')) ? 1.6 : 1;
     s.food = clamp(s.food - dt * 0.055, 0, 100);
     s.water = clamp(s.water - dt * 0.08 * run, 0, 100);
-    s.energy = this.lying ? clamp(s.energy + dt * 4, 0, 100) : clamp(s.energy - dt * 0.035 * run, 0, 100);
+    const wetCost = wetClothingFlags(s) ? WET_ENERGY_MULTIPLIER : 1;
+    s.energy = this.lying ? clamp(s.energy + dt * 4, 0, 100) : clamp(s.energy - dt * 0.035 * run * wetCost, 0, 100);
     if (this.lying && s.health < 100) s.health = Math.min(100, s.health + dt * 0.5);
     if (s.food <= 0 || s.water <= 0 || s.energy <= 0) s.health -= dt * 0.6;
     if (this.smokeT > 0) { this.smokeT -= dt; if (this.smokeT <= 0) this.player.setItem(this.weapon); }
@@ -1256,7 +1312,8 @@ export class Game {
     const I = this.input; const cb = this.combat;
     if (!cb.driveBy) { cb.updateFx(0); return; }
     const panelOpen = !!this.panel;
-    cb.update(dt, { attack: !panelOpen && (I.mouseClicked || I.vPressed('attack') || I.vDown('fire')), hold: !panelOpen && (I.mouseDown || I.vDown('fire')), alt: I.rmb || I.vDown('aim'), reload: I.pressed(K.reload) || I.vPressed('reload'), moving: true, moveDir: null });
+    if (!panelOpen && I.vPressed('aim')) cb.mobileAim = !cb.mobileAim;
+    cb.update(dt, { attack: !panelOpen && (I.mouseClicked || I.vPressed('attack') || I.vDown('fire')), hold: !panelOpen && (I.mouseDown || I.vDown('fire')), alt: !panelOpen && (I.rmb || I.vDown('aim')), reload: !panelOpen && (I.pressed(K.reload) || I.vPressed('reload')), moving: true, moveDir: null });
     if (this.player.item !== this.weapon) this.player.setItem(this.weapon);
     if (cb.aiming || performance.now() - cb.lastShotT < 1200) {
       const rel = clamp(angleDiff(v.heading, this.camYaw), -1.9, 1.9);
@@ -1342,6 +1399,7 @@ export class Game {
     const depth = this.interior ? 0 : this.waterDepthAt(this.px, this.pz);
     this.waterDepthNow = depth;
     const inWater = depth >= 0.55;                 // плывём только там, где реально глубоко
+    if (inWater) soakWornClothes(this.state);
     const wading = !inWater && depth > 0.08;       // по колено идём по дну
     const cb = this.combat;
     const fighting = cb.busy || cb.blocking || cb.aiming;
@@ -1417,7 +1475,7 @@ export class Game {
       const bottom = surf - Math.max(0, Math.min(depth, 3.6) - 0.5);
       const target = surf + (bottom - surf) * this.diveT + Math.sin(performance.now() / 700) * 0.02;
       this.pvy = 0; this.crouch = false;
-      if (mag > 0.05) this.state.energy = Math.max(0, this.state.energy - dt * (pool ? 0.08 : 0.12) * (1 + this.diveT * 1.6));
+      if (mag > 0.05) this.state.energy = Math.max(0, this.state.energy - dt * (pool ? 0.08 : 0.12) * (1 + this.diveT * 1.6) * (wetClothingFlags(this.state) ? WET_ENERGY_MULTIPLIER : 1));
       this.dip += (target - this.dip) * Math.min(1, dt * 5);
       if (!this.swimHinted && !pool && depth > 1.6) {
         this.swimHinted = true;
@@ -1944,8 +2002,26 @@ export class Game {
   setAutopilot(on: boolean) { this.autopilot = on; if (!on && this.inVeh && (this.inVeh.role === 'owned' || this.inVeh.role === 'traffic')) this.inVeh.ai = null; }
   private nearbyRemotePedestrians() {
     if (!this.online) return [];
-    const key = this.interiorKey();
-    return [...this.remotes.values()].filter(r => r.visible && r.ikey === key && !r.inVeh && r.hp > 0 && Math.abs(r.x-this.px)+Math.abs(r.z-this.pz)<180).map(r => ({x:r.x,y:r.y,z:r.z}));
+    const key = this.interiorKey(), beachPoints = this.observedDistantBeachPoints();
+    return [...this.remotes.values()].filter(r => {
+      // Visibility is a rendering decision, not evidence that the player is
+      // absent from an NPC's simulation. Allow for the person's body and probe
+      // just beyond the normal non-city simulation radius, and for people at
+      // a remotely watched beach transition outside that radius.
+      if (r.ikey !== key || r.inVeh || !(r.hp > 0)) return false;
+      if (Math.abs(r.x-this.px)+Math.abs(r.z-this.pz) > NPC_SIMULATION_RADIUS + 2 &&
+          !beachPoints.some(q=>Math.abs(r.x-q.x)+Math.abs(r.z-q.z) <= 4)) return false;
+      if (r.rideOwner !== null && r.rideOwner !== undefined) {
+        const driver = this.remotes.get(r.rideOwner);
+        const host = r.rideOwner === this.net?.id && !this.passenger ? this.inVeh : driver?.ikey === key ? driver.veh : null;
+        // A culled host cannot seat the rendered character, but its physical
+        // car is still the obstacle. If its snapshot is missing or too far
+        // from the passenger, retain the passenger as a conservative point.
+        if (host && this.vehicles.includes(host) &&
+            Math.hypot(host.x-r.x,host.z-r.z) <= Math.hypot(host.spec.len,host.spec.wid) / 2 + 2) return false;
+      }
+      return true;
+    }).map(r => ({x:r.x,y:r.y,z:r.z}));
   }
   private aiCtx(): AICtx { return { L: this.L, vehicles: this.vehicles, player: { x: this.px, y: this.py, z: this.pz, inVehicle: this.inVeh }, lightState: (n, ew) => this.lightState(n, ew), rand: () => this.rng.next(), col: this.col, pedestrians: this.interior ? [] : [...this.peds.peds.filter(p => p.kind !== 'static' && p.state !== 'gone' && p.state !== 'down' && p.state !== 'knocked' && p.active && (!this.peds.onlineMode || p.kind === 'puppet' || p.role === 'police')).map(p => ({x:p.x,y:p.kind === 'puppet' ? undefined : p.y,z:p.z})), ...this.nearbyRemotePedestrians()] }; }
   // ================= ТРАФИК =================
@@ -2409,13 +2485,27 @@ export class Game {
     const it = ITEMS[id];
     if (!it) { this.toast(`Предмета «${id}» нет в игре`); return false; }
     const qty = Math.max(1, Math.min(9999, Math.round(n)));
-    this.state.inventory[id] = (this.state.inventory[id] ?? 0) + qty;
+    // Shops put ammunition into ammoBy rather than inventory; doing the same
+    // here makes ammo granted by an admin usable by the combat system.
+    if (it.ammo) {
+      const at = it.ammoType ?? 'p';
+      (this.state.ammoBy ??= {})[at] = (this.state.ammoBy[at] ?? 0) + it.ammo * qty;
+    } else this.state.inventory[id] = (this.state.inventory[id] ?? 0) + qty;
     this.toast(`🎁 Администратор выдал: ${it.icon} ${it.name} ×${qty}`);
     this.sound.coin();
     return true;
   }
   /** 🗑 забрать предмет (панель Colab): убирает до n штук */
   takeItem(id: string, n = 1): boolean {
+    const it = ITEMS[id];
+    if (it?.ammo) {
+      const at = it.ammoType ?? 'p', have = this.state.ammoBy?.[at] ?? 0;
+      if (have <= 0) { this.toast(`⚠️ ${it.name} у вас нет — забирать нечего`); return false; }
+      const rounds = Math.min(have, Math.max(1, Math.round(n)) * it.ammo);
+      (this.state.ammoBy ??= {})[at] = have - rounds;
+      this.toast(`🗑 Администратор забрал: ${it.name} · ${rounds} патронов`);
+      return true;
+    }
     const inv = this.state.inventory;
     const have = inv[id] ?? 0;
     if (have <= 0) { this.toast(`⚠️ ${ITEMS[id]?.name ?? id} у вас нет — забирать нечего`); return false; }
@@ -3105,6 +3195,9 @@ export class Game {
       return best;
     }
     if (this.rideOn) return { text: `E — сойти (${this.rideOn.name})`, keys: ['E'], act: () => this.leaveRide() };
+    // Door faces negative Z. The prompt is reachable outside the solid booth.
+    const cabin = this.L.props.find(p => p.t === 'cabin' && Math.hypot(px - p.x, pz - (p.z - 0.7)) < 1.65 && Math.abs(this.py) < 1.5);
+    if (cabin) return { text: this.state.beachOutfit ? 'E — надеть свою одежду в кабинке' : 'E — переодеться в купальные вещи', keys: ['E'], act: () => this.toggleBeachOutfit() };
     const ownCamp=parseCamp(this.state.camp);
     if(ownCamp && Math.hypot(px-ownCamp.x,pz-ownCamp.z)<3 && Math.abs(this.py-ownCamp.y)<2)return {text:'Y / E — собрать мини-лагерь ⛺',keys:['E'],act:()=>this.packCamp()};
     if(this.spawnCat?.visible && Math.abs(this.py)<2 && Math.hypot(px-this.spawnCat.position.x,pz-this.spawnCat.position.z)<CAT_TALK_DISTANCE)
@@ -3291,6 +3384,15 @@ export class Game {
   private actPrompt(action: string, label: string): Prompt {
     const b = this.L.buildings[this.state.location?.b ?? 0];
     if (action === 'exit') return { text: 'E — ' + label, keys: ['E'], act: () => this.exitInterior() };
+    if (action === 'mayor_closed') return { text: 'E — кабинет мэра закрыт', keys: ['E'], act: () => this.toast('Кабинет мэра закрыт') };
+    if (action === 'city_laws') return { text: 'E / У — законы города', keys: ['E'], act: () => this.openPanel({ type: 'info', title: 'Законы Лос-Города', text: 'Уважайте других жителей. Для вождения нужен паспорт и водительская лицензия. Соблюдайте ограничения скорости: в городе 100 км/ч, за городом 150 км/ч. Неоплаченные штрафы камер можно оплатить в мэрии или полиции. За преступления полиция объявляет розыск.' }) };
+    if (action === 'city_fines') return { text: 'E / У — оплатить штрафы', keys: ['E'], act: () => this.openPanel({ type: 'fines' }) };
+    if (action === 'notice_board') return { text: 'E / У — доска объявлений', keys: ['E'], act: () => {
+      const loc=this.state.location;
+      if (!loc || !Number.isSafeInteger(loc.b) || loc.b < 0) return;
+      const board=`b:${loc.b}${loc.sub !== undefined ? `:s:${loc.sub}` : ''}`;
+      this.openPanel({type:'notices',board});
+    } };
     if (action === 'bathroom_door') return {text: this.interior?.bathDoor?.open ? 'E — закрыть дверь ванной' : 'E — открыть дверь ванной', keys:['E'], act:()=>{
       const door=this.interior?.bathDoor;if(!door)return;
       const b=door.box;
@@ -3577,6 +3679,13 @@ export class Game {
     this.sound.click();
   }
   // ================= ГАРДЕРОБ =================
+  /** Кабинка хранит снятый комплект отдельно, пока игрок плавает. */
+  toggleBeachOutfit() {
+    const result = changeBeachOutfit(this.state);
+    this.player.setLook(this.state.look); this.player.setWet(wetClothingFlags(this.state));
+    this.netN = 0; this.save(); this.sound.door();
+    this.toast(result === 'swim' ? 'Переоделись для пляжа. Одежда осталась в кабинке' : 'Снова надели свою одежду');
+  }
   /** купленная одежда; базовые вещи доступны сразу */
   wardrobe(): string[] {
     const w = (this.state.wardrobe ??= []);
@@ -3592,10 +3701,13 @@ export class Game {
   wear(id: string) {
     if (!this.wardrobe().includes(id)) { this.toast('Этой вещи у вас нет — купите в OZGIM или магазине одежды'); return; }
     const look: Look = { ...this.state.look };
-    if (TOPS.some((x) => x.id === id)) look.top = id;
-    else if (BOTTOMS.some((x) => x.id === id)) look.bottom = id;
+    if (TOPS.some((x) => x.id === id)) {
+      look.top = id;
+    } else if (BOTTOMS.some((x) => x.id === id)) {
+      look.bottom = id;
+    }
     else return;
-    this.state.look = look; this.player.setLook(look);
+    changeWornLook(this.state, look); this.player.setLook(this.state.look); this.netN = 0;
     this.toast('👕 Переоделись'); this.save();
   }
   /** цвет надетой вещи из инвентаря */
@@ -3619,7 +3731,7 @@ export class Game {
     const look: Look = { ...this.state.look };
     if (kind === 'top') { look.top = id; if (color) look.topColor = color; }
     else { look.bottom = id; if (color) look.bottomColor = color; }
-    this.state.look = look; this.player.setLook(look); this.addWardrobe(id);
+    changeWornLook(this.state, look); this.player.setLook(this.state.look); this.netN = 0; this.addWardrobe(id);
     this.toast(`OZGIM: «${it.name}» надето — $${cost}`);
     this.sound.click(); this.save();
   }
@@ -3633,7 +3745,7 @@ export class Game {
     if (!it || id === base) { this.toast('На вас нечего продавать — надета базовая вещь'); return; }
     const gain = Math.round(it.price * 0.45);
     if (kind === 'top') look.top = base; else look.bottom = base;
-    this.state.look = look; this.player.setLook(look);
+    changeWornLook(this.state, look); this.player.setLook(this.state.look); this.netN = 0;
     this.state.money += gain;
     this.toast(`OZGIM: «${it.name}» ушло за $${gain}`);
     this.sound.click(); this.save();
@@ -4049,7 +4161,64 @@ export class Game {
     }
     this.sound.coin(); this.toast(`Ларёк ID ${id + 1} «${kt.name}» ваш! Доход $${kt.income} каждую минуту`);
   }
+  /** Balances in online mode come only from the bank ledger, never a snapshot. */
+  bankBalance(): number | null {
+    if (this.online) return this.net?.bankView?.balance ?? null;
+    const value=this.state.localBank ?? 0;
+    return Number.isSafeInteger(value) && value >= 0 && value <= BANK_MAX ? value : null;
+  }
+  private deferBankCallback(fn: () => void): boolean {
+    if (!this.bankSync) return false;
+    if (this.bankDeferred.length >= 256) {
+      // Never drop events and then resume as if reconciliation was complete.
+      this.cb.onNetError?.('Слишком много событий во время восстановления банка. Переподключитесь.');
+      this.net?.close(); return true;
+    }
+    this.bankDeferred.push(fn); return true;
+  }
+  private finishBankSync() {
+    if (!this.bankSync) return;
+    this.bankSync=false; this.bankCashInterrupted=false; this.bankBaseMoney=null;
+    if (this.input) { this.input.enabled=!this.panel && !this.economyLabPaused && !this.onlineExitPending; this.input.releaseAll(); }
+    const deferred=this.bankDeferred.splice(0);
+    for (const fn of deferred) { try { fn(); } catch (e) { console.error('[bank] deferred event',e); } }
+    this.save();
+  }
+  async bankOperation(action: BankAction, amount: number, recipient?: string): Promise<BankOutcome> {
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > BANK_MAX || !['deposit','withdraw','transfer'].includes(action)) return {ok:false,error:'invalid'};
+    if (this.bankSync || this.economyLabPaused || this.offlineWalk) return {ok:false,error:'not_ready'};
+    if (!this.online) {
+      if (this.onlineRequired || action==='transfer') return {ok:false,error:'online_required'};
+      const balance=this.bankBalance(), cash=this.state.money;
+      if (balance===null || !Number.isSafeInteger(cash) || cash < 0 || cash > BANK_MAX) return {ok:false,error:'invalid_wallet'};
+      if (action==='deposit' && cash < amount) return {ok:false,error:'cash_insufficient'};
+      if (action==='withdraw' && balance < amount) return {ok:false,error:'bank_insufficient'};
+      if (action==='deposit' && balance > BANK_MAX-amount) return {ok:false,error:'bank_limit'};
+      if (action==='withdraw' && cash > BANK_MAX-amount) return {ok:false,error:'cash_limit'};
+      const previous=this.state.localBank;
+      this.state.localBank=balance+(action==='deposit' ? amount : -amount);
+      this.state.money=cash+(action==='deposit' ? -amount : amount);
+      if (!this.save()) { this.state.localBank=previous; this.state.money=cash; return {ok:false,error:'storage'}; }
+      return {ok:true,outcome:'committed'};
+    }
+    const net=this.net;
+    if (!net?.sessionReady || !net.canUseBank) return {ok:false,error:'not_ready'};
+    if (!this.save()) return {ok:false,error:'storage'};
+    this.bankSync=true; this.bankCashInterrupted=false; this.bankBaseMoney=this.state.money;
+    if (this.input) { this.input.enabled=false; this.input.releaseAll(); }
+    try {
+      const until=Date.now()+7000;
+      while (!net.accountSaved && !this.bankCashInterrupted && !net.saveConflict && this.net===net && Date.now()<until) await new Promise(resolve=>setTimeout(resolve,80));
+      if (this.bankCashInterrupted) return {ok:false,error:'wallet_changed'};
+      if (net.saveConflict) return {ok:false,error:'conflict'};
+      if (this.net!==net || !net.accountSaved || !net.sessionReady) return {ok:false,error:'save_timeout'};
+      if (this.state.money!==this.bankBaseMoney) return {ok:false,error:'local_changed'};
+      return await net.startBank(action,amount,recipient);
+    } catch { return {ok:false,error:'unavailable'}; }
+    finally { if (this.bankSync && !net.bankRecovering && !net.saveConflict) this.finishBankSync(); }
+  }
   collectKiosks(id?: number) {
+    if (this.bankSync) { this.toast('Дождитесь ответа банка'); return; }
     this.updateKiosks();
     const result = kioskPayout(this.state.kiosks, this.state.money, id);
     if (!result.ok) {
@@ -4169,7 +4338,7 @@ export class Game {
     const changed = Object.keys(l).some(k => l[k as keyof Look] !== old[k as keyof Look]);
     if (!changed) { this.toast('Без изменений'); return true; }
     if (cost && !this.pay(cost)) return false;
-    this.state.look = { ...l }; this.player.setLook(this.state.look); this.addWardrobe(l.top); this.addWardrobe(l.bottom); this.toast(cost ? `Готово! Списано $${cost}` : 'Изменения сохранены'); this.save();
+    changeWornLook(this.state, l); this.player.setLook(this.state.look); this.netN = 0; this.addWardrobe(l.top); this.addWardrobe(l.bottom); this.toast(cost ? `Готово! Списано $${cost}` : 'Изменения сохранены'); this.save();
     return true;
   }
   heal() { if (this.state.health >= 100) { this.toast('Вы здоровы'); return; } if (!this.pay(200)) return; this.state.health = 100; this.toast('Лечение завершено'); }
@@ -4763,6 +4932,8 @@ export class Game {
   chatLog(): ChatMsg[] { return this.net?.chat ?? this.localChat; }
   private pushLocal(m: Omit<ChatMsg, 't'>) { const arr = this.net?.chat ?? this.localChat; arr.push({ ...m, t: Date.now() }); if (arr.length > 80) arr.shift(); }
   chatSubmit(raw: string) {
+    // Chat commands can spend money or modify inventory even with a panel open.
+    if (this.bankSync) { this.toast('Дождитесь подтверждения банка'); return; }
     const text = raw.trim(); if (!text) return;
     // секретные промокоды можно вводить прямо в чат (например, 7487485747818)
     if (/^\d{4,}$/.test(text)) {
@@ -4825,6 +4996,7 @@ export class Game {
   openTablet(screen?: string) { this.openPanel({ type: 'phone', tab: screen }); }
   /** перевод денег игроку в онлайне */
   giveMoney(nick: string, amt: number) {
+    if (this.bankSync) { this.toast('Дождитесь подтверждения банка'); return; }
     if (!this.net) { this.sysMsg('Переводы работают в онлайне — подключитесь к серверу'); return; }
     const p = this.net.findByNick(nick);
     if (!p) { this.sysMsg(`Игрок «${nick}» не в сети`); return; }
@@ -4837,6 +5009,7 @@ export class Game {
   }
   /** передача предмета игроку в онлайне */
   giveItem(nick: string, item: string, count: number) {
+    if (this.bankSync) { this.toast('Дождитесь подтверждения банка'); return; }
     if (!this.net) { this.sysMsg('Передача предметов работает в онлайне'); return; }
     const p = this.net.findByNick(nick);
     if (!p) { this.sysMsg(`Игрок «${nick}» не в сети`); return; }
@@ -4961,8 +5134,16 @@ export class Game {
   /** NPC и трафик в зоне игрока с меньшим id ведёт он — у остальных они скрыты и показываются его копиями */
   suppressed(x: number, z: number) {
     if (!this.online || !this.net || this.net.id === null) return false;
-    for (const r of this.remotes.values()) if (r.id < this.net.id && !r.ikey && Math.abs(r.x - x) + Math.abs(r.z - z) < 200) return true;
+    for (const r of this.remotes.values()) if (r.id < this.net.id && !r.ikey && Math.abs(r.x - x) + Math.abs(r.z - z) <= NPC_OWNERSHIP_RADIUS) return true;
     return false;
+  }
+  /** Same coverage as suppressed(), but identify the lowest-ID recipient. */
+  private beachSuppressionOwner(x: number, z: number): number | undefined {
+    if (!this.online || !this.net || this.net.id === null) return undefined;
+    let lowest: number | undefined;
+    for (const r of this.remotes.values()) if (r.id<this.net.id && !r.ikey &&
+        Math.abs(r.x-x)+Math.abs(r.z-z)<=NPC_OWNERSHIP_RADIUS && (lowest===undefined || r.id<lowest)) lowest=r.id;
+    return lowest;
   }
   private applyCarSnapshot(owner: number, list: (string | number)[][]) {
     const now = performance.now(); const seen = new Set<string>();
@@ -5304,14 +5485,12 @@ export class Game {
     const d = LIMITED.find((x) => x.id === id); if (!d) return;
     if (!(this.state.limited ?? []).includes(id)) return;
     const L = equipLimited(this.state.look, d);
-    this.state.look = L; this.player.setLook(L); this.netN = 0; this.save();
+    changeWornLook(this.state, L); this.player.setLook(this.state.look); this.netN = 0; this.save();
   }
   // ================= ТЕЛЕГРАМ =================
   private npcReply(id: string, text: string) {
     const R: Record<string, string[]> = {
       vasya: ['Здорово! Как жизнь в городе?', 'Работу ищешь? На поля «Нивы» загляни.', 'Если что — я у мэрии.', 'Не связывайся с бандитами у пляжа!'],
-      mama: ['Сынок/доча, ты покушал(а)?', 'Позвони, как будет время ❤️', 'Шапку надень!', 'Горжусь тобой!'],
-      support: ['Спасибо за обращение! Подробную жалобу отправьте в приложении «Поддержка» — её прочтут модераторы.', 'Ваш запрос принят в очередь.'],
     };
     const opts = R[id]; if (!opts) return;
     setTimeout(() => this.receiveDm(id, opts[Math.floor(Math.random() * opts.length)]), 1500 + Math.random() * 2000);
@@ -5351,7 +5530,7 @@ export class Game {
   receiveDm(from: string, text: string) {
     (this.state.dms ??= {})[from] = [...(this.state.dms[from] ?? []), { me: false, text, t: Date.now() }].slice(-60);
     (this.state.unread ??= {})[from] = (this.state.unread[from] ?? 0) + 1;
-    const names: Record<string, string> = { vasya: 'Дядя Вася', mama: 'Мама', support: 'LosSt Поддержка' };
+    const names: Record<string, string> = { vasya: 'Дядя Вася' };
     this.toast(`✉️ ${names[from] ?? from}: ${text.slice(0, 60)}`); this.sound.tick();
   }
   // ================= ДЕНЬГИ: анимации и подбор =================
@@ -5527,7 +5706,7 @@ export class Game {
   // ================= РЕДАКТОР ВНЕШНОСТИ =================
   openEditor(fresh: boolean) { if (this.inVeh) this.exitVehicle(true); this.editorYaw = 0; this.openPanel({ type: 'editor', fresh }); }
   finishEditor(l: Look) {
-    this.state.look = { ...l }; this.state.customized = true; this.player.setLook(this.state.look); this.save(); this.closePanel(); this.netN = 0;
+    changeWornLook(this.state, l); this.state.customized = true; this.player.setLook(this.state.look); this.save(); this.closePanel(); this.netN = 0;
     this.toast('Персонаж сохранён');
   }
   // ================= ОНЛАЙН =================
@@ -5615,9 +5794,22 @@ export class Game {
     if (clean.length < 2) { this.toast('Ник должен быть от 2 до 16 символов'); return; }
     if (!credentials) { this.openPanel({ type: 'onlineJoin' }); return; }
     if (this.net) { this.toast('Подключение уже выполняется'); return; }
+    this.pendingAdBuys = new Map();
     try { localStorage.setItem('losgorod_nick', clean); } catch { /* */ }
     this.net = new NetClient(clean, gender, undefined, credentials);
-    this.net.onEvent = (from, ev) => this.handleNetEvent(from, ev);
+    let recoveredAtLogin=false;
+    this.net.onBankRecovery = (_request, result, source) => {
+      if (!this.bankSync || !this.online || this.state.money !== this.bankBaseMoney) return false;
+      this.state.money=result.playerMoney; this.state.serverMoney=result.playerMoney; this.lastMoney=-1;
+      this.bankBaseMoney=result.playerMoney;
+      if (source==='journal') recoveredAtLogin=true;
+      return true;
+    };
+    this.net.onBankIdle = () => {
+      this.finishBankSync();
+      if (recoveredAtLogin) { recoveredAtLogin=false; this.toast('🏦 Незавершённая банковая операция восстановлена'); }
+    };
+    this.net.onEvent = (from, ev) => { if (!this.deferBankCallback(() => this.handleNetEvent(from,ev))) this.handleNetEvent(from,ev); };
     this.net.onVoice = (from, signal) => { if (this.net?.id !== null && this.net?.id !== undefined) void this.voice.receive(this.net.id,from,signal); };
     this.net.onVoiceDisconnect = () => this.voice.stop();
     this.net.onRadios = radios => this.remoteRadios.apply(radios,this.net?.id ?? null);
@@ -5629,16 +5821,26 @@ export class Game {
     // объявления на щитах общие: сервер держит их и рассылает всем
     this.net.onAds = (ads) => this.ads?.applyRemote(ads);
     this.net.onAdResult = (r) => {
-      if (r.ok) return;
-      // сервер отказал — убираем оптимистично поставленное объявление и возвращаем деньги
-      const price = this.ads?.def(r.id)?.price ?? 0;
-      if (this.ads?.ad(r.id)) {
-        this.ads.clear(r.id);
-        if (price > 0) { this.state.money += price; this.save(); }
+      if (this.deferBankCallback(() => this.net?.onAdResult?.(r))) return;
+      if (r.drop) {
+        if (!r.ok) { this.toast('📰 СМИ: ' + (r.error ?? 'не удалось снять объявление')); this.net?.requestAds(); }
+        return;
       }
-      this.toast('📰 СМИ: ' + (r.error ?? 'объявление не принято') + (price > 0 ? ` ($${price} возвращены)` : ''));
+      const pending=this.pendingAdBuys.get(r.id);
+      if (!pending) return; // no local charge to refund (or a duplicate reply)
+      this.pendingAdBuys.delete(r.id);
+      if (r.ok) return;
+      // A broadcast may already have replaced our optimistic ad with someone
+      // else's. Refund the actual charge, not whatever is currently on the board.
+      const ad=this.ads?.ad(r.id);
+      if (ad && ad.who===pending.who && ad.text===pending.text && ad.tag===pending.tag) this.ads?.clear(r.id);
+      const refund=Math.min(pending.price,Math.max(0,BANK_MAX-this.state.money));
+      if (refund>0) { this.state.money+=refund; this.save(); }
+      this.net?.requestAds();
+      this.toast('📰 СМИ: ' + (r.error ?? 'объявление не принято') + (refund > 0 ? ` ($${refund} возвращены)` : ''));
     };
     this.net.onGift = (from, d) => {
+      if (this.deferBankCallback(() => this.net?.onGift?.(from,d))) return;
       const who = this.net?.displayName(from) ?? 'Игрок';
       if (d.k === 'money' && Number(d.v) > 0) {
         // никаких изъятий: получил — твоё, сколько бы ни было (лишь бы влезло в int)
@@ -5662,6 +5864,10 @@ export class Game {
       } else st = newState(p.gender === 'f' ? 'f' : 'm', this.L.playerSpawn);
       st.nick = p.name || clean;
       if (typeof p.money === 'number' && Number.isFinite(p.money)) { st.money = p.money; st.serverMoney = p.money; }
+      if (this.net?.bankRecovering) {
+        this.bankSync=true; this.bankBaseMoney=st.money;
+        if (this.input) { this.input.enabled=false; this.input.releaseAll(); }
+      }
       this.peds.onlineMode = false; this.removeQuestPeds();
       this.swapState(st, true);
       this.net!.money = st.money;
@@ -5678,15 +5884,28 @@ export class Game {
       this.toast(`🌐 Онлайн: ${st.nick}. Прогресс сохраняется на сервере`);
     };
     this.net.onSaveError = text => { this.sound.error(); this.cb.onNetError?.(text); };
+    this.net.onCashSaveRejected = () => {
+      if (this.bankSync) this.bankCashInterrupted=true;
+      else this.cb.onNetError?.('Баланс изменился. Войдите снова, чтобы загрузить состояние сервера.');
+    };
     // команды из админ-панели Colab: мгновенный телепорт
     // админ-панель (100 кнопок в Colab): команды приходят как {type:'adm', act}
     this.net.onAdmin = (act, m) => {
+      // Stop the pre-operation save barrier; the notification will be applied
+      // in order with gifts when the bank freeze ends.
+      if (act === 'money' && m.reason === 'admin' && this.bankSync) this.bankCashInterrupted=true;
+      if (this.deferBankCallback(() => this.net?.onAdmin?.(act,m))) return;
       if (act === 'tp') {
         const x = Number(m.x), z = Number(m.z);
         if (!isFinite(x) || !isFinite(z)) return;
         if (this.inVeh) this.exitVehicle(true);
+        if (this.rideRemote) this.exitRemoteRide(true);
+        if (this.rideOn) this.leaveRide(true);
+        if (this.interior) this.forceOutside();
+        this.state.location = null;
         this.px = x; this.pz = z; this.py = this.col.groundAt(x, z, 5, 10); this.pvy = 0;
         this.state.pos = { x, z, a: this.pa };
+        this.save();
         this.toast('🚀 Администратор переместил вас');
         return;
       }
@@ -5695,7 +5914,7 @@ export class Game {
         if (m.reason === 'admin' && isFinite(v)) { this.state.money = Math.max(0, Math.round(v)); this.lastMoney = -1; this.save(); this.toast(`💵 Администратор изменил баланс: $${this.state.money.toLocaleString('ru-RU')}`); this.sound.coin(); }
         return;
       }
-      if (act === 'heal') { this.state.health = 100; this.state.energy = Math.max(this.state.energy, 60); this.toast('❤️ Администратор вылечил вас'); return; }
+      if (act === 'heal') { this.state.health = 100; this.state.energy = Math.max(this.state.energy, 60); this.toast('❤️ Администратор вылечил вас'); this.save(); return; }
       if (act === 'feed') {
         this.state.health = 100; this.state.food = 100; this.state.water = 100; this.state.energy = 100;
         this.toast('🍗 Администратор накормил и напоил вас'); this.sound.eat(); this.save(); return;
@@ -5719,9 +5938,14 @@ export class Game {
       if (act === 'unfreeze') { this.admFreeze = false; this.toast('🔥 Заморозка снята'); return; }
       if (act === 'respawn') {
         if (this.inVeh) this.exitVehicle(true);
+        if (this.rideRemote) this.exitRemoteRide(true);
+        if (this.rideOn) this.leaveRide(true);
+        if (this.interior) this.forceOutside();
+        this.state.location = null;
         this.state.health = 100; this.lying = false; this.fallT = 0;
         this.px = 516; this.pz = 491.5; this.py = this.col.groundAt(this.px, this.pz, 5, 10); this.pvy = 0;
         this.state.pos = { x: this.px, z: this.pz, a: this.pa };
+        this.save();
         this.toast('♻️ Администратор возродил вас на спавне');
         return;
       }
@@ -5746,14 +5970,14 @@ export class Game {
     this.net.onError = (text) => { this.sound.error(); this.cb.onNetError?.(text); };
     // сервер недоступен — модалка «Сервер отключен разработчиком»
     this.net.onServerDown = () => this.cb.onNetError?.(null);
-    this.net.onPeds = (from, list, vehs) => { if (this.remotes.get(from)?.ikey === '' || !this.remotes.has(from)) { this.peds.applySnapshot(from, list); this.applyCarSnapshot(from, vehs); } };
+    this.net.onPeds = (from, list, vehs, hints) => { if (this.remotes.get(from)?.ikey === '' || !this.remotes.has(from)) { this.peds.applySnapshot(from, list, hints, this.net?.id); this.applyCarSnapshot(from, vehs); } };
     this.net.connect();
     setTimeout(() => this.reportInventory(), 2500);
     this.toast('🌐 Подключение к серверу…');
     this.sound.coin();
   }
   async leaveOnline() {
-    if (this.economyLabPaused) { this.toast('Дождитесь восстановления состояния'); return; }
+    if (this.economyLabPaused || this.bankSync) { this.toast('Дождитесь восстановления состояния'); return; }
     if (!this.online || this.onlineExitPending) return;
     const net = this.net;
     if (!net?.sessionReady) { this.toast('Нет подтверждённого соединения. Дождитесь переподключения'); return; }
@@ -5799,7 +6023,7 @@ export class Game {
   }
   /** сервер отвалился: продолжаем играть офлайн, ничего не теряя */
   fallbackOffline() {
-    if (this.economyLabPaused) { this.toast('Дождитесь восстановления состояния'); return; }
+    if (this.economyLabPaused || this.bankSync) { this.toast('Дождитесь восстановления состояния'); return; }
     if (this.online) { void this.leaveOnline(); this.input.enabled = true; this.input.releaseAll(); return; }
     this.net?.close(); this.net = null;
     this.input.enabled = true; this.input.releaseAll();
@@ -5896,6 +6120,7 @@ export class Game {
         v: v ? v.spec.id : '', c: v ? (v.model.tuning.paint ?? v.model.color) : '', seat: v ? (this.passenger ? 1 : 0) : this.rideRemote?.seat ?? 0,
         i: this.interiorKey(), hp: Math.round(this.state.health),
       };
+      st.wet = wetClothingFlags(this.state);
       st.camp=parseCamp(this.state.camp);
       if(this.flashlightOn && (this.state.inventory.flashlight ?? 0)>0 && !host)st.fl=1;
       if (this.rideRemote) st.r = this.rideRemote.id;
@@ -5958,7 +6183,10 @@ export class Game {
       this.pedNetT = 0;
       const cars: (string | number)[][] = [];
       for (const cv of this.vehicles) if ((cv.role === 'traffic' || cv.role === 'police') && cv.ai && cv !== this.inVeh && Math.abs(cv.x - x) + Math.abs(cv.z - z) < 220 && cars.length < 18) cars.push([cv.id, cv.spec.id, cv.model.color, r2(cv.x), r2(cv.z), Math.round(cv.heading * 100) / 100, Math.round(cv.speed * 10) / 10, cv.sirens ? 1 : 0]);
-      net.sendPeds(this.peds.snapshot(x, z, 170), cars);
+      // Match the ownership radius: otherwise peers suppress their local peds
+      // in an outer ring that the owner never includes in its snapshot. Hints
+      // are optional metadata; old clients continue to read only p and v.
+      net.sendPeds(this.peds.snapshot(x, z, NPC_OWNERSHIP_RADIUS), cars, this.peds.snapshotBeachYields(x, z, NPC_OWNERSHIP_RADIUS));
     }
     this.updateCarPuppets(dt);
     if (this.pendingBuy && performance.now() - this.pendingBuy.t > 10000) { this.state.money += this.pendingBuy.price; this.pendingBuy = null; this.toast('Продавец не ответил — деньги возвращены'); }
@@ -6056,12 +6284,13 @@ export class Game {
         const char = new Character(randomLook()); this.scene.add(char.root);
         const color = p.color && p.color.startsWith('hsl') ? '#' + new THREE.Color().setStyle(p.color).getHexString() : p.color || '#60a5fa';
         const tag = this.makeTag(display, color); this.scene.add(tag);
-        r = { plate: '', id: p.id, char, tag, veh: null, vehKey: '', x: tx, z: tz, y: st?.y ?? 0, a: st?.a ?? 0, phase: 0, lookKey: '', color, name: display, spd: 0, flinch: 0, inVeh: false, ikey: '', visible: false, weapon: 0, tagName: display, hp: 100, crouch: false, listings: [], listKey: '', props: [], taxi: false, driving: false, vehSeat: 0, vehIdle: 0 };
+        r = { plate: '', id: p.id, char, tag, veh: null, vehKey: '', x: tx, z: tz, y: st?.y ?? 0, a: st?.a ?? 0, phase: 0, lookKey: '', color, name: display, spd: 0, flinch: 0, inVeh: false, rideOwner: null, ikey: '', visible: false, weapon: 0, tagName: display, hp: 100, crouch: false, listings: [], listKey: '', props: [], taxi: false, driving: false, vehSeat: 0, vehIdle: 0 };
         this.remotes.set(p.id, r);
       }
       const R = r;
       if (R.tagName !== display) { this.scene.remove(R.tag); (R.tag.material as THREE.SpriteMaterial).map?.dispose(); R.tag = this.makeTag(display, R.color); this.scene.add(R.tag); R.tagName = display; R.name = display; }
       R.ikey = st?.i ?? ''; R.hp = st?.hp ?? 100; R.crouch = !!st?.cr; R.taxi = !!st?.tx;
+      R.rideOwner = typeof st?.r === 'number' ? st.r : null;
       if (st?.pr) R.props = st.pr;
       // объявления автобазара другого игрока — показываем его машины на местах продажи
       const lsk = JSON.stringify(st?.ls ?? []);
@@ -6071,6 +6300,7 @@ export class Game {
       }
       if (st?.l) { const k = st.l.join('|'); if (k !== R.lookKey) { R.lookKey = k; const a = st.l as unknown as string[]; const [gender, skin, hair, hairColor, top, topColor, bottom, bottomColor, shoes] = a; const num = (x?: string) => (x && isFinite(+x) && +x > 0.5 && +x < 1.5 ? +x : undefined);
         R.char.setLook({ gender: gender === 'f' ? 'f' : 'm', skin, hair, hairColor, top, topColor, bottom, bottomColor, shoes, eyes: a[9] || undefined, height: num(a[10]), build: num(a[11]), beard: a[12] || undefined, lips: a[13] || undefined, acc: a[14] || undefined, mask: a[15] === '1', wings: a[16] === '1' }); R.weapon = -1; } }
+      R.char.setWet(typeof st?.wet === 'number' ? st.wet : 0);
       // интерполяция
       const k = Math.min(1, dt * 9);
       const jump = Math.hypot(tx - R.x, tz - R.z) > 40;
@@ -6228,6 +6458,9 @@ export class Game {
   refreshAds() { this.net?.requestAds(); }
   /** аренда щита на час: деньги списываются только если текст прошёл модерацию */
   buyAd(id: string, text: string, tag: AdTag): { ok: boolean; error?: string } {
+    if (this.bankSync) return {ok:false,error:'Дождитесь подтверждения банка'};
+    if (this.net && !this.net.sessionReady) return {ok:false,error:'Нет подтверждённого соединения'};
+    if (this.pendingAdBuys.has(id)) return {ok:false,error:'Дождитесь ответа по этому щиту'};
     const ads = this.ads;
     if (!ads) return { ok: false, error: 'Реклама недоступна' };
     const def = ads.def(id);
@@ -6237,17 +6470,21 @@ export class Game {
     if (!chk.ok) return { ok: false, error: chk.error };
     if (this.state.money < def.price) return { ok: false, error: `Аренда стоит $${def.price} — не хватает денег` };
     this.state.money -= def.price;
-    ads.place(id, chk.clean, tag, this.state.nick ?? 'Вы');
+    const who=this.state.nick ?? 'Вы';
+    ads.place(id, chk.clean, tag, who);
     this.sound.coin();
     this.toast(`📰 Реклама «${chk.clean}» на щите ${def.kind === 'city' ? 'в городе' : 'за городом'} на 1 час`);
     if (this.net) {
-      // сервер проверит текст ещё раз и разошлёт объявление всем игрокам
+      // Keep the charge even if an unrelated server broadcast replaces the ad.
+      this.pendingAdBuys.set(id,{price:def.price,text:chk.clean,tag,who});
       this.net.sendAd(id, chk.clean, tag);
     }
     return { ok: true };
   }
   /** снять свою рекламу досрочно (деньги не возвращаются) */
   dropAd(id: string) {
+    if (this.bankSync) { this.toast('Дождитесь подтверждения банка'); return; }
+    if (this.pendingAdBuys.has(id)) { this.toast('Дождитесь ответа по этому щиту'); return; }
     const a = this.ads?.ad(id);
     if (!a) return;
     if (a.who !== (this.state.nick ?? 'Вы')) { this.toast('Это чужой щит — снять его нельзя'); return; }
@@ -6443,24 +6680,8 @@ export class Game {
     if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov = fov; this.camera.updateProjectionMatrix(); }
     const sh = this.combat?.shake ?? 0;
     if (sh > 0) { this.camera.rotation.x += (Math.random() - 0.5) * sh * 0.08; this.camera.rotation.y += (Math.random() - 0.5) * sh * 0.08; }
-    this.applySpeedSway();
     this.followSky(dt);
     if (this.dizzyT > 0) { const a = Math.min(1, this.dizzyT / 5) * (this.drugT > 0 ? 0.2 : 0.06); this.camera.rotation.z += Math.sin(performance.now() / 600) * a; this.camera.rotateY(Math.sin(performance.now() / 900) * a * 0.5); }
-  }
-  /** покачивание камеры на огромной скорости: чем ближе к максимуму, тем заметнее */
-  private applySpeedSway(scale = 1) {
-    const v = this.inVeh; if (!v || v.isHeli || v.spec.body === 'moto') return;
-    const k = Math.abs(v.speed) / Math.max(8, v.spec.maxSpeed);
-    const s = clamp((k - 0.6) / 0.4, 0, 1);
-    if (s <= 0) return;
-    const amp = s * scale * (this.settings.effects ? 1 : 0.55) * (v.canStunt ? 1.5 : 1);
-    const tm = performance.now() / 1000;
-    this.camera.rotation.z += (Math.sin(tm * 6.7) * 0.006 + Math.sin(tm * 2.3) * 0.004) * amp;
-    this.camera.rotation.x += Math.sin(tm * 11.3) * 0.0035 * amp;
-    this.camera.rotation.y += Math.cos(tm * 8.9) * 0.0028 * amp;
-    this.camera.position.y += Math.sin(tm * 13.1) * 0.035 * amp;
-    const fov = this.camera.fov + s * 5 * scale;
-    if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov = fov; this.camera.updateProjectionMatrix(); }
   }
   /** камера под водой: сине-зелёная муть и короткая видимость (видно дно, рыбу, сваи) */
   private updateUnderwater() {
@@ -6595,7 +6816,7 @@ export class Game {
   }
   // ================= СОХРАНЕНИЕ =================
   save(): boolean {
-    if (this.offlineWalk || this.economyLabPaused || !this.state || (this.onlineRequired && !this.online)) return false;
+    if (this.offlineWalk || this.economyLabPaused || this.bankSync || !this.state || (this.onlineRequired && !this.online)) return false;
     const s = this.state;
     if (!this.interior) { const p = this.playerWorldPos(); s.pos = { x: p.x, z: p.z, a: p.a }; }
     for (const v of this.vehicles) if (v.owned) { v.owned.pos = { x: v.x, z: v.z, a: v.heading, ...(Number.isFinite(v.y) && v.y>=-100 && v.y<=1000 ? {y:v.y} : {}) }; v.owned.condition = v.condition; v.owned.fuel = v.fuel; v.owned.mileage = Math.round(v.mileage); v.owned.missing = v.model.missingParts(); }
@@ -6731,7 +6952,14 @@ export class Game {
     try { this.save(); } catch { /* */ }
     this.input?.dispose(); this.sound.dispose(); this.radio.dispose(); this.remoteRadios.clear(); setSoundCloudMobile(false); this.resizeObs?.();
     this.interior?.dispose();
-    this.scene.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.geometry && !Object.values(T).includes(m.geometry as never)) m.geometry.dispose(); });
+    // Instanced rooftop labels can share one geometry across several chunks.
+    const disposedGeometry = new Set<THREE.BufferGeometry>();
+    this.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.geometry && !Object.values(T).includes(m.geometry as never) && !disposedGeometry.has(m.geometry)) {
+        disposedGeometry.add(m.geometry); m.geometry.dispose();
+      }
+    });
     disposeTextures();
     this.renderer?.dispose(); this.renderer?.forceContextLoss?.();
     this.renderer?.domElement.remove();

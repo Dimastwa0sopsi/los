@@ -1,6 +1,6 @@
 // Генерация раскладки мира (чистые данные, без Three.js) — проверяемо в node
 import { N, CELL, ROAD_W, SIDEWALK, CITY_SIZE, RNG, WORLD_SEED, assertBlock, inGrid, segDist, clamp } from './config';
-import { KIOSK_TYPES, VILLAGE_NAMES } from './data';
+import { KIOSK_TYPES, VILLAGE_NAMES } from './worldDataV1V2Lab';
 import { SOSNOVKA_DZ, inOldSosnovka } from './sosnovka';
 import {spawnCatBench,CAT_BENCH_WIDTH,CAT_BENCH_DEPTH} from './spawnCatGuide';
 

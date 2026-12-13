@@ -23,5 +23,10 @@ try {
   assert(calls.some(args=>args[2]===2 && args[4]==='#735342'),`${kind}: диван должен совпадать с баней`);
   assert.equal(interior.seats.filter(s=>s.kind==='sofa').length,2,`${kind}: места для сидения`);interior.dispose();
  }
+ for(const kind of ['cafe','mallfood'] as const){
+  calls.length=0;const interior=buildInterior(kind,{seed:1});
+  assert.equal(calls.filter(args=>args[0]===-5.6 && args[1]===1.8).length,1,`${kind}: диван не дублируется`);
+  interior.dispose();
+ }
 }finally{IB.prototype.sofa=original;}
-console.log('✓ диван у телевизора как в бане: размеры, цвет, сиденья и коллайдер при повороте');
+console.log('✓ диван у телевизора как в бане: размеры, цвет, сиденья и коллайдер при повороте; без дублей в кафе');

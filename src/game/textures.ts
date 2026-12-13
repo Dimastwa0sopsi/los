@@ -383,9 +383,24 @@ export function getTex(key: string): THREE.Texture {
       }
       t = toTex(c); break;
     }
+    case 'beachwood': {
+      const [c, g] = canvas(256, 256); noise(g, 256, 256, '#a97748', 20, 6000, 24);
+      g.strokeStyle='rgba(78,45,24,.52)'; g.lineWidth=2;
+      for (let x=0;x<=256;x+=64) { g.beginPath(); g.moveTo(x,0); g.lineTo(x,256); g.stroke(); }
+      const r=new RNG(512);
+      for(let i=0;i<70;i++){const x=r.range(0,256),y=r.range(0,256); g.strokeStyle='rgba(81,49,26,.22)'; g.beginPath();g.moveTo(x,y);g.lineTo(x+r.range(-3,3),y+r.range(12,54));g.stroke();}
+      g.fillStyle='rgba(55,50,45,.55)'; for(let x=32;x<256;x+=64)for(const y of [12,244]){g.beginPath();g.arc(x,y,2,0,Math.PI*2);g.fill();}
+      t=toTex(c); break;
+    }
+    case 'marketstone': {
+      const [c,g]=canvas(256,256); noise(g,256,256,'#c8c4b7',12,5000,20);
+      g.strokeStyle='rgba(78,88,88,.35)'; g.lineWidth=2;
+      for(let y=0;y<=256;y+=32){g.beginPath();g.moveTo(0,y);g.lineTo(256,y);g.stroke();
+        for(let x=((y/32)%2)*32;x<=256;x+=64){g.beginPath();g.moveTo(x,y);g.lineTo(x,y+32);g.stroke();}}
+      t=toTex(c); break;
+    }
     case 'soil': {
       const [c, g] = canvas(W, W); noise(g, W, W, '#6b4a2b', 25, 2500, 12);
-      g.fillStyle = 'rgba(40,25,10,0.4)'; for (let i = 0; i < 8; i++) g.fillRect(0, i * 16, W, 6);
       t = toTex(c); break;
     }
     case 'wheat': {
@@ -449,7 +464,14 @@ export function getTex(key: string): THREE.Texture {
     }
     case 'parquet': {
       const [c, g] = canvas(128, 128);
-      for (let r = 0; r < 8; r++) for (let i = 0; i < 2; i++) { const l = 40 + ((r * 7 + i * 13) % 20); g.fillStyle = `rgb(${150 + l},${100 + l * 0.6},${60})`; g.fillRect(i * 64 + (r % 2) * 32, r * 16, 64, 15); }
+      // Stagger the boards without leaving transparent strips at the tile
+      // edges: those gaps used to render as black rectangles in interiors.
+      g.fillStyle = '#754c2b'; g.fillRect(0, 0, 128, 128);
+      for (let r = 0; r < 8; r++) for (let i = -1; i < 3; i++) {
+        const l = 40 + (((r * 7 + i * 13) % 20) + 20) % 20;
+        g.fillStyle = `rgb(${150 + l},${100 + l * 0.6},60)`;
+        g.fillRect(i * 64 + (r % 2) * 32, r * 16, 63, 15);
+      }
       t = toTex(c); break;
     }
     case 'floortile': {
@@ -626,10 +648,15 @@ function signTex(text: string): THREE.Texture {
   const [c, g] = canvas(512, 96);
   const [label, color] = text.split('|');
   g.fillStyle = color || '#1e3a8a'; g.fillRect(0, 0, 512, 96);
-  g.fillStyle = 'rgba(255,255,255,0.15)'; g.fillRect(0, 0, 512, 10);
-  g.fillStyle = '#fff'; g.font = 'bold 46px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  let fs = 46; while (g.measureText(label).width > 490 && fs > 18) { fs -= 2; g.font = `bold ${fs}px system-ui, sans-serif`; }
-  g.fillText(label, 256, 50);
+  const sheen = g.createLinearGradient(0, 0, 0, 96);
+  sheen.addColorStop(0, 'rgba(255,255,255,.22)'); sheen.addColorStop(.48, 'rgba(255,255,255,.02)'); sheen.addColorStop(1, 'rgba(0,0,0,.22)');
+  g.fillStyle = sheen; g.fillRect(0, 0, 512, 96);
+  g.strokeStyle = 'rgba(255,255,255,.66)'; g.lineWidth = 2; g.strokeRect(5, 5, 502, 86);
+  g.fillStyle = 'rgba(255,255,255,.35)'; g.fillRect(18, 79, 476, 2);
+  g.fillStyle = '#fff'; g.font = 'bold 44px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  let fs = 44; while (g.measureText(label).width > 468 && fs > 16) { fs -= 2; g.font = `bold ${fs}px system-ui, sans-serif`; }
+  g.shadowColor = 'rgba(0,0,0,.6)'; g.shadowBlur = 3; g.shadowOffsetY = 2;
+  g.fillText(label, 256, 47);
   const t = toTex(c, false); return t;
 }
 /** лицо: face_<пол>_<тон кожи>_<глаза>_<брови>_<цвет бровей>_<нос>_<губы>_<цвет губ> */
@@ -752,6 +779,7 @@ export function mat(key: string): THREE.Material {
   let m: THREE.Material;
   const L = (p: THREE.MeshLambertMaterialParameters) => new THREE.MeshLambertMaterial(p);
   if (key.startsWith('c:')) m = L({ color: key.slice(2) });
+  else if (key === 'roofLetters') m = L({ color: 0xffffff, emissive: 0x2b2b2b });
   else if (key.startsWith('paint:')) m = GFX.pbr ? new THREE.MeshStandardMaterial({ color: key.slice(6), metalness: 0.45, roughness: 0.3 }) : new THREE.MeshPhongMaterial({ color: key.slice(6), shininess: 90, specular: 0x666666 });
   else if (key.startsWith('chrome')) m = GFX.pbr ? new THREE.MeshStandardMaterial({ color: 0xf0f0f0, metalness: 1, roughness: 0.12 }) : new THREE.MeshPhongMaterial({ color: 0xdddddd, shininess: 120, specular: 0xffffff });
   else if (key === 'blob') m = new THREE.MeshBasicMaterial({ map: getTex('blob'), transparent: true, depthWrite: false, opacity: 0.6, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
@@ -813,8 +841,8 @@ export function mat(key: string): THREE.Material {
   } else if (key === 'foam') m = L({ map: getTex('foam'), transparent: true, depthWrite: false });
   else if (key === 'zebra') m = L({ map: getTex('zebra'), transparent: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, depthWrite: false });
   else if (key === 'poolWater') m = GFX.pbr
-    ? new THREE.MeshStandardMaterial({ map: getTex('water'), color: 0x7fd4e8, transparent: true, opacity: 0.28, metalness: 0.25, roughness: 0.18, depthWrite: false })
-    : new THREE.MeshPhongMaterial({ map: getTex('water'), color: 0x8ad7e8, transparent: true, opacity: 0.3, shininess: 90, depthWrite: false });
+    ? new THREE.MeshStandardMaterial({ map: getTex('water'), color: 0x75cfe2, emissive: 0x164a58, emissiveIntensity: 0.25, transparent: true, opacity: 0.58, metalness: 0.15, roughness: 0.22, depthWrite: false, side: THREE.DoubleSide })
+    : new THREE.MeshPhongMaterial({ map: getTex('water'), color: 0x83d5e5, emissive: 0x10333a, transparent: true, opacity: 0.56, shininess: 90, depthWrite: false, side: THREE.DoubleSide });
   else if (key === 'waterShallow') m = GFX.pbr
     ? new THREE.MeshStandardMaterial({ map: getTex('water'), color: 0x9fd4e0, transparent: true, opacity: 0.30, metalness: 0.2, roughness: 0.2, depthWrite: false })
     : new THREE.MeshPhongMaterial({ map: getTex('water'), color: 0xa8dbe4, transparent: true, opacity: 0.32, shininess: 70, depthWrite: false });

@@ -40,6 +40,8 @@ export type PropType = 'tree' | 'pine' | 'bush' | 'lamp' | 'bench' | 'hydrant' |
   'washbay' | 'tirestack' | 'parkmeter' | 'slot' | 'pawnshop' | 'foodbox' | 'fishkeeper' | 'impound' | 'partsshop' | 'evcharger' |
   // настоящий пляж: лодки, буйки, спасательный круг, гирлянды флажков, дюнная трава, лежак
   'boat' | 'buoy' | 'ring' | 'flagline' | 'dunegrass' | 'sunbed' |
+  // декоративный пляжный рынок и благоустройство
+  'beachstall' | 'flowerbed' | 'beachneon' |
   // парк «Ракета»: аттракционы и пруд
   'parkarch' | 'rocket' | 'ferris' | 'carouselbig' | 'droptower' | 'coaster' | 'pond' | 'railing';
 export interface Prop {
@@ -792,7 +794,7 @@ export function generateLayout(): WorldLayout {
       ['road3', 1566, 9 * CELL + 24, Math.PI],
       ['road4', 1654, 9 * CELL - 24, 0],
       ['road5', -150, 480 + 26, Math.PI / 2],
-      ['road6', -150, 452, Math.PI / 2],
+      ['road6', -100, 405, Math.PI / 2],
       ['road7', 1548, 1204, Math.PI / 2],
     ];
     for (const [id, x, z, rot] of roadSpots) addBB(id, x, z, rot, 'road', 8.4, 4.2, 700);
@@ -800,9 +802,10 @@ export function generateLayout(): WorldLayout {
 
   // ---------- Внешние дороги ----------
   const roadSeg = (from: number, pts: [number, number][], kind: RoadKind, w: number) => addRoad(from, pts, kind, w);
-  // Пляж
-  // волжская набережная: широкий бульвар с двумя полосами и аллеей
-  const beachRoad = roadSeg(cid(0, 8), [[-224, 8 * CELL]], 'avenue', 14);
+  // Дорога поворачивает с бульвара в парковку, а не продолжается на песок.
+  // Four segments as before keep later node IDs stable; the turn is a real
+  // graph junction rather than just an asphalt decal.
+  const beachRoad = addRoad(cid(0, 8), [[-132, 8 * CELL], [-132, 444]], 'avenue', 14, 50);
   const beachRoadX = (ids: number[]) => nodes[ids[ids.length - 1]].x;
   void beachRoadX;
   // Промзона — шоссе
@@ -1025,10 +1028,19 @@ export function generateLayout(): WorldLayout {
   const beachSpaces: { x: number; z: number; a: number }[] = [];
   for (let k = 0; k < 13; k++) {
     const x = beachParking.x0 + 4 + k * 3.45;
-    beachSpaces.push({ x, z: 433, a: 0 }, { x, z: 455, a: Math.PI });
+    beachSpaces.push({ x, z: 433, a: 0 });
+    if (Math.abs(x + 132) >= 10) beachSpaces.push({ x, z: 455, a: Math.PI });
   }
   lots.push({ ...beachParking, name: 'Парковка у пляжа', spaces: beachSpaces });
-  const beachRoadZ = 8 * CELL;                 // сквозь пляж идёт асфальт — мебель у проезда не ставим
+  // Leave gaps between parked cars while keeping the central drive clear.
+  for (let i = 0; i < beachSpaces.length; i++) if (i % 5 !== 1) {
+    const spot = beachSpaces[i];
+    if (spot.z === 455 && Math.abs(spot.x + 132) < 10) continue; // entrance from the turning road
+    parkedLot.push({type:['lada','volta','kolibri','taiga','volga'][Math.floor(i/2)%5],x:spot.x,z:spot.z,a:spot.a,tag:'lot'});
+  }
+  // Keep the original decoration sampling stable for existing saved buildings;
+  // the expanded shoreline and its independent details are appended below.
+  const beachRoadZ = 8 * CELL;
   const nearBeachRoad = (z: number, pad = 16) => Math.abs(z - beachRoadZ) < pad;
   const bankOf = (z: number) => bankE(z);
   /** точка на песке: offset метров от кромки воды */
@@ -1139,23 +1151,22 @@ export function generateLayout(): WorldLayout {
     const z0 = beach.z0 + 6, z1 = beach.z1 - 6;
 
     // 1) подъездная аллея от города: плитка по обе стороны дороги
-    for (let x = -30; x > beach.x1 + 4; x -= 24) {
+    for (let x = -30; x > -110; x -= 24) {
       addProp({ t: 'pave', x: x - 12, z: pz - 11.5, w: 24, d: 4.4, c: 'sidewalk', h: 0.125, v: 6 });
       addProp({ t: 'pave', x: x - 12, z: pz + 11.5, w: 24, d: 4.4, c: 'sidewalk', h: 0.125, v: 6 });
     }
-    for (let x = -34; x > beach.x1 + 6; x -= 26) {
+    for (let x = -34; x > -120; x -= 26) {
       addProp({ t: 'lamp', x, z: pz - 14.5, r: Math.PI }, { w: 0.3, d: 0.3, h: 6 });
       addProp({ t: 'lamp', x: x - 12, z: pz + 14.5 }, { w: 0.3, d: 0.3, h: 6 });
       addProp({ t: 'trash', x: x - 9, z: pz - 12.4 }, { w: 0.5, d: 0.5, h: 0.9 });
     }
-    for (const bx of [-44, -84, -124, -164]) addProp({ t: 'bench', x: bx, z: pz - 13.6, r: Math.PI }, { w: 1.8, d: 0.6, h: 0.5 });
+    for (const bx of [-44, -84, -164]) addProp({ t: 'bench', x: bx, z: pz - 13.6, r: Math.PI }, { w: 1.8, d: 0.6, h: 0.5 });
     addProp({ t: 'vsign', x: -30, z: pz + 16, r: -Math.PI / 2, c: '← Волжская набережная' }, { w: 0.4, d: 0.4, h: 2.8 });
 
     // 2) верхний променад: деревянный настил вдоль песка, парапет со стороны Волги
     for (let z = z0; z < z1; z += 8) {
       const d = Math.min(8, z1 - z);
-      if (Math.abs(z + d / 2 - pz) < 14) continue;    // оставляем съезд к пляжу
-      addProp({ t: 'pave', x: topX, z: z + d / 2, w: 11, d, c: 'boardwalk', h: 0.132, v: 3 });
+      addProp({ t: 'pave', x: topX, z: z + d / 2, w: 13, d, c: 'boardwalk', h: 0.132, v: 3 });
     }
     // парапет по краю, обращённому к воде, с разрывами под спуски
     const ramps = [z0 + 34, z0 + 92, z0 + 150].filter((z) => Math.abs(z - pz) > 18);
@@ -1187,17 +1198,8 @@ export function generateLayout(): WorldLayout {
       addProp({ t: 'shower', x: topX - 15, z: rz + 6 }, { w: 0.6, d: 0.6, h: 2.6 });
     }
 
-    // 4) смотровая ротонда у самой воды
-    const rx = beach.x0 + 26, rz0 = (beach.z0 + beach.z1) / 2 + 52;
-    addProp({ t: 'pave', x: rx, z: rz0, w: 16, d: 16, c: 'sidewalk', h: 0.135, v: 6 }, { w: 16, d: 16, h: 0.06 });
-    for (let k = 0; k < 8; k++) {
-      const a = (k / 8) * Math.PI * 2;
-      addProp({ t: 'pillar', x: rx + Math.cos(a) * 7, z: rz0 + Math.sin(a) * 7, h: 4.6 }, { w: 0.6, d: 0.6, h: 4.6 });
-    }
-    addProp({ t: 'fountain', x: rx, z: rz0 }, { w: 3.4, d: 3.4, h: 0.8 });
-    addProp({ t: 'vsign', x: rx + 9, z: rz0 - 6, r: -Math.PI / 2, c: 'Волжская набережная' }, { w: 0.4, d: 0.4, h: 2.8 });
-    for (const [bx, bz, br] of [[rx + 6, rz0 + 2, 0.6], [rx - 6, rz0 + 2, -0.6], [rx, rz0 + 8, Math.PI]] as const)
-      addProp({ t: 'bench', x: bx, z: bz, r: br }, { w: 1.8, d: 0.6, h: 0.5 });
+    // Ротонду с фонтаном убрали целиком, вместе с площадкой и коллизиями:
+    // песок и проход к воде остаются свободными.
   }
 
   // Рабочий автобус переехал через дорогу: старую площадку занимает АЗС.
@@ -1283,9 +1285,15 @@ export function generateLayout(): WorldLayout {
       ['Площадь у мэрии', 'Бизнес-квартал', 'Восточный рынок', 'Торговый центр', 'Стадион', 'Приморская аллея', 'Поликлиника', 'Центральный парк']);
     // 2 — от автопарка через город к пляжу
     const p2 = gridPath([[0, 8], [10, 8], [10, 15], [3, 15], [3, 8]]);
-    p2.unshift({ x: beachRoadX(beachRoad), z: 8 * CELL });
+    const beachCorner = { x: beachRoadX(beachRoad), z: 8 * CELL };
+    p2.unshift(beachCorner);
     addLine(2, 'Пляжный маршрут', '#0ea5e9', p2,
       ['Автопарк', 'Набережная', 'Пляж «Поплавок»', 'Сельский рынок', 'Южная школа', 'Автовокзал', 'Западный сквер']);
+    // Extend the displayed closed route down the parking entrance and back.
+    // Do this after stop placement so the established stops don't jump around.
+    const beachEnd = nodes[beachRoad[beachRoad.length - 1]];
+    p2.unshift({ x: beachEnd.x, z: beachEnd.z });
+    p2.push(beachCorner);
     // 3 — город ↔ Кленовка (туда и обратно по одной улице)
     const p3: { x: number; z: number }[] = [];
     for (let z = 18 * CELL; z <= 1810; z += 55) p3.push({ x: 600, z });
@@ -2181,6 +2189,52 @@ export function generateLayout(): WorldLayout {
   // existing building IDs, random generation and saved objects stay intact.
   const catBench=spawnCatBench(spawn);
   addProp({t:'bench',x:catBench.x,z:catBench.z,r:catBench.r,w:CAT_BENCH_WIDTH,d:CAT_BENCH_DEPTH},{w:CAT_BENCH_WIDTH,d:CAT_BENCH_DEPTH,h:.5});
+
+  // Expand the beach only after the old world has been generated: previous
+  // building IDs and RNG-dependent house positions in saved games stay put.
+  beach.z0 = 355; beach.z1 = 625;
+  const market = {x0:-156,x1:-104,z0:410,z1:428};
+  // Remove incidental trees and their matching colliders from the new market.
+  for (let i=props.length-1; i>=0; i--) {
+    const p=props[i];
+    if (!['tree','pine','bush'].includes(p.t) || !inRect(p.x,p.z,market,1)) continue;
+    const ci=colliders.findIndex(c=>!c.tag && Math.abs((c.x0+c.x1)/2-p.x)<.001 && Math.abs((c.z0+c.z1)/2-p.z)<.001);
+    if(ci>=0)colliders.splice(ci,1);
+    props.splice(i,1);
+  }
+  // Five open wooden food stalls. The goods are decorative, not shops.
+  addProp({t:'pave',x:-130,z:422,w:52,d:12,c:'marketstone',h:.15,v:3});
+  addProp({t:'pave',x:-163,z:424,w:24,d:6,c:'marketstone',h:.15,v:3});
+  const marketNames=['ФРУКТЫ','ВЫПЕЧКА','НАПИТКИ','МОРОЖЕНОЕ','ЗАКУСКИ'];
+  for (let i=0;i<marketNames.length;i++) addProp({t:'beachstall',x:-148+i*9,z:415,c:marketNames[i],v:i},{w:4.8,d:3.2,h:2.8});
+  for (const x of [-158,-103]) {
+    addProp({t:'flowerbed',x,z:414},{w:3,d:1.2,h:.55});
+    addProp({t:'palm',x,z:409,h:1.15},{w:.6,d:.6,h:6.5});
+  }
+  for (const x of [-145,-130,-115]) addProp({t:'flowerbed',x,z:419},{w:3,d:1.2,h:.55});
+  addProp({t:'beachneon',x:-160,z:424});
+  // The old road crossed the sand here. Fill its former exclusion strip with
+  // beach furniture while leaving a central walking route from the promenade.
+  for (const [i,z] of [465,471,489,495].entries()) {
+    for (let row=0;row<2;row++) {
+      const x=bankOf(z)+15+row*11;
+      addProp({t:'umbrella',x,z,c:UMB[(i+row)%UMB.length]},{w:.25,d:.25,h:2.4});
+      addProp({t:'sunbed',x:x+1.5,z:z+.8,r:.1,c:'#f8fafc'});
+      addProp({t:'towel',x:x-.8,z:z+1.4,c:TOW[(i+row+2)%TOW.length]});
+    }
+  }
+  // Extra beach furniture and continuous wider boardwalk on the new ends use
+  // their own deterministic layout; no further shared RNG draws are needed.
+  for (const start of [355,590]) {
+    addProp({t:'pave',x:beach.x1-6,z:start+17.5,w:13,d:35,c:'boardwalk',h:.132,v:3});
+    for (let i=0;i<5;i++) {
+      const z=start+6+i*5.5, x=bankOf(z)+13+(i%2)*10;
+      addProp({t:'umbrella',x,z,c:UMB[(i+(start===590?2:0))%UMB.length]}, {w:.25,d:.25,h:2.4});
+      addProp({t:'sunbed',x:x+1.5,z:z+.8,r:.1,c:'#f8fafc'});
+      addProp({t:'towel',x:x-.8,z:z+1.4,c:TOW[(i+2)%TOW.length]});
+    }
+    addProp({t:'palm',x:beach.x1-26,z:start+19,h:1.1},{w:.6,d:.6,h:6.5});
+  }
   void beachRoad; void wh; void clamp;
   return {
     nodes, edges, adj, buildings, props, colliders, kiosks, villages, blocks, parks, bigParks, parkRides, billboards, pools, staticVehicles, garages, parked: [...parked, ...parkedLot], scooterDocks, livestock, bazaarSlots, vendors, lots, parkades, depot, truckDests,

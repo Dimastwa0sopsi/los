@@ -16,7 +16,8 @@ export const SAVE_FIELD_AREAS = {
   farmJob:'economy', mineJob:'economy', mineCoal:'economy', mineDepth:'economy', phoneNum:'social', contacts:'social',
   quest:'economy', trucker:'economy', createdAt:'metadata', locks:'economy', spawnHome:'economy', customized:'economy', svc:'economy',
   listings:'economy', camp:'economy', documents:'economy', promos:'economy', lastBonus:'economy', insuredUntil:'economy',
-  serverMoney:'economy', ach:'economy', today:'economy', raceBest:'economy', wardrobe:'economy', sosnovkaShifted:'metadata',
+  localBank:'economy', serverMoney:'economy', ach:'economy', today:'economy', raceBest:'economy', wardrobe:'economy',
+  wetClothes:'simulation', beachOutfit:'economy', sosnovkaShifted:'metadata',
 } as const satisfies Record<keyof GameState, SaveFieldArea>;
 
 /** Returns field names only, never private values. Unknown top-level fields are

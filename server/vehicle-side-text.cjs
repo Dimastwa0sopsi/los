@@ -58,6 +58,8 @@ function cleanVehicleStateMessage(raw){
    if(!p || typeof p!=='object' || Array.isArray(p) || ![p.x,p.y,p.z,p.a].every(n=>typeof n==='number'&&Number.isFinite(n)) || Math.abs(p.x)>4000 || Math.abs(p.z)>4000 || p.y< -5 || p.y>1000 || Math.abs(p.a)>100)state.camp=null;
    else state.camp={x:p.x,y:p.y,z:p.z,a:p.a};
  }
+ // Cosmetic bits only; never forward malformed or out-of-range wet states.
+ if(Object.prototype.hasOwnProperty.call(state,'wet') && (!Number.isInteger(state.wet) || state.wet<0 || state.wet>3))delete state.wet;
  if(state.fl!==1)delete state.fl;
  return '§LG'+JSON.stringify(state);
 }

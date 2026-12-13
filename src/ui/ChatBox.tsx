@@ -16,7 +16,7 @@ export function ChatBox({ g, mobile, online }: { g: Game; mobile: boolean; onlin
   const hist = useRef<string[]>([]); const hi = useRef(-1);
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 400); return () => clearInterval(t); }, []);
   // открытие синхронно внутри жеста — иначе мобильные браузеры не показывают клавиатуру
-  const openNow = (key?: string) => { cancelCloseTimer(); openingKey.current = key ?? null; flushSync(() => setOpen(true)); g.input.enabled = false; g.input.releaseAll(); inp.current?.focus(); };
+  const openNow = (key?: string) => { if (g.bankBusy) return; cancelCloseTimer(); openingKey.current = key ?? null; flushSync(() => setOpen(true)); g.input.enabled = false; g.input.releaseAll(); inp.current?.focus(); };
   useEffect(() => {
     const release = (e: KeyboardEvent) => { if (openingKey.current === e.code) openingKey.current = null; };
     const blur = () => { openingKey.current = null; };
@@ -26,7 +26,7 @@ export function ChatBox({ g, mobile, online }: { g: Game; mobile: boolean; onlin
   useEffect(() => { g.chatFocus = openNow; return () => { g.chatFocus = null; }; });
   const msgs = g.chatLog();
   useEffect(() => { list.current?.scrollTo(0, 1e6); }, [msgs.length, open]);
-  const close = () => { cancelCloseTimer(); openingKey.current = null; setOpen(false); setText(''); hi.current = -1; inp.current?.blur(); if (!g.panel) { g.input.enabled = true; g.input.releaseAll(); } };
+  const close = () => { cancelCloseTimer(); openingKey.current = null; setOpen(false); setText(''); hi.current = -1; inp.current?.blur(); if (!g.panel && !g.bankBusy) { g.input.enabled = true; g.input.releaseAll(); } };
   const send = () => { const t = text.trim(); if (t) { g.chatSubmit(t); hist.current.unshift(t); hist.current = hist.current.slice(0, 20); } close(); };
   const now = Date.now();
   const shown = open ? msgs.slice(-50) : msgs.filter((m) => now - m.t < 14000).slice(-6);

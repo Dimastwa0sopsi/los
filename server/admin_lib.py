@@ -13,19 +13,16 @@
 # ════════════════════════════════════════════════════════════════════════════
 from __future__ import annotations
 
+import html
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-# ── разделы панели: ключ → (заголовок, подпись, какие группы действий внутри) ──
+# The four visible sections; every section contains its own player selector.
 TABS: List[Tuple[str, str, str, Tuple[str, ...]]] = [
-    ('players', '👥 Игроки', 'карточка, действия и телепорт', ('player', 'tp')),
-    ('money', '💵 Деньги', 'выдать, забрать, обнулить', ('money',)),
-    ('items', '🎁 Инвентарь', 'предметы и наборы', ()),
-    ('car', '🚗 Транспорт', 'выдать авто, починить, угнать', ('car',)),
-    ('chat', '📢 Чат и СМИ', 'объявления и сообщения', ('chat',)),
-    ('mod', '🛡 Модерация', 'бан, мут, предупреждения', ('mod',)),
-    ('server', '🖥 Сервер', 'техработы, события, туннель', ('server', 'event')),
-    ('log', '📜 Логи', 'журнал сервера и история панели', ()),
+    ('players', 'ИГРОКИ', 'деньги и телепорт', ('money', 'tp')),
+    ('items', 'ПРЕДМЕТЫ', 'выдача предметов', ()),
+    ('log', 'ЛОГИ', 'журнал сервера и история', ()),
+    ('admin', 'АДМИН', 'модерация и действия с игроком', ('mod', 'player', 'car')),
 ]
 TAB_GROUPS: Dict[str, Tuple[str, ...]] = {k: g for k, _t, _s, g in TABS}
 
@@ -77,7 +74,9 @@ class PlayerList:
         self.players: List[Dict[str, Any]] = []
         self.online: set = set()
         self.selected: str = ''
-        # ник, которого больше нет в базе (удалён/переименован) — показываем явно
+        # Server row identity: a deleted and recreated nickname is not silently
+        # treated as the player the administrator previously selected.
+        self.selected_id: Any = None
         self.stale: bool = False
 
     # — данные —
@@ -86,9 +85,10 @@ class PlayerList:
         self.players = rows
         if online is not None:
             self.online = set(str(x) for x in online)
-        if self.selected and not self.has(self.selected):
-            self.stale = True
-        elif self.selected:
+        if self.selected:
+            row = next((p for p in self.players if p.get('name') == self.selected), None)
+            self.stale = row is None or (self.selected_id is not None and row.get('id') != self.selected_id)
+        else:
             self.stale = False
 
     def has(self, name: str) -> bool:
@@ -98,10 +98,14 @@ class PlayerList:
         """Выбрать игрока. Пустая строка — снять выбор (никакого «первого»)."""
         name = (name or '').strip()
         self.selected = name
-        self.stale = bool(name) and not self.has(name)
+        row = next((p for p in self.players if p.get('name') == name), None)
+        self.selected_id = row.get('id') if row else None
+        self.stale = bool(name) and row is None
         return self.selected
 
     def current(self) -> Optional[Dict[str, Any]]:
+        if self.stale:
+            return None
         return next((p for p in self.players if p.get('name') == self.selected), None)
 
     def is_online(self, name: Optional[str] = None) -> bool:
@@ -253,7 +257,7 @@ class History:
         out = []
         for it in items:
             mark = '✅' if it['ok'] else '⚠️'
-            who = f" · {it['player']}" if it['player'] else ''
-            out.append(f"<div><span style='color:#94a3b8'>{it['t']}</span> {mark} "
-                       f"<b>{it['action']}</b>{who} — {it['message']}</div>")
+            who = f" · {html.escape(str(it['player']))}" if it['player'] else ''
+            out.append(f"<div><span style='color:#94a3b8'>{html.escape(str(it['t']))}</span> {mark} "
+                       f"<b>{html.escape(str(it['action']))}</b>{who} — {html.escape(str(it['message']))}</div>")
         return ''.join(out)

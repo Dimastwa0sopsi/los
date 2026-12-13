@@ -20,6 +20,7 @@ async function call<T>(method: string, body?: Record<string, unknown>): Promise<
 interface Upd { message?: { chat: { id: number } }; edited_message?: { chat: { id: number } }; my_chat_member?: { chat: { id: number }; new_chat_member?: { status: string } }; channel_post?: { chat: { id: number } }; callback_query?: { message?: { chat: { id: number } } } }
 
 export async function collectRecipients(): Promise<number[]> {
+  if (import.meta.env?.VITE_TEST_MODE === '1') return [];
   const ids = new Set<number>();
   try { for (const v of JSON.parse(localStorage.getItem(LS_KEY) ?? '[]') as number[]) if (Number.isFinite(v)) ids.add(v); } catch { /* */ }
   let registry = '';
@@ -44,6 +45,7 @@ export async function collectRecipients(): Promise<number[]> {
 
 export interface Ticket { category: string; text: string; nick: string; online: boolean; place: string; money: number; contact?: string }
 export async function sendTicket(t: Ticket): Promise<{ sent: number; failed: number }> {
+  if (import.meta.env?.VITE_TEST_MODE === '1') throw new Error('Поддержка отключена в изолированной тестовой версии');
   const recipients = await collectRecipients();
   if (!recipients.length) throw new Error(`Нет получателей: никто ещё не написал боту ${SUPPORT_BOT}. Откройте бота в Telegram и нажмите «Старт», затем повторите.`);
   const esc = (s: string) => s.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!);

@@ -8,6 +8,8 @@ import { dressInterior } from './interiorDetail';
 import { HomeTv } from './homeTv';
 import { mat } from './textures';
 import { memeIndex, memeSeed } from './memePictures';
+import { cityHallMap } from './cityHallMap';
+import type { WorldLayout } from './worldgen';
 
 export interface Interact { x: number; z: number; r: number; label: string; action: string; y?: number }
 export type InteriorSeat = { x: number; z: number; a: number; kind: 'computer' | 'toilet' | 'sofa'; label: string };
@@ -423,12 +425,12 @@ export class IB {
       bounds: { x0: this.ox + bounds.x0, x1: this.ox + bounds.x1, z0: this.oz + bounds.z0, z1: this.oz + bounds.z1, h: bounds.h },
       bed: this.bed, doorSpots: this.doorSpots, pots: this.pots.map((p) => ({ x: this.ox + p.x, z: this.oz + p.z })), lights: this.lights, carts: this.carts, homeTv: this.homeTv, bathDoor: this.bathDoor,
       stats: { meshes: g.children.length, signs: this.signs, fixtures: this.fixtures, doors: this.doors, windows: this.windows },
-      dispose: () => { this.homeTv?.dispose(); g.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.geometry.dispose(); if (o.userData.steam) (m.material as THREE.Material).dispose(); } }); g.parent?.remove(g); },
+      dispose: () => { this.homeTv?.dispose(); g.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.geometry.dispose(); if (o.userData.ownedMaterial) { const material = m.material as THREE.MeshBasicMaterial; material.map?.dispose(); material.dispose(); } else if (o.userData.steam) (m.material as THREE.Material).dispose(); } }); g.parent?.remove(g); },
     };
   }
 }
 
-export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?: boolean[]; units?: number; name?: string } = {}): Interior {
+export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?: boolean[]; units?: number; name?: string; layout?: WorldLayout } = {}): Interior {
   const ib = new IB();
   ib.memePictureIndex = memeIndex(memeSeed(kind + ':' + (opts.seed ?? 0)));
   ib.residential = ['apt_eco', 'apt_mid', 'apt_lux', 'house_city', 'house_village'].includes(kind);
@@ -520,7 +522,6 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       for (let i = 0; i < 10; i++) ib.cyl('c:' + ['#166534', '#7c2d12', '#f59e0b'][i % 3], -5.6 + i * 0.44, 1.38, -D / 2 + 0.45, 0.07, 0.28);
       // столики у окон
       for (const [x, z] of [[3.4, -2.6], [6.2, -2.6], [3.4, 0.8], [6.2, 0.8], [0.6, 2.6]]) ib.table(x, z, 4);
-      for (let i = 0; i < 3; i++)
       ib.sofa(-5.6, 1.8, 2.4, Math.PI / 2, '#7c2d12');
       ib.plant(-6.3, 4.4); ib.plant(6.6, 4.4); ib.plant(0.0, -1.2);
       ib.plane('sign:МЕНЮ · КОФЕ · ВЫПЕЧКА|#b45309', 0, 2.75, -D / 2 + 0.17, 4.6, 0.55, 0);
@@ -817,13 +818,30 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
     case 'cityhall': {
       S(34, 24, 5.4);
       ib.room(W, D, H, 'tex:parquet', WALLS.beige);
-      // парадная лестница и балкон
-      for (let k = 0; k < 8; k++) ib.f('c:#d6d3d1', 0, 0, -D / 2 + 1.2 + k * 0.55, 9 - k * 0.4, 0.34 * (k + 1), 0.6);
-      ib.f('c:#d6d3d1', 0, 2.7, -D / 2 + 6.6, 9, 0.3, 2.4);
-      ib.col(-4.5, -D / 2 + 1, 4.5, -D / 2 + 7.6, 0, 3.0);
-      for (const x of [-4.6, 4.6]) ib.f('c:#a8a29e', x, 0, -D / 2 + 4.2, 0.25, 3.0, 6.4, false);
-      ib.f('c:#e7e5e4', 0, 3.9, -D / 2 + 3.4, W - 2, 0.3, 6.2, false);
-      ib.f('c:#a8a29e', 0, 4.2, -D / 2 + 6.4, W - 2, 1.0, 0.12);
+      // A real ascending staircase: previously the highest step and a solid
+      // three-metre collider faced the entrance, so it looked like a wall.
+      const stairSteps=12, stairDepth=.55, stairRise=.25, stairFront=-2.4;
+      for (let k=0; k<stairSteps; k++) {
+        const z=stairFront-k*stairDepth, h=(k+1)*stairRise;
+        ib.f('c:#d6d3d1', 0, 0, z, 8.4, h, stairDepth+.01);
+        ib.f('c:#a8a29e', 0, h-.025, z+stairDepth/2-.025, 8.4, .04, .05, false);
+        for (const x of [-4.08,4.08]) {
+          if (k%2===0 || k===stairSteps-1) ib.f('c:#475569',x,h,z,.06,.95,.06,false);
+          ib.col(x-.045,z-stairDepth/2,x+.045,z+stairDepth/2,h,h+.95);
+        }
+      }
+      const railDz=(stairSteps-1)*stairDepth, railDy=(stairSteps-1)*stairRise;
+      for (const x of [-4.08,4.08]) ib.b.add('c:#8b6b45',T.box,M(ib.ox+x,stairRise+.95+railDy/2,ib.oz+stairFront-railDz/2,0,.10,.08,Math.hypot(railDz,railDy),Math.atan2(railDy,railDz)));
+      // Split the balcony around the stair opening, with enough headroom below.
+      for (const x of [-10.3,10.3]) {
+        ib.f('c:#e7e5e4',x,2.8,-8.5,11.6,.2,6.6,false);
+        ib.col(x-5.8,-11.8,x+5.8,-5.2,2.8,3.0);
+        ib.f('c:#8b6b45',x,3.92,-5.22,11.6,.08,.08,false);
+        ib.col(x-5.8,-5.28,x+5.8,-5.16,3.0,4.0);
+        for (let dx=-5.4;dx<=5.4;dx+=1.2) ib.f('c:#475569',x+dx,3.0,-5.22,.05,.95,.05,false);
+      }
+      ib.f('c:#e7e5e4',0,2.8,-10.25,9,.2,3.1,false);
+      ib.col(-4.5,-11.8,4.5,-8.7,2.8,3.0);
       // колонны
       for (const x of [-7, 7]) for (const z of [-7, 0, 7]) ib.cyl('c:#f5f5f4', x, 0, z, 0.45, H, true);
       for (const x of [-7, 7]) for (const z of [-7, 0, 7]) { ib.cyl('c:#e7e5e4', x, H - 0.5, z, 0.62, 0.3); ib.cyl('c:#e7e5e4', x, 0, z, 0.62, 0.35); }
@@ -838,7 +856,13 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.f('c:#0f172a', -13, 1.9, -D / 2 + 0.14, 4.2, 1.5, 0.06, false);
       ib.f('glow:#fde68a', -13, 2.2, -D / 2 + 0.2, 3.9, 0.9, 0.02, false);
       ib.rug(-13, -6.2, 5, 3.4, '#7f1d1d');
-      ib.act(-13, -5.2, 2.0, 'Кабинет мэра', 'cityhall'); ib.npc(-13, -9.6, Math.PI, 'clerk');
+      // The mayor's office is decorative and remains closed. Its leaf and
+      // collider occupy the existing doorway, with the handle on the hall side.
+      ib.f('c:#6b4530', -9, 0, -7.5, .12, 2.25, 1.36, true);
+      ib.f('chrome', -8.9, 1.02, -7.05, .1, .08, .12, false);
+      ib.plane('sign:КАБИНЕТ МЭРА · ЗАКРЫТО|#334155', -8.88, 2.55, -7.5, 1.8, .3, Math.PI / 2);
+      ib.act(-8.1, -7.5, 1.1, 'Кабинет мэра закрыт', 'mayor_closed'); ib.doors++;
+      ib.npc(-13, -9.6, Math.PI, 'clerk');
       ib.counter(-13, -0.4, 5.2, 'Отдел недвижимости', 'cityhall', false);
       ib.npc(-15.4, -1.2, 0, 'clerk'); ib.npc(-11.2, -1.2, 0, 'clerk');
       for (const z of [-2.2, 1.0, 2.6]) ib.f('c:#2563eb', -W / 2 + 0.16, 1.4, z, 0.04, 0.9, 1.2, false);
@@ -856,14 +880,36 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.f('c:#1e293b', W / 2 - 0.3, 0, -9, 0.5, 1.4, 3, true); ib.npc(W / 2 - 1.2, -9, -Math.PI / 2, 'guard');
       // декор зала
       ib.rug(0, 0, 4.2, 17, '#7f1d1d');
-      for (const z of [-3, 3, 9]) for (const x of [-6, 6]) ib.sofa(x, z, 2.6, x > 0 ? Math.PI / 2 : -Math.PI / 2, '#1e3a8a');
-      ib.f('c:#e7e5e4', 0, 1.2, D / 2 - 0.2, 5.4, 2.6, 0.1, false);
+      for (const z of [-3, 3, 9]) for (const x of [-6, 6]) {
+        const a = x > 0 ? -Math.PI / 2 : Math.PI / 2; // face the central hall
+        ib.sofa(x, z, 2.6, a, '#1e3a8a');
+        for (const offset of [-.5, .5]) ib.seat(x, z + offset, a, 'sofa', 'диван мэрии');
+      }
+      // The old giant blank plate covered the entrance and the sign below it.
       ib.plane('sign:МЭРИЯ ЛОС-ГОРОДА|#1e3a8a', 0, 4.2, D / 2 - 0.16, 7.5, 1.0, Math.PI);
       ib.f('c:#64748b', -W / 2 + 0.5, 0, -11.4, 0.06, 3.4, 0.06, false);
       ib.f('c:#64748b', -W / 2 + 0.5, 0, -10.9, 0.06, 3.4, 0.06, false);
       ib.f('glow:#e5e7eb', -W / 2 + 1.3, 2.8, -11.4, 1.6, 0.9, 0.04, false);
       ib.f('glow:#dc2626', -W / 2 + 1.3, 2.8, -10.9, 1.6, 0.9, 0.04, false);
-      ib.plane('sign:КАРТА ГОРОДА|#0f766e', 12, 2.4, -D / 2 + 0.14, 6, 2.6, 0);
+      // Put the map on the unobstructed side wall; the mezzanine would hide
+      // most of it on the back wall when viewed from the ground floor.
+      const mapX=W / 2 - .18, mapZ=-2.9;
+      ib.f('c:#334155', W / 2 - .13, .82, mapZ, .08, 3.08, 6.05, false);
+      if (opts.layout) {
+        const map = cityHallMap(opts.layout);
+        map.position.set(ib.ox + mapX, 2.36, ib.oz + mapZ);
+        map.rotation.y=-Math.PI / 2;
+        ib.group.add(map);
+      } else ib.plane('sign:КАРТА ГОРОДА|#0f766e', mapX, 2.36, mapZ, 5.8, 2.9, -Math.PI / 2);
+      ib.plane('sign:КАРТА ЛОС-ГОРОДА|#0f766e', mapX-.01, 4.05, mapZ, 3.8, .42, -Math.PI / 2);
+      ib.f('c:#1e3a5f', W / 2 - .16, 1.0, 2.0, .08, 1.7, 2.6, false);
+      ib.plane('sign:ЗАКОНЫ ЛОС-ГОРОДА|#1e3a8a', W / 2 - .22, 2.4, 2.0, 2.35, .38, -Math.PI / 2);
+      for (const [z,title] of [[1.2,'ПДД'],[2,'ПРАВА'],[2.8,'ШТРАФЫ']] as const) {
+        ib.f('c:#e2e8f0',W / 2 - .23,1.25,z,.025,.82,.64,false);
+        ib.plane(`sign:${title}|#334155`,W / 2 - .25,1.91,z,.53,.18,-Math.PI / 2);
+      }
+      ib.act(W / 2 - 1.1, 2.0, 1.4, 'Стенд законов', 'city_laws');
+      ib.act(11.5, -4.7, 1.3, 'Оплатить штрафы камер', 'city_fines');
       ib.plant(-7.6, 11); ib.plant(7.6, 11); ib.plant(-7.6, -11); ib.plant(7.6, -11); ib.plant(-9.8, -2.2); ib.plant(9.6, 5.4);
       ib.light(-11, H - 0.6, 6, 1.2, 0xfff0d0, 16); ib.light(-11, H - 0.6, -6, 1.2, 0xfff0d0, 16);
       ib.light(0, H - 0.4, -2, 1.6, 0xfff3d6, 24); ib.light(0, H - 0.4, 7, 1.4, 0xfff3d6, 22); ib.light(12, H - 0.5, -4, 1.2, 0xffffff, 16);
@@ -883,33 +929,49 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.light(0, H - 0.4, 0, 1.6, 0xffffff, 20);
       break;
     }
-    // ---------------- БАНК ----------------
+    // ---------------- ЛОС-БАНК: светлый зал, отдельные кассы и зона ожидания ----------------
     case 'bank': {
-      S(16, 11, 4.2); ib.room(W, D, H, 'tex:floortile', WALLS.beige);
-      // три окошка кассиров с латунными рамами
+      S(18, 12, 4.2); ib.room(W, D, H, 'tex:floortile', WALLS.mint);
+      // Тёмно-зелёная стена и латунные акценты делают отделение узнаваемым.
+      ib.f('c:#104d40', 0, 0, -D / 2 + 0.16, W - 0.4, 3.05, 0.08, false);
+      ib.f('c:#d0ad68', 0, 2.94, -D / 2 + 0.23, W - 0.5, 0.06, 0.05, false);
+      ib.plane('sign:ЛОС-БАНК · ВАШИ ДЕНЬГИ РЯДОМ|#0f766e', 0, 3.48, -D / 2 + 0.23, 7, 0.6, 0);
+      // Три отдельных рабочих места, к каждому можно подойти из зала.
       for (let i = 0; i < 3; i++) {
-        const x = -4.6 + i * 4.4;
-        ib.f('c:#78350f', x, 0, -2.4, 3.6, 1.1, 0.9, true);
-        ib.f('c:#d6d3d1', x, 1.1, -2.4, 3.7, 0.08, 1.0, false);
-        ib.f('glass:0.28', x, 1.18, -2.85, 3.5, 1.0, 0.05, false);
-        ib.f('c:#b45309', x, 2.25, -2.86, 3.6, 0.12, 0.1, false);
-        ib.f('c:#111827', x + 1.2, 1.18, -2.4, 0.35, 0.28, 0.28, false);
+        const x = -5 + i * 5;
+        ib.f('c:#17594c', x, 0, -3.45, 4.1, 1.02, 0.82, true);
+        ib.f('c:#e5e7dd', x, 1.02, -3.45, 4.22, 0.09, 0.94, false);
+        ib.f('c:#c9a55f', x, 0.06, -3.02, 3.85, 0.04, 0.03, false);
+        ib.f('glass:0.28', x, 1.12, -3.78, 3.95, 1.02, 0.04, false);
+        for (const side of [-1, 1]) ib.f('c:#c9a55f', x + side * 1.98, 1.1, -3.78, 0.05, 1.08, 0.06, false);
+        ib.f('c:#162a29', x + 1.15, 1.12, -3.40, 0.48, 0.32, 0.3, false);
+        ib.f('glow:#4adea5', x + 1.15, 1.34, -3.24, 0.34, 0.08, 0.02, false);
+        ib.plane(`sign:${['КАССА 01','КАССА 02','КАССА 03'][i]}|#0f766e`, x, 2.55, -5.74, 2.1, 0.35, 0);
+        ib.act(x, -2.27, 1.45, 'Лос-Банк: счёт и переводы', 'bank');
+        ib.npc(x, -4.65, 0, 'clerk');
       }
-      ib.act(0, -1.0, 2.0, 'Банк: доход бизнесов', 'bank'); ib.npc(-2, -3.4, 0, 'clerk'); ib.npc(2.6, -3.4, 0, 'clerk');
-      // сейфовая дверь, банкомат, очередь
-      ib.cyl('c:#9ca3af', 6.6, 0.2, -D / 2 + 0.35, 1.4, 0.3);
-      ib.f('c:#6b7280', 6.6, 0, -D / 2 + 0.2, 3.0, 2.9, 0.12, false);
-      ib.f('c:#4b5563', 6.6, 1.4, -D / 2 + 0.28, 0.25, 0.25, 0.1, false);
-      ib.f('c:#1f2937', W / 2 - 0.5, 0, 1.6, 0.6, 1.9, 1.0, true);
-      ib.f('glow:#38bdf8', W / 2 - 0.82, 1.25, 1.6, 0.03, 0.5, 0.7, false);
-      ib.act(W / 2 - 1.0, 2.6, 1.2, 'Банкомат: снять доход', 'bank');
-      for (let i = 0; i < 3; i++) ib.f('chrome', -3.6 + i * 2.2, 0, 1.0, 0.12, 1.0, 0.12, false);
-      ib.f('c:#dc2626', -3.6, 1.0, 1.0, 0.5, 0.14, 0.04, false);
-      ib.sofa(-6.0, 3.4, 3.0, Math.PI, '#78350f'); ib.sofa(6.0, 3.4, 3.0, Math.PI, '#78350f');
-      ib.plant(-7.2, 4.4); ib.plant(7.2, 4.4); ib.rug(0, 0.6, 6, 3, '#78350f');
-      ib.f('c:#e5e7eb', -W / 2 + 0.4, 0, 3.2, 0.7, 1.2, 2.0, true); ib.f('c:#38bdf8', -W / 2 + 0.75, 1.0, 3.2, 0.3, 0.4, 0.4, false);
-      ib.plane('sign:БАНК · КАССА|#0f766e', 0, 3.2, -D / 2 + 0.18, 4.4, 0.7, 0);
-      ib.light(0, H - 0.3, 0, 1.5, 0xfff3d6, 22); ib.light(0, H - 0.3, 3, 1.0, 0xfff3d6, 14);
+      // Два работающих банкомата у боковой стены, доступных без очереди.
+      for (const z of [-0.9, 1.15]) {
+        ib.f('c:#163d38', -8.45, 0, z, 0.8, 1.9, 1.35, true);
+        ib.f('c:#d1d8d1', -8.02, 0.15, z, 0.06, 1.5, 1.15, false);
+        ib.f('glow:#5de6c0', -7.97, 1.02, z, 0.03, 0.5, 0.75, false);
+        ib.f('c:#1f2937', -7.94, 0.72, z, 0.03, 0.08, 0.48, false);
+        ib.act(-7.15, z, 1.35, 'Банкомат: счёт и переводы', 'bank');
+      }
+      // Зона ожидания оставляет широкий коридор между входом и кассами.
+      ib.sofa(-6.1, 4.1, 2.8, Math.PI, '#375b51'); ib.sofa(6.1, 4.1, 2.8, Math.PI, '#375b51');
+      ib.plant(-8.05, 4.8); ib.plant(8.05, 4.8);
+      ib.rug(0, 1.55, 3.2, 4.8, '#d4e5dc');
+      ib.f('c:#c9a55f', 0, 0.017, 1.55, 0.025, 0.012, 4.4, false);
+      // Декоративный сейф в глубине; не создаёт ложного прохода через стену.
+      ib.f('c:#344c49', 7.75, 0.05, -5.70, 1.8, 2.65, 0.1, false);
+      ib.f('c:#c9a55f', 7.75, 0.22, -5.62, 1.4, 2.25, 0.04, false);
+      ib.f('c:#526963', 7.75, 0.30, -5.58, 1.23, 2.08, 0.04, false);
+      ib.f('c:#d5c08b', 7.75, 1.23, -5.53, 0.62, 0.08, 0.04, false);
+      ib.f('c:#d5c08b', 7.75, 0.98, -5.52, 0.08, 0.58, 0.04, false);
+      ib.light(-4.7, H - 0.35, 0, 1.2, 0xfff6e8, 18, true);
+      ib.light(4.7, H - 0.35, 0, 1.2, 0xfff6e8, 18, true);
+      ib.light(0, H - 0.35, 3.3, 0.9, 0xffffff, 13, true);
       break;
     }
     // ---------------- АВТОСАЛОН ----------------
@@ -1341,16 +1403,18 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
         ib.f('c:#a8a29e', x0st, 0, z, 2.6, rise * (st + 1), depth, true);
         ib.f('c:#78716c', x0st, rise * (st + 1) - 0.02, z + depth / 2 - 0.03, 2.6, 0.04, 0.06, false);
       }
-      // перила вдоль марша
-      ib.f('c:#78350f', 4.15, 0.9, 1.8, 0.07, 0.07, 7.2, false, 0.09);
-      for (let st = 0; st < steps; st += 2) ib.f('c:#44403c', 4.15, rise * (st + 1), 5.1 - st * depth, 0.05, 0.95, 0.05, false);
+      // The handrail follows the incline and joins the top of its posts.
+      const railDz=(steps-1)*depth, railDy=(steps-1)*rise;
+      ib.b.add('c:#78350f', T.box, M(ib.ox+4.15, 0.25+0.95+railDy/2, ib.oz+5.1-railDz/2, 0, 0.08, 0.08, Math.hypot(railDz,railDy), Math.atan2(railDy,railDz)));
+      for (let st = 0; st < steps; st++) ib.f('c:#44403c', 4.15, rise * (st + 1), 5.1 - st * depth, 0.05, 0.95, 0.05, false);
       // ---- площадка второго этажа ----
       ib.f('c:#a8a29e', 0, 2.85, -4.1, 9.6, 0.15, 5.8, false);
       ib.col(-4.8, -7.0, 4.8, -1.2, 2.85, 3.0);
-      // ограждение площадки со стороны лестницы
-      ib.f('c:#78350f', -1.6, 3.85, -2.55, 6.2, 0.08, 0.08, false);
-      ib.col(-4.7, -2.62, 1.5, -2.48, 3.0, 4.0);
-      for (let x = -4.6; x <= 1.4; x += 1.2) ib.f('c:#44403c', x, 3.0, -2.55, 0.05, 0.9, 0.05, false);
+      // The landing ends at z=-1.2. Put the guard at that edge, not 1.35 m
+      // inside the landing where it left an unprotected strip of floor.
+      ib.f('c:#78350f', -1.6, 3.92, -1.24, 6.2, 0.08, 0.08, false);
+      ib.col(-4.7, -1.31, 1.5, -1.17, 3.0, 4.0);
+      for (let x = -4.6; x <= 1.4; x += 1.2) ib.f('c:#44403c', x, 3.0, -1.24, 0.05, 0.95, 0.05, false);
       // ---- лифт: шахта с дверями на каждом этаже ----
       for (const y of [0, 3.0]) {
         ib.f('c:#94a3b8', W / 2 - 0.16, y, -4.6, 0.12, 2.2, 2.2, false);

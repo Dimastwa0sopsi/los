@@ -4,12 +4,17 @@
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const WebSocket = require('ws');
 const Database = require('better-sqlite3');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
+const HOST = process.env.HOST || '0.0.0.0';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || crypto.randomBytes(9).toString('hex');
+// A random, non-secret instance marker lets the Colab launcher verify that a
+// public tunnel reaches this exact process, not another server with the same build.
+const RUNTIME_ID = /^[a-f0-9]{32}$/.test(process.env.LOS_RUNTIME_ID || '') ? process.env.LOS_RUNTIME_ID : '';
 // Привязка ника к устройству. 0 (по умолчанию) — новый браузер просто забирает ник обратно,
 // иначе после чистки localStorage игрок навсегда терял вход. 1 — строго, как раньше.
 const STRICT_DEVICE = process.env.STRICT_DEVICE === '1';
@@ -20,11 +25,17 @@ const GH_TOKEN = String(process.env.GH_TOKEN || '').trim();
 const GH_REPO = String(process.env.GH_REPO || 'Dimastwa0sopsi/los').trim();
 const GH_BRANCH = String(process.env.GH_BRANCH || 'main').trim();
 const LIVE_PATH = 'server/live.json';
+// An explicitly enabled Colab test serves only its own single-file build.
+// It must never publish a test tunnel to the production site/branch.
+const TEST_CLIENT_HTML = process.env.LOS_TEST_CLIENT_HTML || '';
+const TEST_MODE = process.env.LOS_TEST_MODE === '1';
 // отпечаток кода: ячейка Colab сверяет его с файлом на Диске и понимает,
 // что на порту висит старый процесс (после обновления сервера он перезапускается сам)
 const { checkText: checkAdText, checkChat } = require('./moderation.cjs');
 const { createAdsStore, AD_TTL } = require('./ads.cjs');
+const { createNoticeStore, validBoard } = require('./notices.cjs');
 const { createAccountStore, normalizeLogin } = require('./account-store.cjs');
+const { createBankStore } = require('./bank-store.cjs');
 const { readKioskOwners } = require('./business-owners.cjs');
 const { createRadioRegistry } = require('./radio-sync.cjs');
 const { hamsterSpawn } = require('./hamster-spawn.cjs');
@@ -68,6 +79,7 @@ db.exec(`
     name TEXT UNIQUE NOT NULL,
     gender TEXT NOT NULL DEFAULT 'm',
     money INTEGER NOT NULL DEFAULT 20000,
+    cash_epoch INTEGER NOT NULL DEFAULT 0,
     car_id TEXT NOT NULL DEFAULT 'lada',
     car_number TEXT NOT NULL DEFAULT '',
     house_id TEXT NOT NULL DEFAULT '',
@@ -85,12 +97,18 @@ db.exec(`
   );
 `);
 
-// Старые тестовые игроки не имеют паролей; удаляем их единожды, включая старые права.
+// Never erase an existing player table when an old database lacks this marker.
+// In particular, a restored backup may predate it while still holding real data.
+// The marker also prevents an older server from running its destructive migration
+// if this database is later reopened by that server.
 db.exec('CREATE TABLE IF NOT EXISTS schema_flags (name TEXT PRIMARY KEY)');
-if (!db.prepare('SELECT 1 FROM schema_flags WHERE name = ?').get('accounts_v1')) {
-  db.transaction(() => { db.exec('DELETE FROM players'); db.prepare('INSERT INTO schema_flags VALUES (?)').run('accounts_v1'); })();
-}
+db.prepare('INSERT OR IGNORE INTO schema_flags (name) VALUES (?)').run('accounts_v1');
 
+// Admin cash changes advance an epoch so a delayed client snapshot cannot
+// silently overwrite them. The counter survives restarts and works even when
+// the account has no snapshot yet.
+try { db.exec('ALTER TABLE players ADD COLUMN cash_epoch INTEGER NOT NULL DEFAULT 0'); }
+catch (e) { if (!String(e.message).includes('duplicate column')) throw e; }
 // миграция старых баз: добавляем колонку токена устройства
 try { db.exec("ALTER TABLE players ADD COLUMN token TEXT NOT NULL DEFAULT ''"); } catch { /* колонка уже есть */ }
 // новые поля для панели из 100 кнопок: предупреждения и запрет чата
@@ -104,12 +122,14 @@ try { db.exec("ALTER TABLE players ADD COLUMN inventory TEXT NOT NULL DEFAULT ''
 
 const q = {
   byName: db.prepare('SELECT * FROM players WHERE name = ?'),
+  names: db.prepare('SELECT name FROM players'),
   create: db.prepare('INSERT INTO players (name, gender, updated_at) VALUES (?, ?, ?)'),
   move: db.prepare('UPDATE players SET pos_x = ?, pos_z = ?, pos_rot = ?, updated_at = ? WHERE id = ?'),
   log: db.prepare('INSERT INTO chat_log (name, text, t) VALUES (?, ?, ?)'),
   all: db.prepare(`SELECT id, name, gender, money, car_id, car_number, house_id,
     pos_x, pos_z, pos_rot, banned, ban_reason, warns, muted, muted_until, banned_until, updated_at FROM players ORDER BY updated_at DESC`),
   money: db.prepare('UPDATE players SET money = ? WHERE name = ?'),
+  adminMoney: db.prepare('UPDATE players SET money = ?, cash_epoch = cash_epoch + 1 WHERE name = ?'),
   ban: db.prepare('UPDATE players SET banned = 1, ban_reason = ? WHERE name = ?'),
   unban: db.prepare('UPDATE players SET banned = 0, banned_until = 0, ban_reason = \'\' WHERE name = ?'),
   car: db.prepare('UPDATE players SET car_id = ?, car_number = ? WHERE name = ?'),
@@ -123,6 +143,9 @@ const q = {
   house: db.prepare('UPDATE players SET house_id = ? WHERE name = ?'),
   inv: db.prepare('UPDATE players SET inventory = ? WHERE name = ?'),
 };
+let bank=null;
+try { bank=createBankStore(db,accounts); }
+catch(e) { console.error('[bank] ledger disabled:',e.message); }
 let offlineVehicles=null;
 try { offlineVehicles=createOfflineVehicles(db);offlineVehicles.load(); }
 catch(e) { console.error('[vehicles] offline visuals disabled:',e.message); }
@@ -168,6 +191,12 @@ const adsMap = () => { qAds.prune.run(Date.now()); return adStore.map(); };
 const buyAd = (name, id, text, tag) => adStore.buy(name, id, text, tag);
 const dropAd = (name, id) => adStore.drop(name, id);
 setInterval(() => { try { qAds.prune.run(Date.now()); } catch { /* база занята */ } }, 60_000).unref?.();
+
+// Separate, free interior notice boards; no changes to outdoor advertising.
+let notices = null;
+try { notices = createNoticeStore(db, { checkText: checkAdText }); }
+catch (e) { console.error('[notices] disabled:', e.message); }
+setInterval(() => { try { notices?.prune(); } catch { /* retry later */ } }, 60_000).unref?.();
 
 /* ---------- настройки панели (живут в базе, переживают перезапуск) ---------- */
 db.exec('CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT)');
@@ -247,7 +276,7 @@ function adminState() {
     online: [...active.values()].map(({ row }) => row.name),
     players: q.all.all(),
     chat: q.chatTail.all().reverse(),
-    limits: { maxMoney: 2_147_483_647 },
+    limits: { maxMoney: 2_147_483_647, maxMoneyGive: 100_000_000, maxItemCount: 200 },
     flags: { maintenance: MAINTENANCE, globalMute: GLOBAL_MUTE, frozen: [...FROZEN] },
     money: moneyCfg(),
     log: ADMIN_LOG.slice(-60),
@@ -433,6 +462,22 @@ const ITEMS = [
   ['spare_wheel', 'Колесо в сборе', '🛞', 180, 'auto'],
   ['spare_glass', 'Комплект стёкол', '🪟', 260, 'auto'],
   ['spare_body', 'Кузовная деталь', '🔩', 320, 'auto'],
+  ['camp_kit', 'Мини-лагерь: палатка и костёр', '⛺', 10000, 'other'],
+  ['flashlight', 'Фонарик', '🔦', 500, 'other'],
+  ['mask', 'Маска для лица', '😷', 75, 'other'],
+  ['coal', 'Уголь', '⬛', 0, 'other'],
+  ['pickaxe', 'Кирка шахтёра', '⛏️', 0, 'other'],
+  ['hardhat', 'Каска', '🪖', 0, 'other'],
+  ['speaker_1', 'LS Mini', '🔊', 1000, 'other'],
+  ['speaker_2', 'LS Compact', '🔊', 2000, 'other'],
+  ['speaker_3', 'LS Stereo', '🔊', 4000, 'other'],
+  ['speaker_4', 'LS Pulse', '🔊', 6500, 'other'],
+  ['speaker_5', 'LS Wave', '🔊', 10000, 'other'],
+  ['speaker_6', 'LS Studio', '🔊', 15000, 'other'],
+  ['speaker_7', 'LS Bass', '🔊', 22000, 'other'],
+  ['speaker_8', 'LS Pro', '🔊', 30000, 'other'],
+  ['speaker_9', 'LS Ultra', '🔊', 40000, 'other'],
+  ['speaker_10', 'LS Grand', '🔊', 50000, 'other'],
   ['medkit', 'Аптечка', '🩹', 60, 'med'],
   ['pills', 'Обезболивающее', '💊', 15, 'med'],
   ['vitamins', 'Витамины', '🧪', 12, 'med'],
@@ -505,7 +550,7 @@ try {
 const invOf = (name) => INVENTORY.get(String(name || '').toLowerCase()) || null;
 function invRows(name) {
   const inv = invOf(name);
-  if (!inv) return [`Инвентарь ${name} ещё не приходил — нажмите «🔄 Запросить инвентарь»`];
+  if (!inv) return [`Инвентарь ${name} ещё не приходил — дождитесь входа игрока и обновите снимок`];
   const entries = Object.entries(inv).filter(([, n]) => Number(n) > 0);
   if (!entries.length) return [`У ${name} инвентарь пуст`];
   return entries
@@ -515,15 +560,23 @@ function invRows(name) {
       return `${it ? it.icon + ' ' + it.name : id} ×${fmt(n)}${it ? ' · $' + fmt(it.price) : ''}`;
     });
 }
+/** The Colab panel accepts a whole number of 1–200, never silently clamps. */
+function itemQuantity(qty) {
+  if (qty === undefined) return 1; // compatibility with older single-item requests
+  if ((typeof qty !== 'number' && typeof qty !== 'string') || String(qty).trim() === '') return null;
+  const n = Number(qty);
+  return Number.isSafeInteger(n) && n >= 1 && n <= 200 ? n : null;
+}
 /** выдать/забрать предметы: команда уходит клиенту, у офлайн-игрока — отказ */
 function itemTo(name, item, qty, mode) {
   const it = ITEM_BY_ID.get(String(item || ''));
   if (!it) return { ok: false, error: 'Неизвестный предмет: ' + item };
-  const n = Math.max(1, Math.min(9999, Math.round(Number(qty) || 1)));
+  const n = itemQuantity(qty);
+  if (n === null) return { ok: false, error: 'Укажите целое количество от 1 до 200' };
   const on = liveOf(name);
-  if (!on) return { ok: false, error: `${name} не в сети — предметы выдаются только онлайн` };
+  if (!on || on.ws.readyState !== WebSocket.OPEN) return { ok: false, error: `${name} не в сети — предметы выдаются только онлайн` };
   send(on.ws, { type: 'adm', act: 'item', mode, item: it.id, qty: n });
-  return { ok: true, message: `${name}: ${mode === 'take' ? 'забрали' : 'выдали'} ${it.icon} ${it.name} ×${n}` };
+  return { ok: true, message: `${name}: команда «${mode === 'take' ? 'забрать' : 'выдать'} ${it.icon} ${it.name} ×${n}» отправлена игре` };
 }
 
 /* ---------- рантайм-флаги (живут до перезапуска сервера) ---------- */
@@ -542,9 +595,13 @@ function liveOf(name) { return name ? onlineByName(name) : null; }
 function noPlayer() { return { ok: false, error: 'Сначала выберите игрока' }; }
 function setMoney(name, value) {
   const v = money(value);
-  q.money.run(v, name);
-  const on = liveOf(name);
-  if (on) { on.row.money = v; send(on.ws, { type: 'adm', act: 'money', reason: 'admin', money: v }); }
+  // A single SQLite statement makes the new value and its epoch indivisible.
+  q.adminMoney.run(v, name);
+  const fresh = q.byName.get(name), on = liveOf(name);
+  if (on && fresh) {
+    on.row.money = v; on.row.cash_epoch = fresh.cash_epoch;
+    send(on.ws, { type: 'adm', act: 'money', reason: 'admin', money: v, cashEpoch: fresh.cash_epoch });
+  }
   pushPlayers();
   return v;
 }
@@ -562,17 +619,23 @@ function addMoney(name, delta) {
 }
 function admTo(name, act, extra = {}) {
   const on = liveOf(name);
-  if (on) send(on.ws, { type: 'adm', act, ...extra });
-  return !!on;
+  if (!on || on.ws.readyState !== WebSocket.OPEN) return false;
+  send(on.ws, { type: 'adm', act, ...extra });
+  return true; // queued for this socket, not an application/save acknowledgement
 }
 function admAll(act, extra = {}) { for (const { ws } of active.values()) send(ws, { type: 'adm', act, ...extra }); }
 function tpTo(name, x, z) {
+  if (!rowOf(name)) return { ok: false, error: 'Игрок не найден' };
+  const on = liveOf(name);
+  // A position in the players table alone does not update the saved account
+  // snapshot. Require the client to be connected for all teleport commands.
+  if (!on || on.ws.readyState !== WebSocket.OPEN) return { ok: false, error: `${name} не в сети — телепорт доступен онлайн` };
   const px = Math.round(Number(x)), pz = Math.round(Number(z));
   if (!isFinite(px) || !isFinite(pz)) return { ok: false, error: 'Нужны координаты X и Z' };
   q.pos.run(px, pz, nowMs(), name);
-  const on = liveOf(name);
-  if (on) { on.row.pos_x = px; on.row.pos_z = pz; send(on.ws, { type: 'adm', act: 'tp', x: px, z: pz }); pushPlayers(); }
-  return { ok: true, message: `${name} → X ${px}, Z ${pz}` };
+  on.row.pos_x = px; on.row.pos_z = pz;
+  send(on.ws, { type: 'adm', act: 'tp', x: px, z: pz }); pushPlayers();
+  return { ok: true, message: `${name}: команда телепорта на X ${px}, Z ${pz} отправлена игре` };
 }
 function punishmentUntil(minutes) {
   if (minutes === undefined || minutes === null || minutes === '') return 0;
@@ -732,13 +795,18 @@ const ADMIN_HANDLERS = {
   tp_field: (a) => tpPoint(a, 'field'), tp_promenade: (a) => tpPoint(a, 'promenade'),
   tp_fishshop: (a) => tpPoint(a, 'fishshop'),
   tp_player: (a) => {
-    if (!a.name) return noPlayer();
+    if (!a.name || !rowOf(a.name)) return noPlayer();
+    // Offline account snapshots can override the old players-table position on
+    // login. Do not claim an offline teleport succeeded when no client applied it.
+    if (!liveOf(a.name)) return { ok: false, error: `${a.name} не в сети — телепорт доступен онлайн` };
     const target = String(a.target || '').trim();
     if (!target) return { ok: false, error: 'Выберите, к кому телепортировать (поле «К кому»)' };
     if (target.toLowerCase() === a.name.toLowerCase()) return { ok: false, error: 'Это тот же игрок — выберите другого' };
     const t = rowOf(target); if (!t) return { ok: false, error: `Игрок ${target} не найден` };
+    if (a.targetId !== undefined && (!Number.isSafeInteger(a.targetId) || a.targetId !== t.id))
+      return { ok: false, error: 'Игрок-цель изменился — обновите список и выберите заново' };
     const r = tpTo(a.name, t.pos_x, t.pos_z);
-    if (r.ok) r.message = `${a.name} → к ${t.name} (X ${Math.round(t.pos_x)}, Z ${Math.round(t.pos_z)})`;
+    if (r.ok) r.message = `${a.name} → к ${t.name}${liveOf(t.name) ? '' : ' (последние координаты офлайн-игрока)'}: команда отправлена игре (X ${Math.round(t.pos_x)}, Z ${Math.round(t.pos_z)})`;
     return r;
   },
   tp_all_to_player: (a) => {
@@ -750,7 +818,7 @@ const ADMIN_HANDLERS = {
   },
   // Транспорт
   // починка машины, в которой сидит игрок: кузов, колёса, стёкла, бак
-  car_repair: (a) => (a.name ? (admTo(a.name, 'repair') ? { ok: true, message: `${a.name}: машина починена` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
+  car_repair: (a) => (a.name ? (admTo(a.name, 'repair') ? { ok: true, message: `${a.name}: команда ремонта отправлена игре; игрок должен быть в машине` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
   car_set: (a) => (a.name ? setCar(a.name, a.carId, a.number) : noPlayer()),
   // спавн машины рядом с игроком: в базу и в собственность ничего не пишется
   car_spawn: (a) => {
@@ -825,13 +893,23 @@ const ADMIN_HANDLERS = {
       ],
     };
   },
-  player_heal: (a) => (a.name ? (admTo(a.name, 'heal') ? { ok: true, message: `${a.name} вылечен` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
-  player_feed: (a) => (a.name ? (admTo(a.name, 'feed') ? { ok: true, message: `${a.name} накормлен и напоен` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
-  player_starve: (a) => (a.name ? (admTo(a.name, 'starve') ? { ok: true, message: `${a.name} истощён (голод и жажда)` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
-  player_kill: (a) => (a.name ? (admTo(a.name, 'kill') ? { ok: true, message: `${a.name}: здоровье обнулено` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
-  player_freeze: (a) => { if (!a.name) return noPlayer(); FROZEN.add(a.name.toLowerCase()); admTo(a.name, 'freeze'); return { ok: true, message: `${a.name} заморожен` }; },
-  player_unfreeze: (a) => { if (!a.name) return noPlayer(); FROZEN.delete(a.name.toLowerCase()); admTo(a.name, 'unfreeze'); return { ok: true, message: `${a.name} разморожен` }; },
-  player_respawn: (a) => (a.name ? (admTo(a.name, 'respawn') ? { ok: true, message: `${a.name} возрождён` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
+  player_heal: (a) => (a.name ? (admTo(a.name, 'heal') ? { ok: true, message: `${a.name}: команда лечения отправлена игре` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
+  player_feed: (a) => (a.name ? (admTo(a.name, 'feed') ? { ok: true, message: `${a.name}: команда накормить и напоить отправлена игре` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
+  player_starve: (a) => (a.name ? (admTo(a.name, 'starve') ? { ok: true, message: `${a.name}: команда истощения отправлена игре` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
+  player_kill: (a) => (a.name ? (admTo(a.name, 'kill') ? { ok: true, message: `${a.name}: команда обнулить здоровье отправлена игре` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
+  player_freeze: (a) => {
+    if (!a.name) return noPlayer();
+    FROZEN.add(a.name.toLowerCase());
+    const sent = admTo(a.name, 'freeze');
+    return { ok: true, message: sent ? `${a.name}: команда заморозки отправлена` : `${a.name}: заморозка будет применена при входе до перезапуска сервера` };
+  },
+  player_unfreeze: (a) => {
+    if (!a.name) return noPlayer();
+    FROZEN.delete(a.name.toLowerCase());
+    const sent = admTo(a.name, 'unfreeze');
+    return { ok: true, message: `${a.name}: флаг заморозки снят${sent ? ', команда отправлена игре' : ''}` };
+  },
+  player_respawn: (a) => (a.name ? (admTo(a.name, 'respawn') ? { ok: true, message: `${a.name}: команда возрождения отправлена игре` } : { ok: false, error: 'Игрок не в сети' }) : noPlayer()),
   player_gender_m: (a) => setGender(a, 'm'), player_gender_f: (a) => setGender(a, 'f'),
   player_house: (a) => { if (!a.name) return noPlayer(); q.house.run(String(a.house || 'house_1').slice(0, 32), a.name); return { ok: true, message: `${a.name}: дом ${a.house || 'house_1'}` }; },
   player_house_clear: (a) => { if (!a.name) return noPlayer(); q.house.run('', a.name); return { ok: true, message: `${a.name}: дом забран` }; },
@@ -896,7 +974,8 @@ const ITEM_HANDLERS = {
   item_give_all: (a) => {
     const it = ITEM_BY_ID.get(String(a.item || ''));
     if (!it) return { ok: false, error: 'Неизвестный предмет: ' + a.item };
-    const n = Math.max(1, Math.min(9999, Math.round(Number(a.qty) || 1)));
+    const n = itemQuantity(a.qty);
+    if (n === null) return { ok: false, error: 'Укажите целое количество от 1 до 200' };
     let cnt = 0;
     for (const { ws } of active.values()) { send(ws, { type: 'adm', act: 'item', mode: 'give', item: it.id, qty: n }); cnt++; }
     if (!cnt) return { ok: false, error: 'Никого нет онлайн' };
@@ -905,7 +984,8 @@ const ITEM_HANDLERS = {
   item_take_all: (a) => {
     const it = ITEM_BY_ID.get(String(a.item || ''));
     if (!it) return { ok: false, error: 'Неизвестный предмет: ' + a.item };
-    const n = Math.max(1, Math.min(9999, Math.round(Number(a.qty) || 1)));
+    const n = itemQuantity(a.qty);
+    if (n === null) return { ok: false, error: 'Укажите целое количество от 1 до 200' };
     let cnt = 0;
     for (const { ws } of active.values()) { send(ws, { type: 'adm', act: 'item', mode: 'take', item: it.id, qty: n }); cnt++; }
     return { ok: cnt > 0, message: `Забрали ${it.name} ×${n} у ${cnt} игроков`, error: cnt ? '' : 'Никого нет онлайн' };
@@ -947,16 +1027,17 @@ function moneySettingsRows() {
   return [
     `Сумма по умолчанию: $${fmt(c.amount)}`,
     `Шаг кнопок: $${fmt(c.step)}`,
-    `Максимум суммы и баланса: $${fmt(MAX_MONEY)}`,
+    `Максимум суммы за операцию: $${fmt(100_000_000)}; баланс: $${fmt(MAX_MONEY)}`,
     `Отрицательный баланс: ${c.allowNegative ? 'разрешён' : 'запрещён'}`,
     'Баланс рассчитывается клиентом; защита от накрутки не включена',
   ];
 }
 function giveMoneyCustom(a, all) {
   const c = moneyCfg();
-  const raw = a.amount === undefined || a.amount === '' ? c.amount : Number(a.amount);
-  if (!isFinite(raw)) return { ok: false, error: 'Сумма должна быть числом' };
-  if (!Number.isSafeInteger(raw) || raw < 0) return { ok: false, error: `Укажите целую сумму от 0 до $${fmt(MAX_MONEY)}` };
+  const supplied = a.amount === undefined || a.amount === '' ? c.amount : a.amount;
+  if (typeof supplied !== 'number' && typeof supplied !== 'string') return { ok: false, error: 'Сумма должна быть числом' };
+  const raw = Number(supplied);
+  if (!Number.isSafeInteger(raw) || raw < 1 || raw > 100_000_000) return { ok: false, error: 'Укажите целую сумму от $1 до $100 000 000 за операцию' };
   const amount = raw;
   const mode = ['add', 'sub', 'set'].includes(a.mode) ? a.mode : 'add';
   if (all) {
@@ -1035,6 +1116,14 @@ function adminAction(a) {
   const def = ADMIN_ACTIONS.find((x) => x.id === id) || ITEM_ACTIONS.find((x) => x.id === id);
   const name = String(a.name ?? '').trim();
   if (def && def.need && !name) return { ok: false, error: 'Сначала выберите игрока' };
+  if (def && def.need) {
+    const row = rowOf(name);
+    if (!row) return { ok: false, error: 'Игрок не найден — обновите список' };
+    // Newer panels send the immutable row ID as well as the nickname. This
+    // closes the refresh/action race if the nickname was deleted and reused.
+    if (a.playerId !== undefined && (!Number.isSafeInteger(a.playerId) || row.id !== a.playerId))
+      return { ok: false, error: 'Игрок изменился — обновите список и выберите заново' };
+  }
   let res;
   try { res = h({ ...a, name }); } catch (e) { res = { ok: false, error: String(e && e.message ? e.message : e) }; }
   adminLog(`${res && res.ok ? '✅' : '⚠️'} ${def ? def.t : id}${name ? ' · ' + name : ''}${res && res.message ? ' — ' + res.message : res && res.error ? ' — ' + res.error : ''}`);
@@ -1054,9 +1143,20 @@ function httpGetJson(port, path, timeout = 900) {
   });
 }
 async function tunnelInfo() {
+  if (TEST_MODE) {
+    // Never discover a different, possibly production ngrok running in the
+    // same Colab runtime. The isolated launcher writes only its own quick URL.
+    let url = '';
+    try { url = fs.readFileSync(process.env.LOS_TEST_PUBLIC_URL_FILE || '', 'utf8').trim(); } catch { /* not ready */ }
+    if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(url)) url = '';
+    return { ok: true, url, ws: url ? toWs(url) : '', source: 'isolated-test' };
+  }
   // 1) адрес, заданный вручную в Colab
   const env = String(process.env.PUBLIC_URL || '').trim();
   if (env) return { ok: true, url: env, ws: toWs(env), source: 'PUBLIC_URL' };
+  // The one-cell launcher must not mistake an unrelated ngrok on port 4040
+  // for its own tunnel when its connection attempt failed.
+  if (process.env.LOS_PUBLIC_URL_ONLY === '1') return { ok: true, url: '', ws: '', source: 'none' };
   // 2) локальный API ngrok
   const t = await httpGetJson(4040, '/api/tunnels');
   const list = (t && Array.isArray(t.tunnels)) ? t.tunnels : [];
@@ -1097,6 +1197,7 @@ function ghRequest(method, path, body) {
 
 /** записать актуальный адрес туннеля в server/live.json репозитория */
 async function publishLive() {
+  if (TEST_MODE) return { ok: false, error: 'Публикация отключена в тестовом режиме' };
   if (!GH_TOKEN) return { ok: false, error: 'Нет GH_TOKEN: впишите токен GitHub (право contents:write) в Colab-панели' };
   const t = await tunnelInfo();
   if (!t.url && !t.ws) return { ok: false, error: 'Туннель не найден: поднимите ngrok или задайте PUBLIC_URL' };
@@ -1119,9 +1220,68 @@ async function publishLive() {
 
 /* ---------- ИИ-помощника больше нет: ни чата с моделью, ни лимитов запросов ---------- */
 
+/** Serve only the built test client's same-origin public images/video, never
+ * arbitrary source, Drive or server files. Video supports browser byte ranges. */
+function serveTestAsset(req, res, pathname) {
+  if (!TEST_MODE || !TEST_CLIENT_HTML || !['GET', 'HEAD'].includes(req.method)) return false;
+  const match = /^\/(?:media|1)\/[a-z0-9_-]+\.(png|jpe?g|mp4)$/i.exec(pathname);
+  if (!match) return false;
+  let file, info;
+  try {
+    const root = fs.realpathSync(path.dirname(TEST_CLIENT_HTML));
+    file = fs.realpathSync(path.join(root, pathname.slice(1)));
+    if (!file.startsWith(root + path.sep)) throw new Error('outside test build');
+    info = fs.statSync(file);
+    if (!info.isFile()) throw new Error('not a file');
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end('Тестовый файл не найден.');
+    return true;
+  }
+  const type = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', mp4: 'video/mp4' }[match[1].toLowerCase()];
+  const headers = { 'Content-Type': type, 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes', 'X-Content-Type-Options': 'nosniff' };
+  let start = 0, end = info.size - 1, status = 200;
+  if (req.headers.range) {
+    const range = /^bytes=(\d*)-(\d*)$/i.exec(req.headers.range.trim());
+    if (range && (range[1] || range[2])) {
+      if (!range[1]) {
+        const suffix = Number(range[2]);
+        start = Number.isSafeInteger(suffix) && suffix > 0 ? Math.max(0, info.size - suffix) : info.size;
+      } else {
+        start = Number(range[1]);
+        if (range[2]) end = Number(range[2]);
+      }
+    } else start = info.size;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= info.size || end < start) {
+      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${info.size}` });
+      res.end();
+      return true;
+    }
+    end = Math.min(end, info.size - 1);
+    status = 206;
+    headers['Content-Range'] = `bytes ${start}-${end}/${info.size}`;
+  }
+  headers['Content-Length'] = Math.max(0, end - start + 1);
+  res.writeHead(status, headers);
+  if (req.method === 'HEAD' || !info.size) res.end();
+  else fs.createReadStream(file, { start, end }).on('error', () => res.destroy()).pipe(res);
+  return true;
+}
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
+  if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/play' || url.pathname === '/') && TEST_MODE && TEST_CLIENT_HTML) {
+    try {
+      const html = fs.readFileSync(TEST_CLIENT_HTML);
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(req.method === 'HEAD' ? undefined : html);
+    } catch {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Тестовый клиент не собран.');
+    }
+    return;
+  }
+  if (serveTestAsset(req, res, url.pathname)) return;
   if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Los-Gorod server OK'); return; }
   // служебные ручки для игры и панели: по ним клиент понимает, что именно не работает
   if (req.method === 'OPTIONS') { json(res, 204, {}); return; }
@@ -1139,6 +1299,8 @@ const server = http.createServer(async (req, res) => {
     // принимает ли он админ-токен. Игра показывает это в окне «Нет связи».
     json(res, 200, {
       ok: true, server: 'los-gorod', build: BUILD, version: SERVER_VERSION,
+      ...(TEST_MODE ? { test: true } : {}),
+      ...(RUNTIME_ID ? { instance: RUNTIME_ID } : {}),
       uptime: Math.round(process.uptime()), online: active.size, maintenance: MAINTENANCE,
       admin: true, ws: true, time: Date.now(),
     });
@@ -1232,7 +1394,7 @@ const wss = new WebSocket.Server({ server, maxPayload: 1100000 });
 wss.on('connection', (ws) => {
   // Availability probes can distinguish maintenance without sending credentials.
   send(ws, { type: 'hello', accounts: 1, maintenance: MAINTENANCE });
-  let me = null, account = null, authBusy = false, kioskOwnersRequestAt = 0;
+  let me = null, account = null, authBusy = false, kioskOwnersRequestAt = 0, cashEpochAtLogin = 0;
   ws.on('message', async (raw) => {
     let m; try { m = JSON.parse(raw); } catch { return; }
 
@@ -1242,6 +1404,15 @@ wss.on('connection', (ws) => {
       if (!allowLogin(name)) return send(ws, { type: 'error', code: 'auth', text: 'Слишком много попыток. Подождите минуту.' });
       if (!['login', 'register'].includes(m.mode)) return send(ws, { type: 'error', code: 'auth', text: 'Войдите с паролем через планшет' });
       if (authJobs >= 8) return send(ws, { type: 'error', code: 'auth', text: 'Сервер занят, попробуйте ещё раз' });
+      // Old player rows are preserved, not claimed by whoever registers their
+      // name first. The support recovery procedure must verify their owner.
+      if (m.mode === 'register') {
+        const key = normalizeLogin(name);
+        for (const player of q.names.iterate()) {
+          if (normalizeLogin(player.name) === key)
+            return send(ws, { type: 'error', code: 'auth', text: 'Этот ник уже занят. Если это ваш старый аккаунт, обратитесь к администратору.' });
+        }
+      }
       authBusy = true; authJobs++;
       let result;
       try { result = m.mode === 'register' ? await accounts.register(name, m.password, m.backup || '') : await accounts.login(name, m.password); }
@@ -1254,7 +1425,6 @@ wss.on('connection', (ws) => {
       if (!row) { q.create.run(result.login, m.gender === 'f' ? 'f' : 'm', Date.now()); row = q.byName.get(result.login); }
       if (row.banned) return send(ws, { type: 'error', code: 'banned', text: row.ban_reason || 'Вы забанены' });
       if (MAINTENANCE && !row.is_admin) return send(ws, { type: 'error', code: 'maintenance', text: 'Сервер на техобслуживании — зайдите позже' });
-      account = result;
       // один игрок — одна сессия: старую сессию закрываем и пускаем новую.
       // Раньше второй вход отклонялся, и после перезагрузки страницы игрок не мог зайти,
       // пока сервер не заметит мёртвый сокет.
@@ -1264,16 +1434,25 @@ wss.on('connection', (ws) => {
         try { busy.ws.close(); } catch { /* */ }
         active.delete(busy.row.id);
       }
+      // The asynchronous password check may have overlapped a save or bank
+      // operation from the old session. Read again only after replacing it.
+      account = accounts.read(result.login);
+      row = q.byName.get(result.login);
+      if (!account.ok || !row) return send(ws, {type:'error',code:'auth',text:'Не удалось загрузить аккаунт'});
       // деньги — только серверные: локальный сейв клиента в онлайн не переносится
       radioRegistry.remove(row.id);
+      cashEpochAtLogin = row.cash_epoch;
       me = row; active.set(row.id, { ws, row }); ws.playerId = row.id;
       console.log(`[login] ${row.name} вошёл (онлайн: ${active.size})`);
       let hamsterSnapshot=null;
       try { hamsterSnapshot=hamsterWorld?.snapshot() ?? null; } catch (e) { console.error('[hamster] state unavailable:',e.message); }
-      send(ws, { type: 'login_success', hamster: hamsterSpawn(), hamsterWorld: hamsterSnapshot, accountState: account.state, accountRevision: account.revision, accountSaveId: account.saveId, caps: { state: 1, peds: 1, adm: 1, relay: 1, accounts: 1, saveIds: 1, voice: 1, radio: 1, fullPlayers: 1, offlineVehicles: offlineVehicles ? 1 : 0, hamsterWorld: hamsterSnapshot ? 1 : 0 }, player: {
+      send(ws, { type: 'login_success', hamster: hamsterSpawn(), hamsterWorld: hamsterSnapshot, accountState: account.state, accountRevision: account.revision, accountSaveId: account.saveId, cashEpoch: row.cash_epoch, caps: { state: 1, peds: 1, adm: 1, relay: 1, accounts: 1, saveIds: 1, cashEpoch: 1, bank: bank ? 1 : 0, notices: notices ? 1 : 0, noticeIds: notices ? 1 : 0, voice: 1, radio: 1, fullPlayers: 1, offlineVehicles: offlineVehicles ? 1 : 0, hamsterWorld: hamsterSnapshot ? 1 : 0 }, player: {
         id: row.id, name: row.name, gender: row.gender, money: row.money,
         x: row.pos_x, z: row.pos_z, rot: row.pos_rot, number: row.car_number, carNumber: row.car_number,
       } });
+      // Freeze is a client command but its runtime flag also applies if the
+      // administrator selected an offline player or the player reconnects.
+      if (FROZEN.has(row.name.toLowerCase())) send(ws, { type: 'adm', act: 'freeze' });
       pushPlayers();
       send(ws, { type: 'ads', ads: adsMap(), boards: BILLBOARDS, ttl: AD_TTL });
       return;
@@ -1281,6 +1460,38 @@ wss.on('connection', (ws) => {
 
     if (!me || active.get(me.id)?.ws !== ws) return;
     const row = me;
+
+    // A client subscribes to one location-specific board while it is open.
+    // The present protocol does not have server-authoritative interiors: this
+    // validates identity/rate/text, not physical player proximity.
+    if (m.type === 'notice_list' || m.type === 'notice_post') {
+      const time = Date.now();
+      // Older clients omit requestId. Echo a bounded valid ID when supplied so
+      // a delayed reply cannot be mistaken for a later publication attempt.
+      const requestId=typeof m.requestId === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(m.requestId) ? {requestId:m.requestId} : {};
+      if (!validBoard(m.board)) return send(ws, {type:'notice_result', board:'', ...requestId, ok:false, error:'invalid'});
+      if (!notices) return send(ws, {type:'notice_result', board:m.board, ...requestId, ok:false, error:'storage'});
+      if (m.type === 'notice_list') {
+        if (ws.noticeListAt && time-ws.noticeListAt < 500) return;
+        ws.noticeListAt=time; ws.noticeBoard=m.board;
+        try { send(ws, {type:'notice_list', board:m.board, notices:notices.list(m.board)}); }
+        catch (e) { console.error('[notices] list:', e.message); send(ws,{type:'notice_result',board:m.board,ok:false,error:'storage'}); }
+        return;
+      }
+      if (ws.noticePostAt && time-ws.noticePostAt < 1000) return send(ws,{type:'notice_result',board:m.board,...requestId,ok:false,error:'slow'});
+      ws.noticePostAt=time;
+      expirePunishments();
+      if (row.muted || (GLOBAL_MUTE && !row.is_admin)) return send(ws,{type:'notice_result',board:m.board,...requestId,ok:false,error:'muted'});
+      try {
+        const result=notices.post(row.id,row.name,m.board,m.text);
+        send(ws,{type:'notice_result',board:m.board,...requestId,...result});
+        if (result.ok) {
+          const payload={type:'notice_list',board:m.board,notices:notices.list(m.board)};
+          for (const peer of active.values()) if (peer.ws.noticeBoard===m.board) send(peer.ws,payload);
+        }
+      } catch (e) { console.error('[notices] post:',e.message); send(ws,{type:'notice_result',board:m.board,...requestId,ok:false,error:'storage'}); }
+      return;
+    }
 
     // Только общая анимация, без выплат: координаты движения пока поступают от клиента.
     if (m.type === 'hamster_pet') {
@@ -1344,18 +1555,63 @@ wss.on('connection', (ws) => {
       return send(ws, { type: 'kiosk_owners', ...kioskOwnersCache });
     }
 
+    // Bank ownership comes exclusively from the authenticated session. A
+    // recipient can be offline; their ledger is not part of account snapshots.
+    if (m.type === 'bank_get') {
+      try { return send(ws,{type:'bank_balance',...(bank ? bank.view(account.login) : {ok:false,error:'unavailable'})}); }
+      catch(e) { console.error('[bank] view:',e.message); return send(ws,{type:'bank_balance',ok:false,error:'storage'}); }
+    }
+    if (m.type === 'bank_operation') {
+      if (!bank) return send(ws,{type:'bank_result',ok:false,error:'unavailable',requestId:m.request?.requestId});
+      try {
+        const result=bank.execute(account.login,m.request);
+        if (result.ok && !result.replay) {
+          const fresh=q.byName.get(row.name); if (fresh) row.money=fresh.money;
+          pushPlayers();
+          if (result.recipient) {
+            const target=onlineByName(result.recipient);
+            if (target) send(target.ws,{type:'bank_balance',...bank.view(result.recipient)});
+          }
+        }
+        return send(ws,{type:'bank_result',...result});
+      } catch(e) { console.error('[bank] operation:',e.message); return send(ws,{type:'bank_result',ok:false,error:'storage',requestId:m.request?.requestId}); }
+    }
+    if (m.type === 'bank_recover') {
+      try { return send(ws,{type:'bank_recovery',...(bank ? bank.recover(account.login,m.request) : {ok:false,error:'unavailable',requestId:m.request?.requestId})}); }
+      catch(e) { console.error('[bank] recovery:',e.message); return send(ws,{type:'bank_recovery',ok:false,error:'storage',requestId:m.request?.requestId}); }
+    }
+
     if (m.type === 'account_save') {
       const value = Number(m.state?.money);
       if (!Number.isFinite(value)) return send(ws, { type: 'account_saved', ok: false, error: 'invalid', saveId: m.saveId });
       const result = db.transaction(() => {
+        const current = accounts.read(account.login);
+        // The old revision may be a replay of an already acknowledged save;
+        // accounts.save verifies the exact ID and snapshot without writing.
+        if (!current.ok || current.revision !== m.revision) return accounts.save(account.login, m.state, m.revision, m.saveId);
+        const live = q.byName.get(row.name);
+        // A legacy client can reconnect with an old in-memory snapshot after
+        // missing an admin change. Its login-time epoch cannot prove that the
+        // snapshot contains the new money, so require an updated client once
+        // an account has had an administrative balance change.
+        if (live && m.cashEpoch === undefined && live.cash_epoch > 0) return {ok:false,error:'upgrade_required'};
+        const epoch = m.cashEpoch === undefined ? cashEpochAtLogin : m.cashEpoch;
+        if (!live || !Number.isSafeInteger(epoch) || epoch < 0) return {ok:false,error:'invalid'};
+        if (epoch !== live.cash_epoch) return {ok:false,error:'cash_changed',cashEpoch:live.cash_epoch,money:live.money};
         const r = accounts.save(account.login, m.state, m.revision, m.saveId);
-        if (r.ok && !r.replay) { row.money = money(value); q.money.run(row.money, row.name); }
+        if (r.ok && !r.replay) q.money.run(money(value), row.name);
         return r;
       })();
       if (result.ok) {
+        if (!result.replay) row.money = money(value);
         account.revision = result.revision; kioskOwnersCache = null;
         if(!result.replay)try { offlineVehicles?.refresh(row.name); } catch(e) { console.error('[vehicles] refresh failed:',e.message); }
         pushPlayers();
+      }
+      if (result.error === 'upgrade_required') {
+        // Older clients do not understand cash epochs and show a generic save
+        // conflict. Give them an actionable explanation without disconnecting.
+        send(ws, {type:'chat',name:'СИСТЕМА',text:'Сохранение приостановлено: обновите игру и войдите снова, чтобы безопасно загрузить изменённый баланс.'});
       }
       send(ws, { type: 'account_saved', ...result, saveId: m.saveId });
       return;
@@ -1448,13 +1704,13 @@ server.on('error', (e) => {
   process.exit(4);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Los-Gorod server on :${PORT}, db=${db.name}`);
+server.listen(PORT, HOST, () => {
+  console.log(`Los-Gorod server on ${HOST}:${PORT}, db=${db.name}`);
   console.log('Админ-панель — ячейка colab_admin.py в Colab');
   console.log(`Постоянная ссылка на игру: ${GAME_SITE}`);
   // если задан GH_TOKEN — сами обновляем адрес туннеля в live.json, чтобы
   // игроки всегда заходили по одной и той же ссылке
-  if (GH_TOKEN) {
+  if (GH_TOKEN && !TEST_MODE) {
     let tries = 0;
     const tick = async () => {
       tries++;

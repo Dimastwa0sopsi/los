@@ -61,6 +61,7 @@ export default function App() {
 
   return (
     <div className="lg-root">
+      {screen === 'start' && import.meta.env.VITE_TEST_MODE === '1' && <div role="status" style={{position:'fixed',top:8,left:'50%',transform:'translateX(-50%)',zIndex:1000,background:'#9a3412',color:'white',padding:'6px 14px',borderRadius:8,fontWeight:700,pointerEvents:'none'}}>ТЕСТОВАЯ ВЕРСИЯ · отдельный сервер</div>}
       {screen === 'start' && <AuthScreen onLaunch={launch} busy={connection === 'checking'} />}
       {screen === 'start' && connection === 'checking' && <div className="lg-modal-back"><div className="lg-modal" role="status"><div className="lg-modal-body">
         <p>Проверяем соединение с сервером…</p>

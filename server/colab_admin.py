@@ -1,13 +1,34 @@
 import datetime, html, json, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
-CFG_F = '/content/drive/MyDrive/los-gorod/cfg.json'
-APP_SERVER = '/content/drive/MyDrive/los-gorod/app/server'
+TEST_MODE = os.environ.get('LOS_COLAB_TEST') == '1'
+LOCAL_MODE = os.environ.get('LOS_COLAB_LOCAL') == '1'
+if TEST_MODE and LOCAL_MODE:
+    raise RuntimeError('Нельзя одновременно открыть тестовую и основную панель')
+PRIVATE_MODE = TEST_MODE or LOCAL_MODE
+CFG_F = os.environ['LOS_TEST_CONFIG'] if TEST_MODE else '/content/drive/MyDrive/los-gorod/cfg.json'
+APP_SERVER = os.environ['LOS_TEST_SERVER_DIR'] if TEST_MODE else '/content/drive/MyDrive/los-gorod/app/server'
+if LOCAL_MODE:
+    CFG_F, APP_SERVER = os.environ['LOS_PANEL_CONFIG'], os.environ['LOS_PANEL_SERVER_DIR']
 
 try:
     with open(CFG_F, encoding='utf-8') as _cfg_file:
-        ADMIN_TOKEN = str(json.load(_cfg_file).get('ADMIN_TOKEN') or 'losgorod-admin')
+        _config = json.load(_cfg_file)
+        ADMIN_TOKEN = str(_config.get('ADMIN_TOKEN') or ('' if PRIVATE_MODE else 'losgorod-admin'))
 except (OSError, ValueError, TypeError):
+    if PRIVATE_MODE:
+        raise RuntimeError('Не найден конфиг сервера этой ячейки')
+    _config = {}
     ADMIN_TOKEN = 'losgorod-admin'
+if PRIVATE_MODE:
+    _local = urllib.parse.urlsplit(str(_config.get('LOCAL_URL', '')))
+    try:
+        _valid_local = (_local.scheme == 'http' and _local.hostname == '127.0.0.1'
+                        and _local.username is None and _local.password is None and _local.port
+                        and _local.path in ('', '/') and not _local.query and not _local.fragment)
+    except ValueError:
+        _valid_local = False
+    if not ADMIN_TOKEN or not _valid_local:
+        raise RuntimeError('Неполный локальный конфиг сервера этой ячейки')
 RAW_LIB = 'https://raw.githubusercontent.com/Dimastwa0sopsi/los/main/server/admin_lib.py'
 
 
@@ -29,26 +50,33 @@ def _candidates():
 
 
 def _load_lib():
-    for p in _candidates():
-        if p and p not in sys.path:
-            sys.path.insert(0, p)
-    try:
-        import admin_lib  # noqa: F401
-        return admin_lib
-    except Exception:                                     # noqa: BLE001
-        pass
+    # Load the matching file afresh, never a cached module from an earlier
+    # panel. The isolated notebook is pinned to its own uploaded snapshot.
+    import importlib.util
+    def load(path):
+        spec = importlib.util.spec_from_file_location('los_admin_lib_current', path)
+        if not spec or not spec.loader or not os.path.isfile(path):
+            raise RuntimeError('Не найден admin_lib.py из комплекта')
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        if [x[0] for x in module.TABS] != ['players', 'items', 'log', 'admin']:
+            raise RuntimeError('admin_lib.py не соответствует этой панели: используйте файлы из одного комплекта')
+        return module
+    if PRIVATE_MODE:
+        return load(os.path.join(APP_SERVER, 'admin_lib.py'))
+    for directory in _candidates():
+        path = os.path.join(directory, 'admin_lib.py')
+        if os.path.isfile(path):
+            return load(path)
     try:
         import tempfile
-        d = tempfile.mkdtemp(prefix='los-admin-')
-        urllib.request.urlretrieve(RAW_LIB, os.path.join(d, 'admin_lib.py'))
-        sys.path.insert(0, d)
-        import admin_lib  # noqa: F401
-        return admin_lib
-    except Exception as e:                                # noqa: BLE001
-        say('❌', 'Не нашёл admin_lib.py:', e)
-        say('👉', 'Сначала запустите серверную ячейку (colab_one.py) — она скачивает код игры,',
-            'затем эту. Либо проверьте интернет Colab.')
-        raise SystemExit(1)
+        directory = tempfile.mkdtemp(prefix='los-admin-')
+        path = os.path.join(directory, 'admin_lib.py')
+        urllib.request.urlretrieve(RAW_LIB, path)
+        return load(path)
+    except Exception as e:
+        raise RuntimeError('Не удалось загрузить подходящий admin_lib.py. Запустите сервер из того же комплекта.') from e
 
 
 lib = _load_lib()
@@ -66,15 +94,24 @@ def norm_base(url):
     return u
 
 
-BASE = ''
-try:
-    BASE = norm_base(json.load(open(CFG_F)).get('LAST_URL'))
-except Exception:                                         # noqa: BLE001
-    pass
+BASE = norm_base(_config.get('LOCAL_URL')) if TEST_MODE else ''
+if LOCAL_MODE:
+    BASE = norm_base(_config.get('LOCAL_URL'))
+elif not TEST_MODE:
+    try:
+        BASE = norm_base(json.load(open(CFG_F)).get('LAST_URL'))
+    except Exception:                                     # noqa: BLE001
+        pass
+PRIVATE_BASE = BASE if PRIVATE_MODE else ''
 
 
 def _request(url, body=None, timeout=15, admin=False):
     """→ (код, данные). Токен админки передаём заголовком, а не в URL."""
+    if PRIVATE_MODE:
+        dest = urllib.parse.urlsplit(url)
+        own = urllib.parse.urlsplit(PRIVATE_BASE)
+        if (dest.scheme, dest.netloc) != (own.scheme, own.netloc):
+            return 0, 'Панель этой ячейки работает только с собственным сервером'
     headers = {'Content-Type': 'application/json', 'ngrok-skip-browser-warning': '1'}
     if admin:
         headers['X-Admin-Token'] = ADMIN_TOKEN
@@ -82,7 +119,15 @@ def _request(url, body=None, timeout=15, admin=False):
         url, method='POST' if body is not None else 'GET', headers=headers)
     data = json.dumps(body).encode() if body is not None else None
     try:
-        with urllib.request.urlopen(req, data=data, timeout=timeout) as r:
+        if PRIVATE_MODE:
+            class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+            response = opener.open(req, data=data, timeout=timeout)
+        else:
+            response = urllib.request.urlopen(req, data=data, timeout=timeout)
+        with response as r:
             raw = r.read().decode('utf-8', 'replace')
             try:
                 return r.status, json.loads(raw)
@@ -142,16 +187,17 @@ L = W.Layout
 
 def pill(text, bg='#1e293b', fg='#e2e8f0'):
     return (f'<span style="display:inline-block;padding:3px 9px;border-radius:999px;'
-            f'background:{bg};color:{fg};font-size:12px;margin:0 4px 4px 0">{text}</span>')
+            f'background:{bg};color:{fg};font-size:12px;margin:0 4px 4px 0">'
+            f'{html.escape(str(text))}</span>')
 
 
 def card_box(inner, bg='#0b1220'):
     return (f'<div style="padding:10px 12px;border-radius:12px;background:{bg};'
-            f'border:1px solid #1e293b;margin:4px 0">{inner}</div>')
+            f'border:1px solid #1e293b;margin:4px 0;color:#e2e8f0">{inner}</div>')
 
 
 def head(text):
-    return W.HTML(f'<b style="font-size:13px;color:#cbd5e1">{text}</b>')
+    return W.HTML(value=f'<b style="font-size:13px;color:#cbd5e1">{html.escape(str(text))}</b>')
 
 
 def flow(children):
@@ -159,191 +205,44 @@ def flow(children):
                  layout=L(display='flex', flex_flow='row wrap', align_content='flex-start'))
 
 
-# ── состояние панели ────────────────────────────────────────────────────────
+def plain(label, cb, style=''):
+    button = W.Button(description=label, button_style=style, layout=L(margin='2px', width='auto'))
+    button.on_click(lambda _button: cb())
+    return button
+
+
+# One logical selection, four independent visible selectors. Updating an
+# ipywidgets Select resets its value: ignore these events and restore by name.
 PL = PlayerList()
 HIST = History()
-CONN = {'ok': False, 'code': 0, 'pub': 0, 'pub_body': '', 'info': {}, 'why': {}, 'checking': False}
-DRAWING = {'on': False}                # защита от «эха» при перерисовке списка
+DRAWING = {'on': False}
+SELECTORS = {}
+CONN = {'ok': False, 'code': 0, 'pub': 0, 'pub_body': '', 'info': {}, 'why': {}}
+RETRY = {'on': False, 'thread': None}
+CATALOG = {'ids': set(), 'loaded': False}
+ITEMS = {'items': []}
+TARGET = {'name': '', 'id': None}
+LOG_PATH = (os.environ.get('LOS_TEST_SERVER_LOG', '') if TEST_MODE
+            else os.environ.get('LOS_PANEL_SERVER_LOG', '') if LOCAL_MODE
+            else '/content/drive/MyDrive/los-gorod/server.log')
 
-status = W.HTML(pill('Подключение…'))
-conn_view = W.HTML('')
-msg = W.HTML(pill('Выберите игрока в списке, затем жмите кнопки.'))
-result = W.HTML('')
-card = W.HTML(pill('Игрок не выбран'))
-
-addr = W.Text(value=BASE, description='Адрес', placeholder='https://имя.ngrok-free.dev',
-              layout=L(width='430px'))
-search = W.Text(placeholder='поиск по нику…', layout=L(width='210px'))
-filt = W.Dropdown(options=[('все', 'all'), ('в сети', 'online'), ('офлайн', 'offline')],
-                  value='all', description='Кто', layout=L(width='190px'))
-sort = W.Dropdown(options=[('по нику', 'name'), ('по деньгам', 'money')],
-                  value='name', description='Порядок', layout=L(width='210px'))
-plist = W.Select(options=[], rows=11, layout=L(width='330px'))
-act_search = W.Text(placeholder='поиск по кнопкам раздела…', layout=L(width='320px'))
-reason = W.Text(value='Нарушение правил', description='Причина', layout=L(width='330px'))
-car_id = W.Text(value='volga', description='Авто (id)', layout=L(width='260px'))
-plate = W.Text(placeholder='номер, напр. А123ВС', description='Номер', layout=L(width='330px'))
-tp_source = W.Dropdown(options=[('— выбрать —', '')], description='Кого', layout=L(width='260px'))
-target = W.Dropdown(options=[('— выбрать —', '')], description='К кому', layout=L(width='260px'))
-house = W.Text(value='house_1', description='Дом', layout=L(width='260px'))
-tp_x = W.IntText(value=0, description='X', layout=L(width='130px'))
-tp_z = W.IntText(value=0, description='Z', layout=L(width='130px'))
-chat_text = W.Text(placeholder='текст объявления / сообщения…', layout=L(width='560px'))
-item_sel = W.Dropdown(options=[], description='Предмет', layout=L(width='380px'))
-kit_sel = W.Dropdown(options=[], description='Набор', layout=L(width='300px'))
+status = W.HTML(value=pill('Подключение…'))
+conn_view = W.HTML(value='')
+msg = W.HTML(value=pill('Выберите игрока в любом разделе. Выбор общий для всех разделов.'))
+result = W.HTML(value='')
+addr = W.Text(value=BASE, description='Адрес', placeholder='https://адрес-сервера',
+              disabled=PRIVATE_MODE, layout=L(width='400px'))
+target = W.Dropdown(options=[('— выбрать —', '')], value='', description='К кому', layout=L(width='310px'))
+money_amt = W.Text(value='1000', description='Сумма $', layout=L(width='240px'))
+item_sel = W.Dropdown(options=[('— выбрать предмет —', '')], value='', description='Предмет', layout=L(width='380px'))
 qty = W.IntText(value=1, description='Кол-во', layout=L(width='170px'))
-money_amt = W.Text(value='1000', description='Сумма $', layout=L(width='230px'))
-inv_view = W.HTML('')
-log_view = W.HTML('')
-hist_view = W.HTML('')
-money_cfg_view = W.HTML('')
-
-CATALOG = {'groups': {}, 'actions': []}
-ITEMS = {'items': [], 'kits': []}
-
-
-# ── связь ───────────────────────────────────────────────────────────────────
-def refresh_conn(deep=False):
-    """Проверить /admin/state (и, по желанию, /version снаружи). Возвращает state."""
-    if not BASE:
-        CONN.update(ok=False, code=0, pub=0, why={'level': 'down', 'title': 'Адрес сервера не задан',
-                                                  'hints': ['Вставьте адрес сверху и нажмите «Подключиться».']})
-        return None
-    code, data = _request(f'{BASE}/admin/state', None, 10, admin=True)
-    state = data if isinstance(data, dict) and data.get('ok') else None
-    pub, pub_body = (public_version() if (deep or not state) else (CONN['pub'], CONN['pub_body']))
-    eff = code if state else (code if code and code != 200 else 0)
-    body = pub_body if isinstance(pub_body, str) else json.dumps(pub_body or '')
-    CONN.update(ok=bool(state), code=code, pub=pub, pub_body=body,
-                why=diagnose(eff, pub, body, BASE), info=(state or {}).get('server') or {})
-    return state
-
-
-def draw_conn():
-    if not BASE:
-        conn_view.value = card_box(
-            '<b>Адрес сервера не задан.</b><br>'
-            'Запустите серверную ячейку (colab_one.py), затем вставьте адрес сверху.',
-            '#3f1d1d')
-        return
-    why = CONN['why']
-    level = why.get('level', 'down')
-    bg = {'ok': '#052e16', 'warn': '#3f2d0a', 'down': '#3f1d1d'}.get(level, '#3f1d1d')
-    icon = {'ok': '🟢', 'warn': '🟡', 'down': '🔴'}.get(level, '🔴')
-    hints = ''.join(f'<div style="font-size:12px;color:#cbd5e1">👉 {h}</div>' for h in why.get('hints', []))
-    extra = ''
-    if level == 'ok':
-        extra = (f'<div style="font-size:12px;color:#86efac">Панель работает: '
-                 f'{BASE} · токен принят</div>')
-    conn_view.value = card_box(
-        f'<b>{icon} {why.get("title", "нет связи")}</b><br>'
-        f'<div style="font-size:12px;color:#94a3b8">{short(BASE, 70)} · '
-        f'ответ панели: {CONN["code"] or "—"} · снаружи: {CONN["pub"] or "—"}</div>{extra}{hints}', bg)
-
-
-def draw_status():
-    info = CONN['info'] or {}
-    bits = [pill('🟢 в сети: %d' % len(PL.online), '#065f46', '#d1fae5'),
-            pill('👥 аккаунтов: %d' % len(PL.players)),
-            pill('🖥 аптайм: %s' % fmt_uptime(info.get('uptime', '?'))),
-            pill('📦 v%s' % info.get('version', '?'))]
-    if info.get('maintenance'):
-        bits.append(pill('🛠 ТЕХРАБОТЫ', '#7f1d1d', '#fff'))
-    if info.get('mute'):
-        bits.append(pill('🤐 ГЛОБАЛЬНЫЙ МУТ', '#7f1d1d', '#fff'))
-    status.value = ''.join(bits)
-
-def draw_list():
-    rows = PL.rows(search.value, filt.value, sort.value)
-    vals = [v for _l, v in rows]
-    keep = PL.selected
-    DRAWING['on'] = True
-    try:
-        plist.options = rows
-        if keep and keep in vals:
-            plist.value = keep            # восстановили выбор — главный фикс
-        else:
-            plist.index = None            # «никого», а не первый попавшийся
-    finally:
-        DRAWING['on'] = False
-    draw_card()
-
-
-def draw_card():
-    c = PL.card()
-    if not PL.selected:
-        card.value = pill('Игрок не выбран — выберите в списке слева')
-        return
-    if not c['found']:
-        card.value = card_box(f'<b>{PL.selected}</b><br>'
-                              '<span style="color:#fca5a5">Игрока нет в базе: '
-                              'удалён или переименован. Выбор оставил как есть.</span>', '#3f1d1d')
-        return
-    top = (pill('🟢 онлайн' if c['online'] else '⚪ офлайн', '#065f46' if c['online'] else '#334155', '#fff')
-           + pill(fmt_money(c['money']))
-           + pill(f'⚠️ варнов: {c["warns"]}'))
-    rows = ''.join(f'<div style="font-size:12px;color:#cbd5e1">{k}: <b>{v}</b></div>'
-                   for k, v in c['rows'])
-    card.value = card_box(f'<div style="font-size:15px"><b>{c["name"]}</b></div>{top}{rows}')
-
-
-def draw_targets():
-    """Оба выбора независимы от фильтра общего списка и сохраняются при обновлении."""
-    opts = [('— выбрать —', '')] + [(p['name'], p['name']) for p in PL.players]
-    for widget in (tp_source, target):
-        cur = widget.value
-        widget.options = opts
-        widget.value = cur if cur in [v for _, v in opts] else ''
-
-
-def teleport_selected():
-    source, dest = tp_source.value, target.value
-    if not source or not dest or source == dest:
-        return say_msg(False, 'Выберите двух разных игроков: кого и к кому')
-    # Явные независимые селекторы, не общий выбор карточки.
-    r = api_admin_action('tp_player', {'name': source, 'target': dest})
-    say_msg(bool(r.get('ok')), r.get('message') or r.get('error') or 'готово')
-    HIST.add('телепорт', bool(r.get('ok')), r.get('message') or r.get('error') or 'готово', source)
-    hist_view.value = HIST.html()
-    reload_players()
-
-
-def draw_items():
-    its = ITEMS.get('items') or []
-    if its:
-        item_sel.options = [(f"{it.get('icon', '')} {it.get('name')} (${it.get('price', 0)})", it.get('id'))
-                            for it in its]
-    kits = ITEMS.get('kits') or []
-    if kits:
-        kit_sel.options = [(str(k), str(k)) for k in kits]
-
-
-def reload_players(deep=False):
-    """Обновить состояние. Выбор игрока сохраняется всегда."""
-    state = refresh_conn(deep)
-    if not state:
-        draw_conn()
-        draw_status()
-        return False
-    PL.update(state.get('players') or [], state.get('online') or [])
-    chat = state.get('chat') or []
-    CONN['info'] = state.get('server') or {}
-    extra = f' · 💬 последнее: {short((chat[0] or {}).get("text", ""), 40)}' if chat else ''
-    draw_conn()
-    draw_status()
-    draw_list()
-    draw_targets()
-    if extra:
-        msg.value = pill('Обновлено' + extra)
-    return True
-
-
-def do_select(change):
-    if DRAWING['on']:
-        return
-    PL.select(change.get('new') or '')
-    draw_card()
-    draw_targets()
+reason = W.Text(value='Нарушение правил', description='Причина', layout=L(width='360px'))
+minutes = W.IntText(value=30, description='Минут', layout=L(width='190px'))
+danger = W.Checkbox(value=False, description='Подтверждаю опасное действие')
+inv_view = W.HTML(value='')
+log_view = W.HTML(value='')
+admin_log_view = W.HTML(value='')
+hist_view = W.HTML(value='')
 
 
 def say_msg(ok, text):
@@ -351,315 +250,359 @@ def say_msg(ok, text):
 
 
 def show_rows(rows):
-    result.value = card_box(''.join(f'<div style="font-size:12px">{r}</div>' for r in rows)) if rows else ''
+    result.value = card_box(''.join(f'<div>{html.escape(str(r))}</div>' for r in rows)) if rows else ''
 
 
-# ── выполнение действия ─────────────────────────────────────────────────────
-def run(aid, title=None, **kw):
-    title = title or aid
-    if not PL.selected and kw.get('name'):
-        say_msg(False, 'Сначала выберите игрока')
-        return {'ok': False}
-    r = api_admin_action(aid, kw)
-    say_msg(bool(r.get('ok')), r.get('message') or r.get('error') or 'готово')
-    show_rows(r.get('rows') or [])
-    HIST.add(title, bool(r.get('ok')), r.get('message') or r.get('error') or 'готово', kw.get('name', ''))
-    hist_view.value = HIST.html()
-    reload_players()
-    return r
+def draw_conn():
+    why = CONN.get('why') or {}
+    level = why.get('level', 'down')
+    bg = {'ok': '#052e16', 'warn': '#3f2d0a', 'down': '#3f1d1d'}.get(level, '#3f1d1d')
+    icon = {'ok': '🟢', 'warn': '🟡', 'down': '🔴'}.get(level, '🔴')
+    hints = ''.join(f'<div>👉 {html.escape(str(h))}</div>' for h in why.get('hints', []))
+    conn_view.value = card_box(f'<b>{icon} {html.escape(str(why.get("title", "нет связи")))}</b>'
+                              f'<div>{html.escape(short(BASE, 100))} · HTTP {CONN["code"] or "—"}</div>{hints}', bg)
 
 
-def api_admin_action(aid, kw):
-    body = {'action': aid}
-    body.update({k: v for k, v in kw.items() if v is not None})
-    if body.get('name') is None:
-        body.pop('name', None)
-    return api('/admin/action', body)
+def draw_status():
+    info = CONN.get('info') or {}
+    bits = [pill(f'🟢 онлайн: {len(PL.online)}', '#065f46', '#fff'),
+            pill(f'👥 аккаунтов: {len(PL.players)}'),
+            pill(f'🖥 аптайм: {fmt_uptime(info.get("uptime", "?"))}'),
+            pill(f'📦 v{info.get("version", "?")}')]
+    if info.get('maintenance'):
+        bits.append(pill('🛠 ТЕХРАБОТЫ', '#7f1d1d', '#fff'))
+    if info.get('mute'):
+        bits.append(pill('🤐 ГЛОБАЛЬНЫЙ МУТ', '#7f1d1d', '#fff'))
+    status.value = ''.join(bits)
 
 
-def action_kwargs(d, loud=True):
-    """Собрать параметры кнопки. Возвращает (kw, ошибка)."""
-    kw = {}
-    if d.get('need'):
-        if not PL.selected:
-            return None, 'Сначала выберите игрока в списке'
-        kw['name'] = PL.selected
-    if d.get('text'):
-        txt = chat_text.value.strip()
-        if not txt:
-            return None, 'Введите текст в поле «Текст» на этой вкладке'
-        kw['text'] = txt
-    if d.get('target'):
-        t = (target.value or '').strip()
-        if not t:
-            return None, 'Выберите «К кому» — другого игрока'
-        kw['target'] = t
-    if d.get('xy'):
-        kw['x'], kw['z'] = int(tp_x.value), int(tp_z.value)
-    if d.get('number'):
-        num = plate.value.strip()
-        if not num:
-            return None, 'Введите номер машины'
-        kw['number'] = num
-    if d.get('house'):
-        kw['house'] = house.value.strip() or 'house_1'
-    if d.get('car'):
-        kw['carId'] = car_id.value.strip() or 'volga'
-    if d['id'] in ('ban', 'ban_silent', 'warn'):
-        kw['reason'] = reason.value.strip() or 'Нарушение правил'
-    return kw, None
+def player_card():
+    if not PL.selected:
+        return pill('Игрок не выбран')
+    c = PL.card()
+    if not c['found']:
+        return card_box(f'<b>{html.escape(PL.selected)}</b><br>'
+                        'Игрок удалён или заменён. Обновите список и выберите заново.', '#3f1d1d')
+    online = pill('🟢 онлайн' if c['online'] else '⚪ офлайн', '#065f46' if c['online'] else '#334155', '#fff')
+    return card_box(f'<b>{html.escape(c["name"])}</b><br>{online}'
+                    f'{pill(fmt_money(c["money"]))}{pill("⚠️ варнов: " + str(c["warns"]))}')
 
 
-def make_action_btn(d):
-    b = W.Button(description=d.get('t', d.get('id')), tooltip=str(d.get('id', '')),
-                 button_style='danger' if d.get('confirm') else '',
-                 layout=L(margin='2px', width='auto'))
-    def on_click(_b, dd=d):
-        kw, err = action_kwargs(dd)
-        if err:
-            say_msg(False, err)
-            return
-        run(dd['id'], dd.get('t', dd['id']), **kw)
-    b.on_click(on_click)
-    return b
+def draw_selectors():
+    DRAWING['on'] = True
+    try:
+        for s in SELECTORS.values():
+            rows = PL.rows(s['search'].value, s['filter'].value, s['sort'].value)
+            names = [name for _, name in rows]
+            # A filter must never hide an active target while actions still
+            # apply to it. Pin it visibly above the filtered results instead.
+            if PL.selected and not PL.stale and PL.selected not in names:
+                rows.insert(0, (f'📌 {PL.selected} · выбран (вне фильтра)', PL.selected))
+                names.insert(0, PL.selected)
+            s['select'].options = [('— выбрать игрока —', '')] + rows
+            s['select'].value = PL.selected if PL.selected in names and not PL.stale else ''
+            s['card'].value = player_card()
+    finally:
+        DRAWING['on'] = False
 
 
-AREAS = {}          # раздел → контейнер с кнопками (перерисовывается поиском)
+def select_player(change):
+    if DRAWING['on']:
+        return
+    PL.select(change.get('new') or '')
+    # Confirmation never carries over to a different player.
+    danger.value = False
+    draw_selectors()
 
 
-def actions_block(tab):
-    """Кнопки раздела. Контейнер запоминается, чтобы поиск перерисовывал только его."""
-    box = W.VBox([], layout=L(margin='6px 0'))
-    AREAS[tab] = box
-    return box
+def selector_block(key):
+    s = {
+        'search': W.Text(placeholder='поиск по нику…', layout=L(width='200px')),
+        'filter': W.Dropdown(options=[('все', 'all'), ('в сети', 'online'), ('офлайн', 'offline')],
+                             value='all', description='Кто', layout=L(width='180px')),
+        'sort': W.Dropdown(options=[('по нику', 'name'), ('по деньгам', 'money')],
+                           value='name', description='Порядок', layout=L(width='200px')),
+        'select': W.Select(options=[('— выбрать игрока —', '')], value='', rows=8, layout=L(width='340px')),
+        'card': W.HTML(value=pill('Игрок не выбран')),
+    }
+    SELECTORS[key] = s
+    s['select'].observe(select_player, 'value')
+    for widget in (s['search'], s['filter'], s['sort']):
+        widget.observe(lambda _change: draw_selectors(), 'value')
+    return W.VBox([head('Выбор игрока · общий для всех разделов'),
+                   flow([s['search'], s['filter'], s['sort'], plain('🔄 Обновить игроков', reload_players, 'info')]),
+                   flow([s['select'], s['card']])])
 
 
-def fill_actions():
-    """Перерисовать кнопки всех разделов с учётом поиска (выбор игрока не трогаем)."""
-    for tab, box in AREAS.items():
-        kids = []
-        for title, acts in group_actions(CATALOG['actions'], CATALOG['groups'], tab, act_search.value):
-            acts = [a for a in acts if not (tab == 'mod' and a.get('id') in ('mute', 'ban', 'warn', 'unmute', 'unban', 'warns_clear')) and not (tab == 'players' and a.get('id') == 'tp_player') and not (tab == 'chat' and a.get('id') in ('chat_clear', 'chat_log_clear', 'chat_export'))]
-            if not acts:
-                continue
-            kids.append(head(title))
-            kids.append(flow([make_action_btn(a) for a in acts]))
-        if not kids:
-            txt = 'Ничего не нашлось по запросу' if act_search.value.strip() else 'Сервер не отдал кнопки этого раздела'
-            kids.append(W.HTML(f'<div style="color:#94a3b8;font-size:12px">{txt}</div>'))
-        box.children = kids
+def target_changed(change):
+    if DRAWING['on']:
+        return
+    name = change.get('new') or ''
+    row = next((p for p in PL.players if p.get('name') == name), None)
+    TARGET.update(name=name if row else '', id=row.get('id') if row else None)
 
 
-def plain(label, cb, style='', width='auto'):
-    b = W.Button(description=label, button_style=style, layout=L(margin='2px', width=width))
-    b.on_click(lambda _b: cb())
-    return b
+def draw_targets():
+    name, identity = TARGET['name'], TARGET['id']
+    row = next((p for p in PL.players if p.get('name') == name), None)
+    if not row or (identity is not None and row.get('id') != identity):
+        TARGET.update(name='', id=None)
+    opts = [('— выбрать другого игрока —', '')]
+    for p in sorted(PL.players, key=lambda x: str(x['name']).lower()):
+        name = p['name']
+        opts.append((('🟢 ' if name in PL.online else '⚪ ') + name, name))
+    DRAWING['on'] = True
+    try:
+        target.options = opts
+        target.value = TARGET['name']
+    finally:
+        DRAWING['on'] = False
 
 
-# ── подключение / переподключение ───────────────────────────────────────────
-RETRY = {'on': False, 'thread': None}
+target.observe(target_changed, 'value')
+
+
+def refresh_conn(deep=False):
+    if not BASE:
+        CONN.update(ok=False, code=0, info={}, why={'level': 'down', 'title': 'Адрес сервера не задан',
+                                                    'hints': ['Запустите сервер и нажмите «Подключиться».']})
+        return None
+    code, data = _request(f'{BASE}/admin/state', None, 10, admin=True)
+    state = data if isinstance(data, dict) and data.get('ok') else None
+    pub, pub_body = public_version() if (deep or not state) else (CONN['pub'], CONN['pub_body'])
+    body = pub_body if isinstance(pub_body, str) else json.dumps(pub_body or '', ensure_ascii=False)
+    effective = code if state else (code if code and code != 200 else 0)
+    CONN.update(ok=bool(state), code=code, pub=pub, pub_body=pub_body,
+                why=diagnose(effective, pub, body, BASE), info=(state or {}).get('server') or {})
+    return state
+
+
+def reload_players(deep=False):
+    state = refresh_conn(deep)
+    if state:
+        PL.update(state.get('players') or [], state.get('online') or [])
+        draw_selectors()
+        draw_targets()
+    draw_conn()
+    draw_status()
+    return bool(state)
+
+
+def load_catalogs():
+    a = api('/admin/actions')
+    CATALOG['loaded'] = bool(a.get('ok'))
+    CATALOG['ids'] = {str(x.get('id')) for x in (a.get('actions') or []) if isinstance(x, dict) and x.get('id')}
+    i = api('/admin/items')
+    if not i.get('ok'):
+        say_msg(False, i.get('error') or 'Не удалось загрузить предметы')
+        return
+    ITEMS['items'] = [x for x in (i.get('items') or []) if isinstance(x, dict) and x.get('id')]
+    current = item_sel.value
+    seen, options = set(), [('— выбрать предмет —', '')]
+    for item in ITEMS['items']:
+        identity = str(item['id'])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        options.append((f"{item.get('icon', '')} {item.get('name', identity)}", identity))
+    item_sel.options = options
+    item_sel.value = current if current in seen else ''
 
 
 def after_connect():
-    """Догрузить каталоги кнопок и настройки — вызывается при любом успешном подключении."""
-    try:
-        load_catalogs()
-        fill_actions()
-    except Exception as e:                                # noqa: BLE001
-        say('⚠️', 'Каталог кнопок не загрузился:', e)
-    for fn in (load_money_cfg, refresh_log):
-        try:
-            fn()
-        except Exception:                                 # noqa: BLE001
-            pass
+    load_catalogs()
+    refresh_log()
 
 
 def connect():
     global BASE
-    BASE = norm_base(addr.value)
+    BASE = PRIVATE_BASE if PRIVATE_MODE else norm_base(addr.value)
     if not BASE:
-        say_msg(False, 'Введите адрес сервера')
-        return
-    say('🔌', 'Подключаюсь к', BASE)
-    ok = reload_players(deep=True)
-    if ok:
+        return say_msg(False, 'Введите адрес сервера')
+    if reload_players(deep=True):
         after_connect()
-        say('✅', 'Админ-панель →', BASE)
+        say_msg(True, 'Панель подключена')
+        RETRY['on'] = False
     else:
-        say('⚠️', CONN['why'].get('title'), '— панель осталась открытой, кнопки ответят ошибкой')
+        say_msg(False, CONN['why'].get('title') or 'Сервер недоступен')
 
 
 def auto_retry_start():
-    """Фоновая попытка подключиться, пока сервер не ответит (раз в 8 с)."""
-    if RETRY['on']:
+    if RETRY['on'] or not BASE:
         return
     RETRY['on'] = True
-
     def loop():
         while RETRY['on']:
             time.sleep(8)
-            if not RETRY['on'] or not BASE:
+            if not RETRY['on']:
                 break
             try:
                 if reload_players():
-                    say('✅', 'Сервер снова на связи:', BASE)
+                    after_connect()
                     RETRY['on'] = False
-                    try:
-                        after_connect()
-                    except Exception:                     # noqa: BLE001
-                        pass
+                    say_msg(True, 'Сервер снова на связи')
                     break
-            except Exception:                             # noqa: BLE001
+            except Exception:
                 pass
-
     RETRY['thread'] = threading.Thread(target=loop, daemon=True)
     RETRY['thread'].start()
 
 
 def disconnect():
     RETRY['on'] = False
-    CONN.update(ok=False, code=0, info={})
-    CONN['why'] = {'level': 'down', 'title': 'Связь отключена вручную',
-                   'hints': ['Нажмите «Подключиться», когда сервер будет готов.']}
+    CONN.update(ok=False, code=0, info={}, why={'level': 'down', 'title': 'Связь отключена вручную',
+                                                'hints': ['Нажмите «Подключиться».']})
     draw_conn()
     draw_status()
 
 
-def show_tunnel():
-    t = api('/admin/tunnel')
-    info = (f"Адрес сервера: {t.get('url') or '—'} (источник: {t.get('source', '?')})")
-    r = api('/admin/publish')
-    say_msg(bool(r.get('ok')), r.get('message') or r.get('error') or 'live.json обновлён')
-    show_rows([info, f"Публикация: {r.get('site') or '—'}"])
-    reload_players(deep=True)
-
-def tab_players():
-    quick = flow([
-        plain('+1 000 $', lambda: run('money_add_1k', '+1 000 $', name=PL.selected), 'success'),
-        plain('+10 000 $', lambda: run('money_add_10k', '+10 000 $', name=PL.selected), 'success'),
-        plain('+100 000 $', lambda: run('money_add_100k', '+100 000 $', name=PL.selected), 'success'),
-        plain('📇 Карточка', lambda: run('player_info', 'Карточка', name=PL.selected), 'info'),
-        plain('❤️ Вылечить', lambda: run('player_heal', 'Лечение', name=PL.selected)),
-        plain('👢 Кик', lambda: run('kick', 'Кик', name=PL.selected)),
-        plain('🚀 На спавн', lambda: run('tp_spawn', 'Телепорт на спавн', name=PL.selected)),
-    ])
-    return W.VBox([
-        head('Телепорт: кого → к кому'),
-        flow([tp_source, target, plain('🚀 Переместить', teleport_selected, 'info')]),
-        W.HBox([tp_x, tp_z]),
-        head('Быстрые действия с выбранным'),
-        quick,
-        W.HTML('<hr style="border-color:#1e293b">'),
-        head('Всё про игрока'),
-        actions_block('players'),
-        W.HTML('<hr style="border-color:#1e293b">'),
-    ])
-
-
-def money_custom(mode):
-    try:
-        n = int(money_amt.value.strip())
-    except ValueError:
-        say_msg(False, 'Введите целую сумму')
-        return
-    if n > 2147483647:
-        say_msg(False, 'Баланс и сумма пока ограничены $2 147 483 647 из-за совместимости экономики')
-        return
-    if n <= 0:
-        say_msg(False, 'Сумма должна быть больше нуля')
-        return
+def selected_row():
     if not PL.selected:
-        say_msg(False, 'Сначала выберите игрока')
-        return
-    labels = {'add': 'выдано', 'sub': 'забрано', 'set': 'установлено'}
-    r = run('money_give', f'{labels[mode]} {fmt_money(n)}', name=PL.selected, amount=n, mode=mode)
+        say_msg(False, 'Сначала выберите игрока в списке')
+        return None
+    row = PL.current()
+    if PL.stale or not row:
+        say_msg(False, 'Игрок удалён или заменён. Обновите список и выберите заново')
+        return None
+    return row
+
+
+def run_action(action, title, **extra):
+    row = selected_row()
+    if not row:
+        return {'ok': False}
+    if not CONN['ok']:
+        say_msg(False, 'Нет связи с сервером — нажмите «Подключиться»')
+        return {'ok': False}
+    if CATALOG['loaded'] and action not in CATALOG['ids'] and action != 'item_give':
+        say_msg(False, 'Этот сервер не поддерживает действие: ' + action)
+        return {'ok': False}
+    body = {'action': action, 'name': row['name'], **extra}
+    if isinstance(row.get('id'), int):
+        body['playerId'] = row['id']
+    r = api('/admin/action', body)
+    text = r.get('message') or r.get('error') or 'Нет ответа'
+    say_msg(bool(r.get('ok')), text)
+    show_rows(r.get('rows') or [])
+    HIST.add(title, bool(r.get('ok')), text, row['name'])
+    hist_view.value = HIST.html()
+    # Never retry a changing action automatically: a lost response can mean it
+    # already happened. Refresh only the read-only state and preserve selection.
+    reload_players()
     return r
 
 
-def tab_money():
-    return W.VBox([
-        head('Любая сумма — выбранному игроку'),
-        W.HBox([money_amt,
-                plain('➕ Выдать', lambda: money_custom('add'), 'success'),
-                plain('➖ Забрать', lambda: money_custom('sub')),
-                plain('🎯 Установить', lambda: money_custom('set'), 'info')]),
-        W.HTML('<div style="font-size:12px;color:#94a3b8">Настраиваемого потолка нет. Текущий предел баланса и операции: $2 147 483 647 (совместимость экономики).</div>'),
-        W.HTML('<hr style="border-color:#1e293b">'),
-        head('Готовые кнопки'),
-        actions_block('money'),
-        money_cfg_view,
-    ])
+def money_custom():
+    raw = str(money_amt.value).strip()
+    try:
+        if not raw.isdecimal():
+            raise ValueError('integer')
+        amount = int(raw)
+    except (TypeError, ValueError):
+        return say_msg(False, 'Введите целую сумму от 1 до 100 000 000')
+    if not 1 <= amount <= 100_000_000:
+        return say_msg(False, 'Сумма должна быть от 1 до 100 000 000 за одну выдачу')
+    return run_action('money_give', f'выдать {fmt_money(amount)}', amount=amount, mode='add')
 
 
-def give_item(mode):
-    if mode in ('item_give', 'item_take', 'item_clear') and not PL.selected:
-        say_msg(False, 'Выберите игрока')
+def teleport_selected():
+    row = selected_row()
+    if not row:
         return
-    if mode != 'item_clear' and not item_sel.value:
-        say_msg(False, 'Выберите предмет')
-        return
-    kw = {'qty': max(1, int(qty.value or 1))}
-    if item_sel.value:
-        kw['item'] = item_sel.value
-    if PL.selected:
-        kw['name'] = PL.selected
-    run(mode, {'item_give': 'выдать', 'item_take': 'забрать', 'item_give_all': 'всем',
-               'item_take_all': 'забрать у всех', 'item_clear': 'очистить'}.get(mode, mode), **kw)
+    dest = TARGET['name']
+    dest_row = next((p for p in PL.players if p.get('name') == dest), None)
+    if not dest_row or dest.casefold() == str(row['name']).casefold():
+        return say_msg(False, 'Выберите другого игрока в поле «К кому»')
+    extra = {'target': dest}
+    if isinstance(TARGET['id'], int):
+        extra['targetId'] = TARGET['id']
+    return run_action('tp_player', 'телепорт к игроку', **extra)
 
 
-def give_kit():
-    if not PL.selected:
-        say_msg(False, 'Выберите игрока'); return
-    val = str(kit_sel.value or '')
-    if not val:
-        say_msg(False, 'Выберите набор'); return
-    # сервер знает наборы как отдельные действия (kit_start, kit_food, …),
-    # поэтому название набора — это и есть имя действия
-    act = val if val.startswith('kit_') else 'kit_' + val
-    run(act, 'набор ' + act[4:].replace('_', ' '), name=PL.selected)
+def give_item():
+    if not item_sel.value:
+        return say_msg(False, 'Выберите предмет из списка')
+    n = qty.value
+    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 200:
+        return say_msg(False, 'Количество должно быть целым: от 1 до 200')
+    return run_action('item_give', 'выдать предмет', item=item_sel.value, qty=n)
 
 
 def show_inventory():
-    if not PL.selected:
-        inv_view.value = pill('Выберите игрока'); return
-    r = api('/admin/inventory?name=' + urllib.parse.quote(PL.selected))
+    row = selected_row()
+    if not row:
+        return
+    r = api('/admin/inventory?name=' + urllib.parse.quote(str(row['name'])))
+    if not r.get('ok'):
+        return say_msg(False, r.get('error') or 'Инвентарь недоступен')
     rows = r.get('rows') or []
-    inv_view.value = card_box(
-        f'<b>🎒 {PL.selected}</b>' + (' 🟢' if r.get('live') else '') + '<br>'
-        + (' · '.join(str(x) for x in rows[:40]) or '(пусто)'))
+    inv_view.value = card_box(f'<b>🎒 {html.escape(str(row["name"]))}</b><br>'
+                              + '<br>'.join(html.escape(str(x)) for x in rows[:40]))
 
 
-def tab_items():
-    return W.VBox([
-        head('Предметы'),
-        W.HBox([item_sel, qty,
-                plain('🎁 Выдать', lambda: give_item('item_give'), 'success'),
-                plain('🗑 Забрать', lambda: give_item('item_take')),
-                plain('📢 Всем онлайн', lambda: give_item('item_give_all'), 'success'),
-                plain('🧹 Забрать у всех', lambda: give_item('item_take_all'), 'danger'),
-                plain('🗑 Очистить инвентарь', lambda: give_item('item_clear'), 'danger')]),
-        W.HTML('<hr style="border-color:#1e293b">'),
-        head('Наборы (выдаются целиком)'),
-        W.HBox([kit_sel, plain('📦 Выдать набор', give_kit, 'success')]),
-        W.HTML('<hr style="border-color:#1e293b">'),
-        W.HBox([plain('🎒 Показать инвентарь', show_inventory, 'info')]),
-        inv_view,
-    ])
+RISKY = {'ban', 'kick', 'player_kill', 'player_starve', 'player_respawn'}
 
 
-def tab_car():
-    return W.VBox([
-        head('Машина выбранного игрока'),
-        W.HBox([car_id, plate]),
-        actions_block('car'),
-        W.HTML('<div style="font-size:12px;color:#94a3b8">Здесь сервис: починить машину, '
-               'поставить номер. Выдача транспорта живёт в разделе «Сервер» (события).</div>'),
-    ])
+def admin_action(action, title):
+    if not selected_row():
+        return
+    extra = {}
+    if action in ('ban', 'mute', 'warn'):
+        n = minutes.value
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 525600:
+            return say_msg(False, 'Срок: 0 (без срока) или от 1 до 525600 минут')
+        if n:
+            extra['minutes'] = n
+        extra['reason'] = reason.value.strip() or 'Нарушение правил'
+    if action in RISKY:
+        if not danger.value:
+            return say_msg(False, 'Отметьте подтверждение опасного действия')
+        danger.value = False
+    return run_action(action, title, **extra)
+
+
+def show_tunnel():
+    t = api('/admin/tunnel')
+    link = str(t.get('url') or '').rstrip('/')
+    game = link + '/play' if TEST_MODE and link else link
+    if LOCAL_MODE and link.startswith('https://'):
+        ws = 'wss://' + link[len('https://'):]
+        game = 'https://dimastwa0sopsi.github.io/los/?srv=' + urllib.parse.quote(ws, safe='')
+    say_msg(bool(t.get('ok') and link), 'Адрес туннеля готов' if link else 'Туннель пока не готов')
+    show_rows([f'Адрес сервера: {link or "—"}', f'Ссылка на игру: {game or "—"}',
+               'Публикация на основной сайт отключена' if TEST_MODE else 'Адрес здесь не публикуется автоматически'])
+
+
+def refresh_log():
+    # This is the actual stdout/stderr file of the server in the same Colab,
+    # not just /admin/log (which contains admin actions only). Bound reads.
+    try:
+        if not LOG_PATH:
+            raise OSError('путь к журналу этого запуска не задан')
+        with open(LOG_PATH, 'rb') as source:
+            source.seek(0, os.SEEK_END)
+            source.seek(max(0, source.tell() - 131072), os.SEEK_SET)
+            text = source.read().decode('utf-8', 'replace')
+        lines = '\n'.join(text.splitlines()[-150:]) or '(файл пока пуст)'
+        log_view.value = card_box('<pre style="white-space:pre-wrap;font-size:11px">'
+                                  + html.escape(lines) + '</pre>')
+    except OSError as error:
+        log_view.value = card_box('Файл stdout/stderr этого запуска недоступен: '
+                                  + html.escape(str(error)))
+    lg = api('/admin/log')
+    if lg.get('ok'):
+        lines = [str(x.get('text', '')) if isinstance(x, dict) else str(x) for x in (lg.get('log') or [])[-100:]]
+        admin_log_view.value = card_box('<pre style="white-space:pre-wrap;font-size:11px">'
+                                        + html.escape('\n'.join(lines) or '(пока пусто)') + '</pre>')
+    else:
+        admin_log_view.value = card_box('Журнал действий сервера недоступен: '
+                                        + html.escape(str(lg.get('error') or 'нет связи')))
+    hist_view.value = HIST.html()
 
 
 chat_day = W.Text(value=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'),
                   description='День UTC', layout=L(width='250px'))
-chat_history = W.HTML('')
+chat_history = W.HTML(value='')
 CHAT_PAGE = {'before': None, 'next': None, 'stack': [], 'day': ''}
 
 
@@ -669,8 +612,8 @@ def load_chat_page(direction='first'):
         since = int(day.timestamp() * 1000)
         if since < 0:
             raise ValueError('date')
-    except ValueError:
-        return say_msg(False, 'Введите дату в формате ГГГГ-ММ-ДД, начиная с 1970-01-01')
+    except (ValueError, OverflowError):
+        return say_msg(False, 'Введите дату ГГГГ-ММ-ДД, начиная с 1970-01-01')
     if direction == 'first' or CHAT_PAGE['day'] != chat_day.value:
         before, stack = None, []
     elif direction == 'next':
@@ -686,11 +629,10 @@ def load_chat_page(direction='first'):
         params['before'] = before
     r = api('/admin/chat-log?' + urllib.parse.urlencode(params))
     if not r.get('ok'):
-        return say_msg(False, r.get('error') or 'Не удалось загрузить чат; обновите сервер')
+        return say_msg(False, r.get('error') or 'Не удалось загрузить чат')
     CHAT_PAGE.update(before=before, next=r.get('nextBefore'), stack=stack, day=chat_day.value)
-    rows = r.get('rows') or []
     lines = []
-    for row in rows:
+    for row in r.get('rows') or []:
         try:
             stamp = datetime.datetime.fromtimestamp(row.get('t', 0) / 1000, datetime.timezone.utc).strftime('%H:%M:%S')
         except (ValueError, OverflowError, OSError):
@@ -699,208 +641,100 @@ def load_chat_page(direction='first'):
     chat_history.value = card_box(''.join(lines) if lines else 'За этот день сохранённых сообщений нет.')
 
 
-def tab_chat():
+def tab_players():
     return W.VBox([
-        head('Сохранённый общий чат — по дням UTC'),
-        flow([chat_day, plain('Показать', load_chat_page, 'info'),
-              plain('← Новее', lambda: load_chat_page('prev')),
-              plain('Старее →', lambda: load_chat_page('next'))]),
-        W.HTML('Показаны только сохранённые сообщения общего чата. Удалённые записи и личные сообщения недоступны; очистка чата удаляет историю.'),
-        chat_history,
-        head('Текст сообщения / объявления'),
-        W.HBox([chat_text]),
-        W.HTML('<hr style="border-color:#1e293b">'),
-        head('Действия'),
-        actions_block('chat'),
+        selector_block('players'),
+        head('Выдать деньги выбранному игроку'),
+        flow([money_amt, plain('💵 Выдать деньги', money_custom, 'success')]),
+        W.HTML(value='Целая сумма от 1 до 100 000 000 за выдачу. Деньги можно выдать и офлайн; общий предел баланса — $2 147 483 647.'),
+        head('Телепортировать выбранного к другому игроку'),
+        flow([target, plain('🚀 Телепортировать', teleport_selected, 'info')]),
+        W.HTML(value='Перемещаемый игрок должен быть онлайн. Для офлайн-цели используются её последние известные координаты.'),
     ])
 
 
-def tab_mod():
-    kind = W.Dropdown(options=[('Мут', 'mute'), ('Бан', 'ban'), ('Варн', 'warn')], description='Наказание')
-    minutes = W.IntText(value=30, description='Минут', layout=L(width='210px'))
-    def issue():
-        if not PL.selected:
-            return say_msg(False, 'Сначала выберите игрока слева')
-        if not 1 <= minutes.value <= 525600:
-            return say_msg(False, 'Введите от 1 до 525600 минут')
-        run(kind.value, 'наказание', name=PL.selected, minutes=minutes.value, reason=reason.value.strip())
+def tab_items():
     return W.VBox([
-        head('Выберите игрока сверху, наказание и срок в минутах'),
-        W.HBox([kind, minutes, plain('Выдать', issue, 'danger')]),
-        W.HBox([plain('💬 Снять мут', lambda: run('unmute', 'размут', name=PL.selected), 'success'),
-                plain('✅ Разбанить', lambda: run('unban', 'разбан', name=PL.selected), 'success'),
-                plain('🧽 Снять варны', lambda: run('warns_clear', 'снять варны', name=PL.selected), 'success')]),
-        head('Дополнительные действия'), actions_block('mod'),
+        selector_block('items'),
+        head('Выдать предмет выбранному игроку'),
+        flow([item_sel, qty, plain('🎁 Выдать предмет', give_item, 'success')]),
+        W.HTML(value='За один раз — от 1 до 200. Игрок должен быть онлайн; команда отправляется игре без отдельного подтверждения доставки. Патроны попадают в запас оружия.'),
+        plain('🎒 Последний снимок инвентаря', show_inventory, 'info'), inv_view,
     ])
-
-
-def load_money_cfg():
-    m = api('/admin/money')
-    cfg = m.get('money') or {}
-    money_amt.value = str(int(cfg.get('amount', 1000) or 0))
-    money_cfg_view.value = card_box(
-        f'Выдача по умолчанию: <b>{fmt_money(cfg.get("amount", 0))}</b> · '
-        f'шаг: <b>{fmt_money(cfg.get("step", 0))}</b>')
-
-
-def save_money():
-    r = api('/admin/money', {'amount': int(m_amount.value), 'step': int(m_step.value)})
-    say_msg(bool(r.get('ok')), r.get('error') or 'Настройки денег сохранены')
-    load_money_cfg()
-
-
-m_amount = W.IntText(description='Выдача $', layout=L(width='230px'))
-m_cap = W.IntText(description='Потолок $', layout=L(width='250px'))
-m_step = W.IntText(description='Шаг $', layout=L(width='200px'))
-
-
-def refresh_log():
-    lg = api('/admin/log')
-    lines = (lg.get('log') or [])[-40:]
-    log_view.value = card_box(
-        '<div style="font-family:monospace;font-size:11px">'
-        + '<br>'.join(str(x.get('text', x)) if isinstance(x, dict) else str(x) for x in lines)
-        + '</div>' if lines else pill('Лог пуст'))
-    hist_view.value = HIST.html()
-
-
-def tab_server():
-    return W.VBox([
-        head('Состояние сервера — в шапке панели'),
-        W.HTML('<hr style="border-color:#1e293b">'),
-        head('💵 Настройки выдачи денег'),
-        W.HBox([m_amount, m_step, plain('💾 Сохранить', save_money, 'success')]),
-        W.HTML('<hr style="border-color:#1e293b">'),
-        head('🔗 Туннель и постоянная ссылка'),
-        flow([plain('🔎 Проверить туннель', lambda: reload_players(deep=True), 'info'),
-              plain('📡 Опубликовать live.json', show_tunnel, 'warning')]),
-        conn_view,
-        W.HTML('<hr style="border-color:#1e293b">'),
-        head('⚙️ Действия сервера и события'),
-        actions_block('server'),
-    ])
-
-
-def clear_hist():
-    HIST.items.clear()
-    hist_view.value = HIST.html()
 
 
 def tab_log():
     return W.VBox([
-        W.HBox([plain('🔄 Обновить логи', refresh_log, 'info'),
-                plain('🧽 Очистить историю панели', clear_hist, '')]),
-        head('История нажатий (эта панель)'),
-        hist_view,
-        W.HTML('<hr style="border-color:#1e293b">'),
-        head('Журнал сервера'),
-        log_view,
+        selector_block('log'),
+        W.HTML(value='Показан журнал всего сервера; выбор игрока журнал не фильтрует.'),
+        plain('🔄 Обновить логи', refresh_log, 'info'),
+        head('Вывод сервера stdout/stderr · последние 150 строк'), log_view,
+        head('Журнал администраторских действий сервера'), admin_log_view,
+        head('Нажатия в этой панели'), hist_view,
+        head('Сохранённый общий чат по дням UTC'),
+        flow([chat_day, plain('Показать чат', load_chat_page, 'info'),
+              plain('← Новее', lambda: load_chat_page('prev')),
+              plain('Старее →', lambda: load_chat_page('next'))]),
+        W.HTML(value='Здесь только сохранённый общий чат; личные и удалённые сообщения недоступны.'),
+        chat_history,
     ])
 
 
-# ── сборка ──────────────────────────────────────────────────────────────────
+def tab_admin():
+    entries = [
+        ('ban', '🚫 Бан', 'danger'), ('mute', '🤐 Мут', ''), ('warn', '⚠️ Варн', ''),
+        ('kick', '👢 Кик', 'danger'), ('player_heal', '❤️ Лечить', 'success'),
+        ('player_kill', '💀 Убить', 'danger'), ('player_feed', '🍗 Сделать сытым', 'success'),
+        ('player_starve', '🥵 Сделать голодным', 'danger'),
+        ('unban', '✅ Разбанить', ''), ('unmute', '💬 Снять мут', ''),
+        ('warns_clear', '🧽 Снять варны', ''), ('player_freeze', '🧊 Заморозить', ''),
+        ('player_unfreeze', '🔥 Разморозить', ''), ('player_respawn', '♻️ Возродить', ''),
+        ('player_info', '📇 Карточка', ''), ('car_repair', '🔧 Починить авто', ''),
+        ('tp_spawn', '🏠 На спавн', ''),
+    ]
+    buttons = [plain(label, lambda aid=aid, label=label: admin_action(aid, label), style)
+               for aid, label, style in entries]
+    return W.VBox([
+        selector_block('admin'),
+        head('Модерация и действия с выбранным игроком'),
+        flow([reason, minutes]),
+        W.HTML(value='Срок относится к бану, муту и варну: 0 — без срока, иначе минуты. Кик, здоровье, голод и предметы работают только онлайн.'),
+        danger,
+        W.HTML(value='Подтверждение нужно для бана, кика, убийства, истощения и возрождения; после действия оно снимается.'),
+        flow(buttons),
+        head('Ссылка на сервер'), plain('🔎 Показать адрес', show_tunnel, 'info'),
+    ])
+
+
 def build_tabs():
-    built = {'players': tab_players, 'money': tab_money, 'items': tab_items, 'car': tab_car,
-             'chat': tab_chat, 'mod': tab_mod, 'server': tab_server, 'log': tab_log}
-    tab = W.Tab(children=[built[k]() for k, *_ in TABS])
-    for i, (k, title, sub, _g) in enumerate(TABS):
-        n = lib.action_count(CATALOG['actions'], k)
-        tab.set_title(i, f'{title} ({n})' if n else title)
+    built = {'players': tab_players, 'items': tab_items, 'log': tab_log, 'admin': tab_admin}
+    tab = W.Tab(children=[built[key]() for key, *_ in TABS])
+    for index, (_key, title, _sub, _groups) in enumerate(TABS):
+        tab.set_title(index, title)
     return tab
 
 
-def load_catalogs():
-    CATALOG['groups'] = {}
-    CATALOG['actions'] = []
-    a = api('/admin/actions')
-    if a.get('ok'):
-        CATALOG['groups'] = a.get('groups') or {}
-        CATALOG['actions'] = [x for x in (a.get('actions') or []) if isinstance(x, dict)]
-    i = api('/admin/items')
-    if i.get('ok'):
-        ITEMS['items'] = i.get('items') or []
-        ITEMS['kits'] = i.get('kits') or []
-    draw_items()
-
-
-# ── запуск панели ───────────────────────────────────────────────────────────
+# Build before the first refresh so each Select exists when the data arrives.
+tabs = build_tabs()
+plist = SELECTORS['players']['select']  # convenient access in local checks
 initial_ok = reload_players(deep=True) if BASE else False
 if initial_ok:
-    CONN['why'] = diagnose(200, CONN['pub'], CONN['pub_body'] if isinstance(CONN['pub_body'], str) else '', BASE)
-    load_catalogs()
-    try:
-        load_money_cfg()
-    except Exception:                                     # noqa: BLE001
-        pass
+    after_connect()
 else:
-    say('⚠️', 'Сервер пока недоступен — панель открывается в режиме ожидания.')
-    say('👉', 'Запустите серверную ячейку (colab_one.py), затем нажмите «Подключиться».')
+    if not BASE:
+        refresh_conn()
+        draw_conn()
+    say('⚠️', 'Сервер пока недоступен. Запустите сервер и нажмите «Подключиться».')
     auto_retry_start()
 
-if not BASE:
-    draw_conn()
-
 header = W.VBox([
-    W.HBox([W.HTML('<b style="font-size:16px">🛠 Лос-Город · админка</b>'),
-            addr, plain('🔌 Подключиться', connect, 'success'),
-            plain('🔄 Обновить', lambda: reload_players(deep=True), 'info'),
-            plain('⏹ Отключиться', disconnect)]),
+    flow([W.HTML(value='<b style="font-size:16px">🛠 Лос-Город · '
+                       + ('ТЕСТОВАЯ админка' if TEST_MODE else 'админка') + '</b>'),
+          addr, plain('🔌 Подключиться', connect, 'success'),
+          plain('🔄 Обновить', lambda: reload_players(deep=True), 'info'),
+          plain('⏹ Отключиться', disconnect)]),
     conn_view, status, msg, result,
 ])
-players_bar = W.VBox([
-    W.HBox([search, filt, sort, plain('🔄 Обновить список', reload_players, 'info')]),
-    W.HBox([plist, W.VBox([card, reason])]),
-])
-
-def quick(aid, title, icon, need_player=True):
-    """Кнопка «в один клик» для выбранного игрока — без перехода по разделам."""
-    def go():
-        if need_player and not PL.selected:
-            return say_msg(False, 'Сначала выберите игрока слева')
-        run(aid, title, **({'name': PL.selected} if need_player else {}))
-    return plain(icon, go, '')
-
-
-def quick_ban():
-    """Бан из быстрой строки для выбранного игрока."""
-    if not PL.selected:
-        return say_msg(False, 'Сначала выберите игрока слева')
-    run('ban', 'бан', name=PL.selected, reason=reason.value.strip())
-
-
-quick_bar = W.VBox([
-    head('⚡ Быстро для выбранного'),
-    flow([quick('money_add_1k', 'выдать 1 000 $', '💵 +1 000 $'),
-          quick('money_add_10k', 'выдать 10 000 $', '💵 +10 000 $'),
-          quick('player_heal', 'лечение', '🏥 Лечить'),
-          quick('player_feed', 'покормить', '🍔 Покормить'),
-          quick('kit_start', 'стартовый набор', '🎒 Стартовый набор'),
-          quick('car_repair', 'починка машины', '🔧 Починить машину'),
-          quick('tp_spawn', 'на спавн', '🏠 На спавн'),
-          quick('kick', 'кик', '👢 Кикнуть'),
-          plain('🚫 Забанить', quick_ban, 'danger')]),
-])
-
-tabs = build_tabs()
-fill_actions()
-try:
-    refresh_log()
-except Exception:                                         # noqa: BLE001
-    pass
-if initial_ok:
-    try:
-        load_money_cfg()
-    except Exception:                                     # noqa: BLE001
-        pass
-
-for _w in (search, filt, sort):
-    _w.observe(lambda _c: draw_list(), 'value')
-plist.observe(do_select, 'value')
-act_search.observe(lambda _c: fill_actions(), 'value')     # поиск по кнопкам — на лету
-
-admin_panel = W.VBox([header, players_bar, quick_bar, act_search,
-                      W.HTML('<hr style="border-color:#1e293b">'), tabs])
+admin_panel = W.VBox([header, tabs])
 display(admin_panel)
-say('🖥', 'Панель отправлена в вывод: если кнопок не видно, включите виджеты Colab и запустите ячейку админки снова.')
-if not initial_ok:
-    say('⏳', 'Панель ждёт сервер и сама переподключится, как только он ответит.')
+say('🖥', 'Панель открыта. Если виджеты не видны, включите менеджер виджетов Colab и запустите ячейку админки заново.')

@@ -10,6 +10,7 @@ import { FACADE_TILE, mat, getTex, GFX } from './textures';
 import { KIOSK_TYPES } from './data';
 import { streetMeme } from './memePictures';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { RoofSigns, selectBuildingSigns, wallSign, wallSignBand } from './roofSigns';
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -350,11 +351,6 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   // по краю газонная полоса, внутри — пятна газона и земли, лунки под деревья. Парки,
   // частный сектор и деревня остаются зелёными.
   const GREEN_BLOCKS = ['park', 'private', 'farm', 'barn', 'coop', 'livestock', 'village', 'dacha', 'orchard'];
-  // детерминированный «шум» без RNG: одинаковый мир при каждой сборке
-  const hsh = (a: number, b: number, k: number) => {
-    const v = Math.sin(a * 127.1 + b * 311.7 + k * 74.7) * 43758.5453;
-    return v - Math.floor(v);
-  };
   for (const bl of L.blocks) {
     const x0 = bl.ox ?? bl.i * CELL + ROAD_W / 2, z0 = bl.oz ?? bl.j * CELL + ROAD_W / 2, s = CELL - ROAD_W;
     const cx = x0 + s / 2, cz = z0 + s / 2;
@@ -374,24 +370,7 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
     b.add('tex:sidewalk', T.plane, M(cx, 0.158, z0 + s - sw / 2, 0, s, sw, 1, -Math.PI / 2), 2.5);
     b.add('tex:sidewalk', T.plane, M(x0 + sw / 2, 0.158, cz, 0, sw, s - 2 * sw, 1, -Math.PI / 2), 2.5);
     b.add('tex:sidewalk', T.plane, M(x0 + s - sw / 2, 0.158, cz, 0, sw, s - 2 * sw, 1, -Math.PI / 2), 2.5);
-    if (!green) {
-      // Город — асфальт: газонов нет. Остаются только пятна земли (ремонт, клумбы
-      // без травы) и лунки под уличные деревья, чтобы не было «газонного ковра».
-      const ix0 = x0 + sw + 2, iz0 = z0 + sw + 2;
-      const iw = s - 2 * (sw + 2);
-      const n = 3 + Math.floor(hsh(bl.i, bl.j, 1) * 3);
-      for (let k = 0; k < n; k++) {
-        const px = ix0 + hsh(bl.i, bl.j, 10 + k) * iw, pz = iz0 + hsh(bl.i, bl.j, 40 + k) * iw;
-        const pw = 3.5 + hsh(bl.i, bl.j, 70 + k) * 6, pd = 3.5 + hsh(bl.i, bl.j, 90 + k) * 6;
-        if (Math.hypot(px - cx, pz - cz) < 8) continue;
-        b.add('tex:soil', T.plane, M(px, 0.154 + k * 0.0004, pz, hsh(bl.i, bl.j, 160 + k) * 3.14, pw, pd, 1, -Math.PI / 2), 4);
-      }
-      // лунки под уличные деревья
-      for (const tt of [-16, -3, 4.5, 16]) {
-        b.add('tex:soil', T.plane, M(cx + tt, 0.159, z0 + 0.75, 0, 1.1, 1.1, 1, -Math.PI / 2), 2);
-        b.add('tex:soil', T.plane, M(cx + tt, 0.159, z0 + s - 0.75, 0, 1.1, 1.1, 1, -Math.PI / 2), 2);
-      }
-    }
+    // No soil patches on city asphalt or sidewalks. Farmland keeps its soil.
     const ix = x0 + SIDEWALK, iz = z0 + SIDEWALK, is = s - SIDEWALK * 2;
     if (bl.type === 'park') {
       // дорожки парка поверх газона: две аллеи и кольцо
@@ -484,15 +463,14 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   // прогулочные тропы: набережная вдоль моря + поперечные дорожки к воде
   {
     const midX = (be.x0 + be.x1) / 2, len = be.x1 - be.x0;
-    for (const pz of [be.z0 + 14, be.z1 - 14]) B(midX, pz).add('tex:boardwalk', T.plane, M(midX, 0.118, pz, 0, len, 3.2, 1, -Math.PI / 2), 2);
-    for (let z = be.z0 + 34; z < be.z1 - 20; z += 42) B(be.x1 - 16, z).add('tex:boardwalk', T.plane, M(be.x1 - 16, 0.118, z, 0, 26, 2.4, 1, -Math.PI / 2), 2);
+    for (const pz of [be.z0 + 14, be.z1 - 14]) B(midX, pz).add('tex:boardwalk', T.plane, M(midX, 0.118, pz, 0, len, 5, 1, -Math.PI / 2), 2);
+    for (let z = be.z0 + 34; z < be.z1 - 20; z += 42) B(be.x1 - 16, z).add('tex:boardwalk', T.plane, M(be.x1 - 16, 0.118, z, 0, 30, 4.5, 1, -Math.PI / 2), 2);
   }
   // Пляжная парковка и короткий съезд с дороги: покрытие выше травы и тротуара.
   const beachLot = L.lots.find(l => l.name === 'Парковка у пляжа');
   if (beachLot) {
     const x = (beachLot.x0 + beachLot.x1) / 2, z = (beachLot.z0 + beachLot.z1) / 2;
     B(x, z).add('tex:asphalt', T.plane, M(x, 0.14, z, 0, beachLot.x1 - beachLot.x0, beachLot.z1 - beachLot.z0, 1, -Math.PI / 2), 6);
-    B(-132, 466).add('tex:asphalt', T.plane, M(-132, 0.145, 466, 0, 8, 14, 1, -Math.PI / 2), 4);
   }
   // Новая АЗС на месте бывшей станции; узкий боковой въезд с дороги.
   B(-63, 509).add('tex:asphalt', T.plane, M(-63, 0.14, 509, 0, 48, 36, 1, -Math.PI / 2), 6);
@@ -514,11 +492,17 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   // ---------- здания ----------
   progress(0.3, 'Здания');
   const BUILD_STEP = 120;
-  const auctionBatcher = new Batcher();
+  const signedBuildings = selectBuildingSigns(L.buildings);
+  const auctionBatcher = new Batcher(), roofSigns = new RoofSigns(signedBuildings);
   for (let i = 0; i < L.buildings.length; i++) {
-    if (L.buildings[i].removed) continue;
-    if (L.buildings[i].kind === 'auction') { buildBuilding(auctionBatcher, L.buildings[i]); continue; }
-    if (L.buildings[i].kind === 'parkade') buildParkade(B(L.buildings[i].x, L.buildings[i].z), L.buildings[i]); else buildBuilding(B(L.buildings[i].x, L.buildings[i].z), L.buildings[i]);
+    const building = L.buildings[i];
+    if (building.removed) continue;
+    if (building.kind === 'auction') {
+      buildBuilding(auctionBatcher, building); roofSigns.add(building, auctionBatcher, 'auction'); continue;
+    }
+    const batch = B(building.x, building.z);
+    if (building.kind === 'parkade') buildParkade(batch, building); else buildBuilding(batch, building, signedBuildings.has(building.id));
+    roofSigns.add(building, batch, Math.floor(building.x / CHUNK) + ',' + Math.floor(building.z / CHUNK));
     const poster=streetMeme(L.buildings[i]);
     if (poster) {
       const batch=B(L.buildings[i].x,L.buildings[i].z), nx=Math.sin(poster.a), nz=Math.cos(poster.a);
@@ -530,6 +514,7 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   const auctionGroup = new THREE.Group();
   auctionGroup.name = 'online-auction'; auctionGroup.visible = false;
   for (const m of auctionBatcher.build({cast:true,receive:true})) auctionGroup.add(m);
+  roofSigns.attach('auction', auctionGroup);
   root.add(auctionGroup);
   // ---------- гаражи ----------
   const garageGates: THREE.Mesh[] = [];
@@ -558,8 +543,28 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   for (const q of L.bigParks) blockRects.push(q);
   const liftAt = (x: number, z: number) =>
     blockRects.some((q) => x > q.x0 + 0.3 && x < q.x1 - 0.3 && z > q.z0 + 0.3 && z < q.z1 - 0.3) ? 0.15 : 0;
+  // The archived layout places this decorative sand patch nine metres away
+  // from its nets, underneath the seating. Correct only the rendered patch:
+  // props, colliders, RNG and saved world identifiers stay untouched.
+  const nets = L.props.filter(p => p.t === 'volleyball' && p.z >= be.z0 && p.z <= be.z1).sort((a,b) => a.z-b.z);
+  const courtX = nets.length === 2 ? (nets[0].x + nets[1].x) / 2 : NaN;
+  const courtZ = nets.length === 2 ? (nets[0].z + nets[1].z) / 2 : NaN;
+  const court = nets.length === 2 && Math.abs(nets[0].x - nets[1].x) < .01
+    ? L.props.find(p => p.t === 'pave' && p.c === 'sand' && p.w === 7 && p.d === 9 &&
+        Math.abs(p.x - (courtX - 9)) < .01 && Math.abs(p.z - courtZ) < .01)
+    : undefined;
   for (let i = 0; i < L.props.length; i++) {
-    buildProp(B(L.props[i].x, L.props[i].z), L.props[i], liftAt(L.props[i].x, L.props[i].z));
+    const original = L.props[i], p = original === court ? { ...original, x: courtX } : original;
+    const lift = liftAt(p.x, p.z), batch = B(p.x, p.z);
+    buildProp(batch, p, lift);
+    if (original === court) {
+      // Thin, raised lines remain above the sand at distant camera angles.
+      const w = p.w!, d = p.d!, y = (p.h ?? .12) + lift + .025;
+      for (const side of [-1, 1]) {
+        batch.add('c:#f5f1d9', T.box, M(p.x + side * (w / 2 - .15), y, p.z, 0, .06, .02, d - .3));
+        batch.add('c:#f5f1d9', T.box, M(p.x, y, p.z + side * (d / 2 - .15), 0, w - .3, .02, .06));
+      }
+    }
     if (i % 800 === 0) { progress(0.55 + (i / L.props.length) * 0.15, `Объекты ${i}/${L.props.length}`); await tick(); }
   }
   // Камеры только на нескольких дорогах; точки совпадают с миникартой.
@@ -569,10 +574,10 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
     b.add('c:#e5e7eb', T.box, M(c.poleX, 3.65, c.poleZ, yaw, 0.55, 0.38, 0.7));
     b.add('c:#111827', T.box, M(c.poleX + c.dx * 0.36, 3.65, c.poleZ + c.dz * 0.36, yaw, 0.24, 0.22, 0.04));
   }
-  // ларьки — вывески
+  // Названия ларьков — тоже объёмные буквы на крыше, как у магазинов.
   for (const k of L.kiosks) {
     const kt = KIOSK_TYPES[k.type];
-    B(k.x, k.z).add(`sign:${kt.name}|${kt.color}`, T.plane, M(k.x + Math.sin(k.a) * 1.02, 2.35, k.z + Math.cos(k.a) * 1.02, k.a, 2.4, 0.42, 1));
+    roofSigns.addKiosk(k, kt.name, B(k.x, k.z), Math.floor(k.x / CHUNK) + ',' + Math.floor(k.z / CHUNK));
   }
   // разметка парковок
   for (const lot of L.lots) for (const sp of lot.spaces) {
@@ -642,6 +647,7 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
     const [cx, cz] = k.split(',').map(Number);
     const g = new THREE.Group(); g.name = 'chunk ' + k;
     for (const m of b.build({ cast: true, receive: true })) g.add(m);
+    roofSigns.attach(k, g);
     root.add(g);
     chunks.push({ group: g, cx: (cx + 0.5) * CHUNK, cz: (cz + 0.5) * CHUNK });
     if (++ci % 10 === 0) { progress(0.72 + (ci / batchers.size) * 0.14, 'Объединение геометрии'); await tick(); }
@@ -741,12 +747,13 @@ function buildParkade(b: Batcher, bd: Building) {
     const col = 'paint:' + cols[(k + lv) % cols.length];
     b.box(col, cx, y + 0.3, cz, 1.8, 0.65, 4.3); b.box(col, cx, y + 0.95, cz - 0.2, 1.6, 0.5, 2.3); b.box('c:#1c2a38', cx, y + 1.0, cz - 0.2, 1.62, 0.36, 2.0);
   }
-  b.add('sign:P · ПАРКИНГ «ЯРУС»|#1d4ed8', T.plane, M(x, h - 1.2, z - d / 2 - 0.05, Math.PI, 12, 1.6, 1));
+  // The building name is formed by the rooftop letters. The freestanding P
+  // remains a directional marker for drivers, not a facade name plaque.
   b.add('sign:P|#1d4ed8', T.box, M(x - w / 2 - 1.5, 4, z - d / 2 - 1.5, 0, 1.6, 1.6, 0.1)); b.box('c:#475569', x - w / 2 - 1.5, 0, z - d / 2 - 1.5, 0.15, 3.2, 0.15);
 }
 // ---------- детали фасада: цоколь, карниз, балконы, витрины ----------
 const SHOPS = new Set(['shop24', 'supermarket', 'cafe', 'pharmacy', 'gunshop', 'clothes', 'barber', 'service', 'dealer', 'gas', 'vshop', 'vpharmacy', 'fishshop']);
-function buildingDetails(b: Batcher, bd: Building) {
+function buildingDetails(b: Batcher, bd: Building, signed: boolean) {
   const { x, z, w, d, h } = bd;
   const a = bd.door.a, ox = Math.sin(a), oz = Math.cos(a);
   const alongX = Math.abs(oz) > 0.5; // фасад вдоль оси X
@@ -762,7 +769,9 @@ function buildingDetails(b: Batcher, bd: Building) {
     return;
   }
   if (bd.kind === 'factory' || bd.kind === 'warehouse' || bd.facade === 'kiosk') return;
-  b.box('c:#4b4744', x, 0, z, w + 0.24, 0.9, d + 0.24); // цоколь
+  // Keep the foundation below the door sill; a 90 cm opaque box used to
+  // cover the lower half of entrances and storefront windows.
+  b.box('c:#88837b', x, 0, z, w + 0.12, 0.18, d + 0.12);
   b.box(light, x, h - 0.45, z, w + 0.45, 0.45, d + 0.45); // карниз
   // витрина с маркизой у магазинов
   if (SHOPS.has(bd.kind)) {
@@ -782,7 +791,11 @@ function buildingDetails(b: Batcher, bd: Building) {
     const floors = Math.round(h / 3.2);
     const lux = bd.cls === 'lux';
     const base = alongX ? x : z;
+    const band = signed && wallSign(bd) ? wallSignBand(bd) : null;
     for (let f = 1; f < floors; f++) {
+      // Balconies project in front of the wall. Do not build them across a
+      // selected facade sign: otherwise they hide the individual letters.
+      if (band && f * 3.2 + 1.2 >= band.bottom && f * 3.2 <= band.top) continue;
       for (let k = Math.ceil((base - faceW / 2 + 1.6 - 2) / 4); 4 * k + 2 <= base + faceW / 2 - 1.6; k++) {
         if ((k + f + bd.id) % 2) continue;
         const u = 4 * k + 2 - base; const c = at(u, 0.6);
@@ -860,10 +873,13 @@ function buildComfortBuilding(b:Batcher,bd:Building) {
       const xx=x+(i-1)*(w/3), width=w/3-.3, offset=((i+bd.id)%2)*3.2;
       b.box(i===1?'facade:office:#d6d3d1':'facade:glass:#c7ddff',xx,3.4,z+side*(d/2+.03),width,h-3.4,.09,0,[FACADE_TILE.w,FACADE_TILE.h]);
       for(let y=5+offset;y<h-3;y+=12.8){
+        // The final decorative frame can be shorter than a full storey: it
+        // must stop below the roof rather than crossing the rooftop name.
+        const frameHeight=Math.min(9.6,h-y-.15);
         b.box('c:#e5e8e8',xx,y,z+side*(d/2+.14),width,.16,.13);
-        b.box('c:#e5e8e8',xx-width/2,y,z+side*(d/2+.14),.16,9.6,.13);
-        b.box('c:#e5e8e8',xx+width/2,y,z+side*(d/2+.14),.16,9.6,.13);
-        b.box('c:#e5e8e8',xx,y+9.45,z+side*(d/2+.14),width,.16,.13);
+        b.box('c:#e5e8e8',xx-width/2,y,z+side*(d/2+.14),.16,frameHeight,.13);
+        b.box('c:#e5e8e8',xx+width/2,y,z+side*(d/2+.14),.16,frameHeight,.13);
+        b.box('c:#e5e8e8',xx,y+frameHeight-.16,z+side*(d/2+.14),width,.16,.13);
       }
     }
     b.box('c:#e2e8e8',x+side*(w/2+.1),3.5,z,.15,h-3.5,.18);
@@ -873,9 +889,8 @@ function buildComfortBuilding(b:Batcher,bd:Building) {
   b.box('glass:0.32',x,0,z+d/2+.08,3.2,2.5,.12);
   b.box('c:#e6e7e5',x,2.5,z+d/2+.12,4.3,.14,.2);
   b.box('c:#d8d9d7',x,2.85,z+d/2+.75,5.2,.14,1.6);
-  b.add('sign:УЮТНЫЙ · ПОДЪЕЗД|#334155',T.plane,M(x,3.35,z+d/2+.14,0,4,.55,1));
 }
-function buildBuilding(b: Batcher, bd: Building) {
+function buildBuilding(b: Batcher, bd: Building, signed = false) {
   const { x, z, w, d, h } = bd;
   if(bd.comfort){buildComfortBuilding(b,bd);return;}
   if (bd.kind === 'vguntruck') return;   // оружейный грузовик рисуется как реквизит (prop guntruck)
@@ -884,14 +899,14 @@ function buildBuilding(b: Batcher, bd: Building) {
   const facadeKey = 'facade:' + bd.facade + (tints ? ':' + tints[bd.id % tints.length] : '');
   if (bd.roof === 'gable') {
     b.box(bd.kind === 'banya' ? 'tex:woodpanel' : facadeKey, x, 0, z, w, h * 0.62, d, 0, [10, 12]);
-    b.box('c:#5a554f', x, 0, z, w + 0.2, 0.5, d + 0.2); // фундамент
+    b.box('c:#88837b', x, 0, z, w + 0.12, 0.18, d + 0.12); // low sill, not across the door
     const alongX = w >= d;
     b.add('c:' + (bd.color ?? '#7f1d1d'), T.prism, M(x, h * 0.62, z, alongX ? 0 : Math.PI / 2, (alongX ? w : d) + 0.6, h * 0.38, (alongX ? d : w) + 0.8));
     if (bd.kind === 'banya') b.box('c:#44403c', x + w * 0.25, h * 0.65, z, 0.25, 0.9, 0.25);
     if (bd.kind === 'vhouse' || bd.kind === 'house') b.box('c:#57534e', x + (alongX ? w * 0.25 : 0), h * 0.7, z + (alongX ? 0 : d * 0.25), 0.6, h * 0.45, 0.6);
   } else {
     b.box(facadeKey, x, 0, z, w, h, d, 0, [FACADE_TILE.w, FACADE_TILE.h]);
-    buildingDetails(b, bd);
+    buildingDetails(b, bd, signed);
     b.box('tex:roof', x, h, z, w + 0.3, 0.35, d + 0.3, 0, 6);
     if (GFX.pbr && bd.kind !== 'factory' && bd.kind !== 'warehouse') {
       const pc = 'c:#8f9196';
@@ -915,13 +930,7 @@ function buildBuilding(b: Batcher, bd: Building) {
   } else {
     b.add('c:#6b7280', T.box, M(fx + ox * 0.05, 2.5, fz + oz * 0.05, a, 6, 5, 0.12)); // ворота цеха
   }
-  // вывеска
-  const signed = ['shop24', 'supermarket', 'cafe', 'pharmacy', 'gunshop', 'clothes', 'barber', 'mall', 'dealer', 'service', 'gas', 'police', 'hospital', 'fire', 'cityhall', 'bank', 'auction', 'vshop', 'vadmin', 'checkpoint', 'farm', 'market', 'warehouse', 'factory', 'fishshop'];
-  if (signed.includes(bd.kind)) {
-    const sw = Math.min(w, d, 14) * (bd.kind === 'mall' || bd.kind === 'cityhall' || bd.kind === 'factory' ? 1.6 : 0.9);
-    const sy = bd.roof === 'gable' ? h * 0.62 - 0.9 : Math.min(h - 1.2, bd.kind === 'mall' ? 12 : 3.6);
-    b.add(`sign:${bd.name}|${bd.color ?? '#1e3a8a'}`, T.plane, M(fx + ox * 0.08, sy, fz + oz * 0.08, a, sw, sw * 0.19, 1));
-  }
+  // Building names are rendered as separate, extruded letters on the roof.
   if (bd.kind === 'hospital') b.add('sign:✚|#dc2626', T.plane, M(fx + ox * 0.08, h - 2, fz + oz * 0.08, a, 2.4, 2.4, 1));
   if (bd.kind === 'fire') b.add('c:#b91c1c', T.box, M(fx + ox * 0.04 + Math.cos(a) * 5, 1.9, fz + oz * 0.04 - Math.sin(a) * 5, a, 4, 3.8, 0.1));
   // Вымышленные бумажные объявления и граффити только на окраинных фасадах.
@@ -1013,16 +1022,36 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
     case 'trash': b.add('c:#14532d', T.cylB, M(x, 0.15, z, 0, 0.3, 0.8, 0.3)); break;
     case 'swing': {
       const ca = Math.cos(r), sa = Math.sin(r);
-      for (const sx of [-1.5, 1.5]) for (const lz of [-0.6, 0.6]) b.add('c:#2563eb', T.box, M(x + ca * sx + sa * lz * 0.5, 1.1, z - sa * sx + ca * lz * 0.5, r, 0.08, 2.3, 0.08, lz * 0.4));
-      b.add('c:#2563eb', T.box, M(x, 2.2, z, r, 3.2, 0.1, 0.1));
-      for (const sx of [-0.7, 0.7]) { b.add('c:#999', T.box, M(x + ca * sx, 1.4, z - sa * sx, r, 0.03, 1.6, 0.03)); b.add('c:#ef4444', T.box, M(x + ca * sx, 0.6, z - sa * sx, r, 0.5, 0.06, 0.3)); }
+      const point = (lx: number, ly: number, lz: number) => new THREE.Vector3(x + ca * lx + sa * lz, ly, z - sa * lx + ca * lz);
+      const beam = (a: THREE.Vector3, end: THREE.Vector3, width: number, color: string) => {
+        const delta = end.clone().sub(a), length = delta.length();
+        const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+        b.add(color, T.box, new THREE.Matrix4().compose(a.clone().add(end).multiplyScalar(.5), q, new THREE.Vector3(width, length, width)));
+      };
+      // Four legs meet the crossbar at their top and stand on the ground.
+      for (const sx of [-1.5, 1.5]) for (const dz of [-.85, .85])
+        beam(point(sx, .06, dz), point(sx, 2.3, 0), .1, 'c:#2563eb');
+      b.add('c:#2563eb', T.box, M(x, 2.3, z, r, 3.2, .12, .12));
+      for (const sx of [-.72, .72]) {
+        for (const side of [-.23, .23]) beam(point(sx + side, .65, 0), point(sx + side, 2.25, 0), .035, 'c:#d4d4d8');
+        const seat = point(sx, .62, 0);
+        b.add('c:#ef4444', T.box, M(seat.x, seat.y, seat.z, r, .55, .08, .38));
+      }
       break;
     }
     case 'slide': {
       const ca = Math.cos(r), sa = Math.sin(r);
-      b.add('c:#f59e0b', T.box, M(x - sa * 1.4, 0.75, z - ca * 1.4, r, 1, 1.5, 1));
-      b.add('c:#ef4444', T.box, M(x + sa * 0.4, 0.85, z + ca * 0.4, r, 0.7, 0.06, 3, 0.5));
-      b.add('c:#666', T.box, M(x - sa * 2.2, 0.75, z - ca * 2.2, r, 0.5, 1.5, 0.08, 0.3));
+      const run = 2.8, rise = 1.4, slope = Math.atan2(rise, run), length = Math.hypot(run, rise);
+      // A shallow platform joins the sloping chute; the end meets the ground.
+      b.add('c:#f59e0b', T.box, M(x - sa * 1.25, .78, z - ca * 1.25, r, 1.15, 1.56, .85));
+      b.add('c:#ef4444', T.box, M(x + sa * .25, .85, z + ca * .25, r, 1.0, .10, length, slope));
+      for (const side of [-.55, .55])
+        b.add('c:#fbbf24', T.box, M(x + ca * side + sa * .25, .96, z - sa * side + ca * .25, r, .10, .22, length, slope));
+      // Rear steps connect the ground to the top platform.
+      for (let k = 0; k < 5; k++) {
+        const dz = -2.0 + k * .16, y = .18 + k * .29;
+        b.add('c:#64748b', T.box, M(x + sa * dz, y, z + ca * dz, r, .75, .08, .16));
+      }
       break;
     }
     case 'sandbox': b.add('c:#a16207', T.box, M(x, 0.12, z, 0, 3, 0.25, 3)); b.add('tex:sand', T.box, M(x, 0.15, z, 0, 2.7, 0.22, 2.7), 3); break;
@@ -1062,9 +1091,8 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
       b.add('c:#f1f5f9', T.box, M(x + pw / 2 + 0.25, rimTop + 0.03, z, r, 0.5, 0.06, pd + 1.0));
       // вода: тонкая прозрачная плоскость у самого верха чаши
       b.add('poolWater', T.plane, M(x, surfY, z, r, pw - 0.14, pd - 0.14, 1, -Math.PI / 2), 5);
-      // подсветка чаши ночью
-      b.add('glow:#38bdf8', T.box, M(x, bottom + 0.5, z, r, pw * 0.9, 0.05, 0.06));
-      b.add('glow:#38bdf8', T.box, M(x, bottom + 0.5, z, r, 0.06, 0.05, pd * 0.9));
+      // Small underwater wall lamps instead of a luminous cross across the bowl.
+      for (const sx of [-1, 1]) b.add('glow:#a5e9ef', T.box, M(x + sx * (pw / 2 - 0.18), bottom + 0.65, z, r, 0.025, 0.14, 0.22));
       break;
     }
     case 'poolstep': {
@@ -1120,7 +1148,7 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
     case 'gate': break;   // створки ворот — динамические объекты (см. game.ts gates), в статику не запекаются
     case 'driveway': b.add('c:' + (p.c ?? '#9a8f7f'), T.box, M(x, 0.02 + lift, z, 0, p.w ?? 3, 0.04, p.d ?? 5)); break;
     // текстурированная плита (настил променада, площадки, дорожки по песку)
-    case 'pave': b.add('tex:' + (p.c ?? 'sidewalk'), T.plane, M(x, (p.h ?? 0.12) + lift, z, r, (p.w ?? 3) / 2, (p.d ?? 5) / 2, 1, -Math.PI / 2), p.v ?? 4); break;
+    case 'pave': b.add('tex:' + (p.c ?? 'sidewalk'), T.plane, M(x, (p.h ?? 0.12) + lift, z, r, p.w ?? 3, p.d ?? 5, 1, -Math.PI / 2), p.v ?? 4); break;
     // песчаная дюна: половина сферы, вкопанная в песок
     case 'dune': b.add('tex:sand', T.sphere, M(x, (p.h ?? 1.1) * -0.15, z, r, (p.w ?? 5) / 2, p.h ?? 1.1, (p.d ?? 5) / 2), 3); break;
     // деревенский столбик с красным светоотражателем
@@ -1140,8 +1168,19 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
     }
     // деревянный помост-настил (сход в воду, площадка)
     case 'jetty': {
-      for (let i = 0; i < 6; i++) b.add('tex:boardwalk', T.box, M(x, 0.16, z + i * 1.2, r, p.w ?? 3.4, 0.12, 1.15), 2);
-      for (const sx of [-1, 1]) b.box('c:#5b4630', x + sx * ((p.w ?? 3.4) / 2 - 0.2), 0, z + 2.5, 0.22, 0.5, 0.22);
+      // Rotate the centres as well as each plank: otherwise the boards run
+      // along the shoreline and the supports stand detached from the deck.
+      // The layout anchor is inland. Offset the visual deck towards the
+      // water without changing the versioned world layout or its colliders.
+      const sa = Math.sin(r), ca = Math.cos(r), width = p.w ?? 3.4, start = 2.4;
+      for (let i = 0; i < 6; i++) {
+        const along = start + i * 1.2;
+        b.add('tex:boardwalk', T.box, M(x + sa * along, 0.16, z + ca * along, r, width, 0.12, 1.15), 2);
+      }
+      for (const side of [-1, 1]) {
+        const across = side * (width / 2 - 0.2), along = start + 2.5;
+        b.box('c:#5b4630', x + ca * across + sa * along, 0, z - sa * across + ca * along, 0.22, 0.5, 0.22);
+      }
       break;
     }
     // ---------- пляж ----------
@@ -1364,13 +1403,67 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
     }
     case 'toilet': b.box('c:#dbeafe', x, 0, z, 2.2, 2.5, 2.2); b.box('c:#bfdbfe', x, 2.5, z, 2.5, 0.18, 2.5); b.box('c:#1d4ed8', x, 1.0, z + 1.11, 0.9, 1.9, 0.06); b.box('c:#ffffff', x, 2.05, z + 1.2, 0.5, 0.3, 0.04); break;
     case 'shower': b.box('c:#94a3b8', x, 0, z, 0.5, 0.12, 0.5); b.box('c:#64748b', x, 0.06, z, 0.16, 2.4, 0.16); b.box('c:#0ea5e9', x, 2.4, z + 0.2, 0.7, 0.12, 0.12); b.box('c:#38bdf8', x, 2.3, z + 0.5, 0.06, 0.3, 0.06); break;
+    case 'beachstall': {
+      // Open wooden stall: counter and produce are scenery only, not shops.
+      for (const sx of [-2.3, 2.3]) for (const sz of [-1.45, 1.45])
+        b.box('tex:beachwood', x+sx, 0, z+sz, .18, 2.65, .18, 0, 2);
+      b.box('tex:beachwood', x, 0, z-1.45, 4.65, 1.35, .12, 0, 2);
+      for (const sx of [-2.3, 2.3]) b.box('tex:beachwood', x+sx, 0, z, .12, 1.1, 2.9, 0, 2);
+      b.box('tex:beachwood', x, .78, z+1.2, 4.7, .18, .8, 0, 2);
+      const awnings=['#f97316','#dc2626','#0ea5e9','#ec4899','#eab308'];
+      const color=awnings[(p.v ?? 0)%awnings.length];
+      for (let i=0;i<6;i++) b.box(i%2 ? 'c:#fff7ed' : 'c:'+color, x-2.25+i*.9, 2.62, z, .9, .16, 3.5);
+      b.add(`sign:${p.c ?? 'РЫНОК'}|#7c4a24`, T.plane, M(x, 2.39, z+1.54, 0, 3.25, .38, 1));
+      b.box('glow:#fde68a', x, 2.16, z+1.52, 3.7, .05, .08);
+      const food=['#ef4444','#facc15','#22c55e','#f97316','#a855f7'];
+      for (let i=0;i<5;i++) {
+        b.box('c:#854d2c', x-1.65+i*.8, .96, z+1.15, .62, .12, .48);
+        for (let j=0;j<3;j++) b.add('c:'+food[(i+(p.v??0))%food.length], T.sphere, M(x-1.84+i*.8+j*.19,1.16,z+1.15,0,.13,.13,.13));
+      }
+      break;
+    }
+    case 'flowerbed': {
+      b.box('tex:woodpanel', x, 0, z, 3, .38, 1.2, 0, 2);
+      b.box('c:#4d3827', x, .35, z, 2.8, .10, 1.0);
+      for (let i=0;i<7;i++) {
+        const fx=x-1.2+i*.4, fz=z+(i%2 ? .22 : -.22);
+        b.add('c:#398844', T.sphere, M(fx,.5,fz,0,.22,.22,.22));
+        b.add('c:'+['#f43f5e','#fbbf24','#f8fafc','#c084fc'][i%4], T.sphere, M(fx,.68,fz,0,.13,.13,.13));
+      }
+      break;
+    }
+    case 'beachneon': {
+      for (const sx of [-3.3,3.3]) {
+        b.box('c:#284e58',x+sx,0,z,.18,3.6,.18);
+        b.box('glow:#22d3ee',x+sx,0,z+.11,.07,3.5,.06);
+      }
+      b.box('c:#284e58',x,3.5,z,6.8,.22,.22);
+      b.box('glow:#f472b6',x,3.55,z+.13,6.7,.06,.06);
+      b.add('sign:ПЛЯЖНЫЙ РЫНОК|#0f766e',T.plane,M(x,3.18,z+.14,0,5.5,.5,1));
+      break;
+    }
     case 'palm': {
       const rh = 4.4 * (p.h ?? 1);
       b.box('c:#8b6b4a', x, 0, z, 0.36, rh, 0.36);
-      for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; b.box('c:#3f9142', x + Math.cos(a) * 1.05, rh - 0.1, z + Math.sin(a) * 1.05, 2.1, 0.1, 0.5); }
+      for (let k = 0; k < 7; k++) {
+        const a = (k / 7) * Math.PI * 2;
+        b.add(k % 2 ? 'c:#3f9142' : 'c:#2f7d32', T.box, M(x + Math.cos(a) * 1.05, rh - .05, z + Math.sin(a) * 1.05, -a, 2.1, .12, .48));
+      }
       b.box('c:#2f7d32', x, rh, z, 1.1, 0.32, 1.1); break;
     }
-    case 'volleyball': b.box('c:#94a3b8', x, 0, z, 0.14, 2.4, 0.14); b.box('c:#ffffff', x, 2.2, z, 7.4, 0.8, 0.06); break;
+    case 'volleyball': {
+      // The archived collider is a 7.4 m wide, ground-to-2.6 m barrier.
+      // Show a full-height mesh so the blocking surface is visible, including
+      // to crouching players, instead of a banner above an invisible wall.
+      const width = 7.4, bottom = .1, top = 2.6, strand = .024;
+      for (const side of [-1, 1]) b.box('c:#708395', x + side * (width / 2 - .07), 0, z, .14, top, .14);
+      for (let i = 0; i <= 20; i++)
+        b.box('c:#d5dde5', x - (width - strand) / 2 + i * (width - strand) / 20, bottom, z - .008, strand, top - bottom, .025);
+      for (let i = 0; i <= 10; i++)
+        b.box('c:#d5dde5', x, bottom + i * (top - bottom - strand) / 10, z + .008, width, strand, .025);
+      b.box('c:#ffffff', x, top - .1, z, width, .1, .05);
+      break;
+    }
     case 'barrier': b.box('c:#666', x, 0, z, 0.3, 1.1, 0.3); b.add('c:#dc2626', T.box, M(x, 2.6, z + 0.2, 0, 0.12, 3.4, 0.12, 0, 0.15)); break;
     case 'pump': b.box('c:#e5e7eb', x, 0, z, 0.8, 1.6, 0.5); b.box('c:#16a34a', x, 1.3, z, 0.82, 0.3, 0.52); b.box('glow:#a7f3d0', x, 1.0, z + 0.26, 0.4, 0.2, 0.01); break;
     case 'canopy': {

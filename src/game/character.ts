@@ -63,27 +63,49 @@ function bx(parent: THREE.Object3D, color: string, w: number, h: number, d: numb
   m.scale.set(w, h, d); m.position.set(x, y, z); m.rotation.x = rx; m.castShadow = true;
   parent.add(m); return m;
 }
+type ClothingPart = 'top' | 'bottom';
+function clothing<T extends THREE.Mesh>(mesh: T, part: ClothingPart): T { mesh.userData.clothingPart = part; return mesh; }
 const VC_MAT = new THREE.MeshLambertMaterial({ vertexColors: true });
-/** объединить прямые дочерние меши группы в один меш с цветами вершин (меньше draw calls) */
+const wetMaterials = new WeakMap<THREE.Material, THREE.Material>();
+function wetMaterial(dry: THREE.Material): THREE.Material {
+  let wet = wetMaterials.get(dry);
+  if (wet) return wet;
+  const m = dry as THREE.MeshLambertMaterial;
+  // A broad, cool highlight stays visible on the game's flat-shaded clothes
+  // even when the noon sun is high; a very narrow mirror highlight disappeared
+  // almost everywhere. Wet fabric is also a little darker than dry fabric.
+  const wetColor = (m.color ?? new THREE.Color(0xffffff)).clone().multiplyScalar(0.82);
+  wet = new THREE.MeshPhongMaterial({ color: wetColor, map: m.map ?? null,
+    vertexColors: m.vertexColors, side: m.side, transparent: m.transparent, opacity: m.opacity,
+    depthWrite: m.depthWrite, shininess: 12, specular: 0xb9dbe5 });
+  wet.userData.wetClothing = true;
+  wetMaterials.set(dry, wet);
+  return wet;
+}
+/** Merge skin and each clothing part separately so only fabric can become glossy. */
 function mergeChildren(g: THREE.Object3D, keep: THREE.Object3D[]) {
-  const ms = g.children.filter((c) => (c as THREE.Mesh).isMesh && !keep.includes(c) && !((c as THREE.Mesh).material as THREE.MeshLambertMaterial).map && !((c as THREE.Mesh).material as THREE.Material).userData?.special) as THREE.Mesh[];
-  if (ms.length < 2) return;
-  const pos: number[] = [], nor: number[] = [], col: number[] = [];
-  const v = new THREE.Vector3(), n = new THREE.Vector3(), nm = new THREE.Matrix3();
-  for (const m of ms) {
-    m.updateMatrix(); nm.getNormalMatrix(m.matrix);
-    const c = ((m.material as THREE.MeshLambertMaterial).color ?? new THREE.Color(1, 1, 1));
-    const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
-    const P = geo.getAttribute('position'), N = geo.getAttribute('normal');
-    for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i).applyMatrix4(m.matrix); n.fromBufferAttribute(N, i).applyMatrix3(nm).normalize(); pos.push(v.x, v.y, v.z); nor.push(n.x, n.y, n.z); col.push(c.r, c.g, c.b); }
-    if (geo !== m.geometry) geo.dispose();
-    g.remove(m);
+  const eligible = g.children.filter((c) => (c as THREE.Mesh).isMesh && !keep.includes(c) && !((c as THREE.Mesh).material as THREE.MeshLambertMaterial).map && !((c as THREE.Mesh).material as THREE.Material).userData?.special) as THREE.Mesh[];
+  for (const part of [undefined, 'top', 'bottom'] as const) {
+    const ms = eligible.filter(m => m.userData.clothingPart === part);
+    if (ms.length < 2) continue;
+    const pos: number[] = [], nor: number[] = [], col: number[] = [];
+    const v = new THREE.Vector3(), n = new THREE.Vector3(), nm = new THREE.Matrix3();
+    for (const m of ms) {
+      m.updateMatrix(); nm.getNormalMatrix(m.matrix);
+      const c = ((m.material as THREE.MeshLambertMaterial).color ?? new THREE.Color(1, 1, 1));
+      const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+      const P = geo.getAttribute('position'), N = geo.getAttribute('normal');
+      for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i).applyMatrix4(m.matrix); n.fromBufferAttribute(N, i).applyMatrix3(nm).normalize(); pos.push(v.x, v.y, v.z); nor.push(n.x, n.y, n.z); col.push(c.r, c.g, c.b); }
+      if (geo !== m.geometry) geo.dispose();
+      g.remove(m);
+    }
+    const bg = new THREE.BufferGeometry();
+    bg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); bg.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); bg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    bg.computeBoundingSphere();
+    const mesh = new THREE.Mesh(bg, VC_MAT); mesh.castShadow = true; mesh.userData.merged = true;
+    if (part) mesh.userData.clothingPart = part;
+    g.add(mesh);
   }
-  const bg = new THREE.BufferGeometry();
-  bg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); bg.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); bg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  bg.computeBoundingSphere();
-  const mesh = new THREE.Mesh(bg, VC_MAT); mesh.castShadow = true; mesh.userData.merged = true;
-  g.add(mesh);
 }
 const clampN = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 export type Pose = 'idle' | 'walk' | 'run' | 'drive' | 'ride' | 'passenger' | 'punch' | 'lie' | 'carry' | 'smoke' | 'shoot' | 'swim' | 'sitbench' | 'sitpc' | 'handshake' | 'dead' | 'fall'
@@ -104,6 +126,7 @@ export class Character {
   carryBox: THREE.Mesh;
   look: Look; blob!: THREE.Mesh;
   private visual = new THREE.Group();
+  private wetFlags = 0;
   constructor(look: Look) {
     this.look = look;
     this.root.add(this.visual);
@@ -114,6 +137,20 @@ export class Character {
     this.build();
   }
   setLook(look: Look) { this.look = look; this.build(); }
+  setWet(flags: number) {
+    flags = Number.isInteger(flags) ? flags & 3 : 0;
+    if (flags === this.wetFlags) return;
+    this.wetFlags = flags; this.applyWet();
+  }
+  private applyWet() {
+    this.visual.traverse(o => {
+      const mesh = o as THREE.Mesh;
+      const part = mesh.userData.clothingPart as ClothingPart | undefined;
+      if (!mesh.isMesh || !part || Array.isArray(mesh.material)) return;
+      const dry = (mesh.userData.dryClothingMaterial ??= mesh.material) as THREE.Material;
+      mesh.material = (this.wetFlags & (part === 'top' ? 1 : 2)) ? wetMaterial(dry) : dry;
+    });
+  }
   private build() {
     const L = this.look;
     this.visual.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.userData.merged) m.geometry.dispose(); });
@@ -139,15 +176,21 @@ export class Character {
       bx(this.hips, top, flare, len * 0.5, 0.31, 0, -0.04 - len * 0.75, 0);
       if (L.top === 'cocktail') bx(this.hips, '#111', 0.37, 0.04, 0.23, 0, 0.05, 0); // пояс
     } else if (L.bottom === 'skirt') bx(this.hips, bot, f ? 0.42 : 0.4, 0.32, 0.27, 0, -0.18, 0);
+    // The hip pieces are clothing (dress fabric belongs to the top).
+    for (const o of this.hips.children) if ((o as THREE.Mesh).isMesh) clothing(o as THREE.Mesh, dress ? 'top' : 'bottom');
     // торс
     this.hips.add(this.torso); this.torso.position.set(0, 0.06, 0);
     const tc = bareTop ? skin : top;
-    bx(this.torso, tc, f ? 0.3 : 0.36, 0.26, 0.2, 0, 0.13, 0); // талия
-    bx(this.torso, tc, f ? 0.36 : 0.42, 0.24, 0.22, 0, 0.36, 0); // грудь/плечи
-    if (bareTop && f) { bx(this.torso, top, 0.37, 0.09, 0.23, 0, 0.38, 0); }
+    const waist = bx(this.torso, tc, f ? 0.3 : 0.36, 0.26, 0.2, 0, 0.13, 0);
+    const chest = bx(this.torso, tc, f ? 0.36 : 0.42, 0.24, 0.22, 0, 0.36, 0);
+    if (!bareTop) { clothing(waist, 'top'); clothing(chest, 'top'); }
+    if (bareTop && f) {
+      bx(this.torso, top, 0.37, 0.10, 0.23, 0, 0.38, 0); // верх купальника
+      for (const side of [-1, 1]) bx(this.torso, top, 0.025, 0.11, 0.235, side * 0.12, 0.47, 0);
+    }
     if (dress && (L.top === 'sundress' || L.top === 'evening' || L.top === 'cocktail')) { bx(this.torso, skin, f ? 0.34 : 0.4, 0.07, 0.205, 0, 0.455, 0); for (const sx of [1, -1]) bx(this.torso, top, 0.03, 0.08, 0.21, sx * 0.1, 0.48, 0); } // открытые плечи и бретели
     if (L.top === 'evening') bx(this.torso, '#e5e7eb', 0.04, 0.04, 0.02, 0.06, 0.38, 0.12); // брошь
-    if (f && !bareTop) bx(this.torso, tc, 0.28, 0.1, 0.06, 0, 0.36, 0.12);
+    if (f && !bareTop) clothing(bx(this.torso, tc, 0.28, 0.1, 0.06, 0, 0.36, 0.12), 'top');
     if (L.top === 'tshirt' && L.topColor === '@lgshirt') {
       const logo = new THREE.Mesh(FACE, lgShirtLogo());
       logo.scale.set(0.2, 0.11, 1); logo.position.set(0, 0.36, f ? 0.155 : 0.1115); this.torso.add(logo);
@@ -212,9 +255,11 @@ export class Character {
     // руки
     for (const [sh, el, sg] of [[this.shL, this.elL, 1], [this.shR, this.elR, -1]] as const) {
       this.torso.add(sh); sh.position.set(sg * (f ? 0.22 : 0.26), 0.44, 0);
-      bx(sh, bareArms ? skin : top, 0.1, 0.3, 0.11, 0, -0.14, 0);
+      const upper = bx(sh, bareArms ? skin : top, 0.1, 0.3, 0.11, 0, -0.14, 0);
+      if (!bareArms) clothing(upper, 'top');
       sh.add(el); el.position.set(0, -0.29, 0);
-      bx(el, sleeves ? top : skin, 0.09, 0.26, 0.1, 0, -0.12, 0);
+      const lower = bx(el, sleeves ? top : skin, 0.09, 0.26, 0.1, 0, -0.12, 0);
+      if (sleeves && !bareTop) clothing(lower, 'top');
       bx(el, skin, 0.08, 0.08, 0.09, 0, -0.29, 0.0);
     }
     this.elR.add(this.hand); this.hand.position.set(0, -0.3, 0.05);
@@ -225,17 +270,20 @@ export class Character {
     for (const [hp, kn, sg] of [[this.hipL, this.knL, 1], [this.hipR, this.knR, -1]] as const) {
       this.hips.add(hp); hp.position.set(sg * 0.09, -0.04, 0);
       if (shortsLike) {
-        bx(hp, dress || L.bottom === 'skirt' ? skin : bot, 0.14, 0.2, 0.15, 0, -0.1, 0);
+        const thigh = bx(hp, dress || L.bottom === 'skirt' || (L.bottom === 'swim' && f) ? skin : bot, 0.14, 0.2, 0.15, 0, -0.1, 0);
+        if (!dress && L.bottom !== 'skirt' && L.bottom !== 'swim') clothing(thigh, 'bottom');
         bx(hp, skin, 0.12, 0.26, 0.13, 0, -0.32, 0);
-      } else bx(hp, bot, 0.14, 0.46, 0.15, 0, -0.22, 0);
+      } else clothing(bx(hp, bot, 0.14, 0.46, 0.15, 0, -0.22, 0), 'bottom');
       if (L.bottom === 'patched_jeans') bx(hp, '#94a3b8', 0.09, 0.11, 0.012, 0, -0.23, 0.08);
       if (L.bottom === 'workpants') bx(hp, '#57534e', 0.06, 0.13, 0.03, sg * 0.075, -0.18, 0);
       hp.add(kn); kn.position.set(0, -0.44, 0);
-      bx(kn, shortsLike ? skin : bot, 0.12, 0.42, 0.13, 0, -0.2, 0);
-      bx(kn, L.shoes, L.shoes === '@pinkslippers' ? 0.16 : 0.13, 0.08, 0.26, 0, -0.43, 0.05);
+      const shin = bx(kn, shortsLike ? skin : bot, 0.12, 0.42, 0.13, 0, -0.2, 0);
+      if (!shortsLike) clothing(shin, 'bottom');
+      bx(kn, L.shoes === '@barefoot' ? skin : L.shoes, L.shoes === '@pinkslippers' ? 0.16 : 0.13, 0.08, 0.26, 0, -0.43, 0.05);
       if (L.shoes === '@pinkslippers') bx(kn, '#fbcfe8', 0.14, 0.04, 0.12, 0, -0.38, 0.105);
     }
     for (const g of [this.hips, this.torso, this.head, this.shL, this.shR, this.elL, this.elR, this.hipL, this.hipR, this.knL, this.knR]) mergeChildren(g, [this.carryBox]);
+    this.applyWet();
     if (this.item !== 'none') this.setItem(this.item);
   }
   private buildHair() {

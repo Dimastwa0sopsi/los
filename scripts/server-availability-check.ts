@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { probeGameServer, SERVER_CHECK_INTERVAL, watchGameServer } from '../src/game/serverAvailability';
-import { NetClient } from '../src/game/net';
+import { getServerUrl, NetClient, ONLINE_URL } from '../src/game/net';
+import { MemoryStorage } from './memory-storage';
 
 type Message = { data: string };
 class Socket {
@@ -21,7 +22,7 @@ class Socket {
   close() { this.readyState = 3; this.closed = true; }
   send(data: string) { this.sent.push(JSON.parse(data)); }
 }
-Object.assign(globalThis, { WebSocket: Socket, window: globalThis });
+Object.assign(globalThis, { WebSocket: Socket, window: globalThis, localStorage: new MemoryStorage() });
 const latest = () => Socket.all[Socket.all.length - 1];
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 const response = (body: unknown, ok = true, content = 'application/json') => ({
@@ -68,6 +69,42 @@ async function probes() {
     await flush(); pending.abort(); resolveFetch(response({ server: 'los-gorod', maintenance: false }) as Response);
     assert.equal(await p, 'offline', 'запоздалый HTTP не отменяет abort');
   } finally { Socket.fail = false; globalThis.fetch = oldFetch; }
+}
+
+// Links printed by the production Colab cell must replace a stale saved address
+// both when switching to a temporary tunnel and when returning to the fixed one.
+async function productionLinks() {
+  const oldLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  const location = { search: '' };
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
+  try {
+    localStorage.clear();
+    localStorage.setItem('losgorod_server', 'wss://stale.invalid');
+    const temporary = 'wss://temporary.ngrok-free.dev';
+    location.search = '?srv=' + encodeURIComponent(temporary);
+    let result = probeGameServer(undefined, undefined, 40);
+    let socket = latest();
+    assert.equal(socket.url, temporary, 'ссылка Colab важнее старого сохранённого адреса');
+    socket.message({ type: 'hello', accounts: 1, maintenance: false });
+    assert.equal(await result, 'available');
+    assert.equal(localStorage.getItem('losgorod_server'), temporary);
+    location.search = '';
+    assert.equal(new NetClient('Tester').url, temporary, 'игровой клиент использует проверенный адрес');
+
+    location.search = '?srv=' + encodeURIComponent(ONLINE_URL);
+    result = probeGameServer(undefined, undefined, 40);
+    socket = latest();
+    assert.equal(socket.url, ONLINE_URL, 'ссылка постоянного домена заменяет временный адрес');
+    socket.message({ type: 'hello', accounts: 1, maintenance: false });
+    assert.equal(await result, 'available');
+    location.search = '';
+    assert.equal(getServerUrl(), ONLINE_URL);
+    assert.equal(new NetClient('Tester').url, ONLINE_URL);
+  } finally {
+    localStorage.clear();
+    if (oldLocation) Object.defineProperty(globalThis, 'location', oldLocation);
+    else delete (globalThis as any).location;
+  }
 }
 
 async function watcher() {
@@ -127,6 +164,6 @@ async function loginTimeout() {
 }
 
 (async () => {
-  await probes(); await watcher(); await loginTimeout();
-  console.log('✓ проверка сервера: hello, техработы, старый сервер, таймауты, отмена, 10 секунд и авторизация');
+  await probes(); await productionLinks(); await watcher(); await loginTimeout();
+  console.log('✓ проверка сервера: ссылка Colab, hello, техработы, старый сервер, таймауты, отмена, 10 секунд и авторизация');
 })().catch(e => { console.error(e); process.exitCode = 1; });

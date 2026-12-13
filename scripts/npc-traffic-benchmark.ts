@@ -23,9 +23,9 @@ const drivers=roads.slice(0,50).map((r,i)=>{
 const vehicles=drivers.map(x=>x.v);
 const pedestrians=drivers.slice(0,40).map(({v})=>({x:v.x+20,y:0,z:v.z+12}));
 const ctx:AICtx={L,vehicles,player:{x:1e6,z:1e6,inVehicle:null},pedestrians,lightState:()=> 'green',rand:()=>.5,col};
-function frames(iterations:number){const samples:number[]=[];let sum=0;for(let frame=0;frame<iterations;frame++){
+function frames(iterations:number,allowAllStopped=false){const samples:number[]=[];let sum=0;for(let frame=0;frame<iterations;frame++){
  const start=performance.now();for(const {v,ai} of drivers)sum+=ai.step(v,0,ctx).target;samples.push(performance.now()-start);
- }assert(Number.isFinite(sum)&&sum>0);return samples;}
+ }assert(Number.isFinite(sum)&&(allowAllStopped?sum>=0:sum>0));return samples;}
 frames(100);
 const samples=frames(500).sort((a,b)=>a-b);
 ctx.col=undefined;frames(100);const without=frames(500).sort((a,b)=>a-b);
@@ -34,9 +34,11 @@ console.log('  Только расчёт AIDriver.step в Node, без ренд�
 // Worst-case synthetic lane-changing workload; dt=0 keeps all 50 manoeuvres active.
 ctx.col=col;
 for(const {ai} of drivers){(ai as any).passingOffset=-2;(ai as any).passingT=2;}
-frames(100);
-const passing=frames(500).sort((a,b)=>a-b);
-console.log(`✓ синтетический замер: 50 одновременных перестроений, медиана ${passing[250].toFixed(3)} мс, p95 ${passing[475].toFixed(3)} мс на кадр`);
+// This deliberately crowded synthetic scene may make every driver brake once
+// the longer oncoming-traffic check is active. Zero is a valid speed target.
+frames(100,true);
+const passing=frames(500,true).sort((a,b)=>a-b);
+console.log(`✓ синтетический замер: 50 водителей в режиме перестроения (могут все тормозить), медиана ${passing[250].toFixed(3)} мс, p95 ${passing[475].toFixed(3)} мс на кадр`);
 // Close-range pursuit uses the direct-path wall check on each tick.
 for(const {v,ai} of drivers){ai.mode='chase';ai.chaseTarget=()=>({x:v.x+25*Math.sin(v.heading),z:v.z+25*Math.cos(v.heading)});}
 frames(100);const chase=frames(500).sort((a,b)=>a-b);

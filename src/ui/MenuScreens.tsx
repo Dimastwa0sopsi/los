@@ -1,6 +1,8 @@
+import { MobileIcon, type MobileIconName } from './MobileIcon';
 import { useState } from 'react';
 import menuBg from '../assets/menu.jpg';
-import { type Settings, defaultSettings, PAD_BUTTONS, PAD_DEFAULT, PAD_LABEL } from '../game/config';
+import { type Settings, defaultSettings } from '../game/config';
+import { PAD_BUTTONS, PAD_DEFAULT, PAD_LABEL } from '../game/mobileConfig';
 import { APP_BUILD, APP_BUILD_ID, APP_VERSION } from '../version';
 import { LATEST } from '../changelog';
 import { MicrophonePermission } from './MicrophonePermission';
@@ -81,9 +83,9 @@ export function HowTo({ onClose }: { onClose: () => void }) {
         </ul></section>
         <section><h3>📱 Управление на телефоне</h3><ul>
           <li>Левый джойстик-стрелки — движение и руль. Свайп по правой части экрана — камера, два пальца — зум.</li>
-          <li>Кнопки справа: прыжок, бег, удар 👊 и блок 🛡; с пистолетом — огонь 🔫, прицел 🎯 и перезарядка ⟳ (есть доводка прицела), действие (E) — оно же посадка в транспорт. Сверху: телефон, инвентарь, карта, настройки.</li>
+          <li>Справа рядом находятся атака и прыжок. Удерживайте 🛡 для блока; удерживайте 🔫, проведите пальцем к оружию и отпустите. Рядом — перезарядка ⟳.</li>
           <li>В транспорте: газ, тормоз, передачи ±, фары, автопилот, стант (мотоцикл), ↑/↓ для вертолёта.</li>
-          <li>Кнопка <b>🧱</b> — прижаться к стене, <b>🧎</b> — присесть, <b>⤒</b> — прыжок.</li>
+          <li>Два быстрых касания <b>⤒</b> — присесть без прыжка. Одиночное касание выполняет прыжок с небольшой задержкой; кнопку приседа также можно удерживать под водой.</li>
         </ul></section>
         <section><h3>🍔 Еда, вода, отдых</h3><p>Покупайте еду и напитки в магазинах (E у кассы), кафе, ларьках. Используйте их в инвентаре (I). Если сытость, жажда или бодрость падают до нуля — теряется здоровье. Потеря сознания — вы очнётесь у больницы, лечение платное. Спите на кровати дома — бодрость восстанавливается, время идёт быстрее. Дома продукты можно переложить в холодильник и есть оттуда — даже лёжа (I).</p></section>
         <section><h3>🏠 Жильё и машины</h3><p>Квартиры продаются в подъездах многоэтажек (подойдите к двери квартиры и нажмите E) и стали дешевле: эконом-студия от $12 500, средняя от $32 000, люкс от $88 000. Эконом — студия, средний — спальня и кухня-гостиная, люкс — несколько комнат. Частные дома в городе — от $95 000, деревенские — $6 000–14 000 (у двери дома). Новые машины и вертолёт ($100 000) — в автосалоне, б/у — на авторынке. Тюнинг и ремонт — подъезжайте к автосервису.</p></section>
@@ -167,18 +169,18 @@ export function SettingsPanel({ value, onChange, onClose, inGame, onResetSave, o
         <label>Подсказки в игре</label><Seg k="hints" opts={[['short', 'Коротко'], ['off', 'Выключены']]} />
         <label>Кнопки справа на телефоне</label>
         <Seg k="padStyle" opts={[['arc', 'Дугой'], ['grid', 'Сеткой 2×2']]} />
-        <p className="text-xs opacity-70">Нажмите кнопку, чтобы поставить её на панель или убрать. Всё, что не влезло, лежит под «⋯» прямо в игре.</p>
+        <p className="text-xs opacity-70">Атака, прыжок, блок, выбор оружия и перезарядка закреплены. Остальные кнопки можно перенести на панель или в «⋯».</p>
         <div className="lg-pad-grid">
           {PAD_BUTTONS.filter((b) => b.group === 'foot').map((b) => {
             const on = (s.padFoot ?? PAD_DEFAULT.foot).includes(b.id);
-            return <button key={b.id} className={`lg-chip ${on ? 'on' : ''}`} onClick={() => set('padFoot', on ? (s.padFoot ?? PAD_DEFAULT.foot).filter((x) => x !== b.id) : [...(s.padFoot ?? PAD_DEFAULT.foot), b.id])}><span>{b.ico}</span>{PAD_LABEL[b.id] ?? b.id}</button>;
+            return <button key={b.id} className={`lg-chip ${on ? 'on' : ''}`} onClick={() => set('padFoot', on ? (s.padFoot ?? PAD_DEFAULT.foot).filter((x) => x !== b.id) : [...(s.padFoot ?? PAD_DEFAULT.foot), b.id])}><MobileIcon name={b.id as MobileIconName} />{PAD_LABEL[b.id] ?? b.id}</button>;
           })}
         </div>
         <label>В машине на телефоне</label>
         <div className="lg-pad-grid">
           {PAD_BUTTONS.filter((b) => b.group === 'drive' && b.id !== 'handbrake' && b.id !== 'exit').map((b) => {
             const on = (s.padDrive ?? PAD_DEFAULT.drive).includes(b.id);
-            return <button key={b.id} className={`lg-chip ${on ? 'on' : ''}`} onClick={() => set('padDrive', on ? (s.padDrive ?? PAD_DEFAULT.drive).filter((x) => x !== b.id) : [...(s.padDrive ?? PAD_DEFAULT.drive), b.id])}><span>{b.ico}</span>{PAD_LABEL[b.id] ?? b.id}</button>;
+            return <button key={b.id} className={`lg-chip ${on ? 'on' : ''}`} onClick={() => set('padDrive', on ? (s.padDrive ?? PAD_DEFAULT.drive).filter((x) => x !== b.id) : [...(s.padDrive ?? PAD_DEFAULT.drive), b.id])}><MobileIcon name={b.id as MobileIconName} />{PAD_LABEL[b.id] ?? b.id}</button>;
           })}
         </div>
         <p className="text-xs opacity-70">Всё обучение — в «Как играть?» (F1) и в меню «☰» на телефоне.</p>

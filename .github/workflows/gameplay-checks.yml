@@ -21,7 +21,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check:mobile-controls
+      - run: npm run check:mobile-browser
       - run: npm run check:offline-walk
+      - run: npm run check:server-availability
       - run: npm run check:admin
       - run: npm run check:chat-keyboard
       - run: npm run check:buybiz-command
@@ -37,6 +39,7 @@ jobs:
       - run: npm run check:business-catalogue
       - run: npm run check:game-actions
       - run: npm run check:npc-intersection-safety
+      - run: npm run check:npc-junction-gridlock
       - run: npm run check:npc-turning
       - run: npm run check:npc-braking
       - run: npm run check:npc-heavy-traffic
@@ -52,10 +55,43 @@ jobs:
       - run: npm run check:dispatch-lifecycle
       - run: npm run check:dispatch-spawn-safety
       - run: npm run check:npc-avoidance
+      - run: npm run check:npc-passing-traffic
       - run: npm run check:npc-level-avoidance
       - run: npm run check:npc
       - run: npx tsc --noEmit
       - run: npm run build
+
+  world-and-economy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:account-network
+      - run: npm run check:admin-browser
+      - run: npm run check:money-sync
+      - run: npm run check:ads-server
+      - run: npm run check:bank
+      - run: npm run check:notices
+      - run: npm run check:interiors
+      - run: npm run check:apartment-door
+      - run: npm run check:cityhall
+      - run: npm run check:beach
+      - run: npm run check:beach-sports-browser
+      - run: npm run check:beach-dynamic
+      - run: npm run check:beach-dynamic-browser
+      - run: npm run check:beach-network
+      - run: npm run check:beach-multiplayer-browser
+      - run: npm run check:world
+      - run: npm run check:mesh
+      - run: npm run check:roof-signs
+      - run: npm run check:police-server-world-lab
+      - run: npm run check:police-world-archive-lab
+      - run: npm run check:police-transport-replan-lab
 
   colab-node20:
     runs-on: ubuntu-latest
@@ -68,4 +104,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check:admin
+      - run: npm run check:colab-production
       - run: npm run check:offline-walk-server
+      - run: npm run check:bank
+      - run: npm run check:notices

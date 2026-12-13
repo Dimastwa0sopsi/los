@@ -1,6 +1,7 @@
 import './domstub';
 import {strict as assert} from 'node:assert';
 import {NetClient} from '../src/game/net';
+import {MemoryStorage} from './memory-storage';
 class FakeSocket {
  static OPEN=1;static all:FakeSocket[]=[];
  readyState=0;onopen:(()=>void)|null=null;onclose:(()=>void)|null=null;onmessage:((e:{data:string})=>void)|null=null;onerror:(()=>void)|null=null;sent:any[]=[];
@@ -11,6 +12,7 @@ class FakeSocket {
  message(data:any){this.onmessage?.({data:JSON.stringify(data)});}
 }
 (globalThis as any).WebSocket=FakeSocket;(globalThis as any).window=globalThis;
+(globalThis as any).localStorage=new MemoryStorage();
 const client=new NetClient('Tester','m','ws://test',{mode:'login',password:'test-password-123'});
 let logins=0;client.onLogin=()=>{logins++;};client.connect();const old=FakeSocket.all[0];
 client.retryLogin();const active=FakeSocket.all[1];
