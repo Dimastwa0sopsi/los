@@ -33,7 +33,7 @@ jobs:
       - run: npm run check:kiosk-income
       - run: npm run check:kiosk-save
       - run: npm run check:kiosk-stock-solo
-      - run: npm run check:kiosk-browser
+      - run: node scripts/ci-run-annotated.cjs check:kiosk-browser
       - run: npm run check:parked-visual-priority
       - run: npm run check:parked-vehicle-server
       - run: npm run check:offline-vehicles
@@ -120,7 +120,7 @@ jobs:
       - run: npm run check:courier-legacy
       - run: npm run check:player-courier-lab-network
       - run: npm run check:item-catalogue
-      - run: npm run check:courier-browser
+      - run: node scripts/ci-run-annotated.cjs check:courier-browser
       - run: npm run check:scooter-update
       - run: npm run check:scooter-battery
       - run: npm run check:beach-clothes
