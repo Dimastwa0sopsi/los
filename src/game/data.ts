@@ -158,7 +158,7 @@ export interface VSpec {
   id: string; name: string; body: BodyKind; len: number; wid: number; hei: number;
   maxSpeed: number; accel: number; price: number; autopilot?: boolean; old?: boolean; ev?: boolean;
   service?: 'police' | 'taxi' | 'ambulance'; colors: string[]; forSale?: 'dealer' | 'market' | 'none' | 'scooter'; year?: number;
-  variant?: 'box' | 'nose' | 'tank' | 'flat' | 'reefer'; sc?: { r: number; deck: number; seat?: boolean; dual?: boolean; susp?: boolean; premium?: boolean };
+  variant?: 'box' | 'nose' | 'tank' | 'flat' | 'reefer'; sc?: { r: number; deck: number; seat?: boolean; dual?: boolean; susp?: boolean; premium?: boolean; frontDrive?: boolean; deckWidth?: number; handleHeight?: number; style?: 'compact' | 'urban' | 'sport' | 'utility' | 'dualtron' | 'beast' };
   /** стиль мотоцикла: дорожник / спортбайк / круизер / эндуро */
   moto?: 'naked' | 'sport' | 'cruiser' | 'enduro';
   /** стант (вилли/стоппи на X) доступен любому кузову — промо-машины */
@@ -252,27 +252,39 @@ type SRow = [string, string, number, number, number, number, number, boolean?, b
 // id, название, км/ч, разгон, цена, радиус колеса, длина деки, сиденье, двойная стойка, подвеска, цвета
 const SCOOTERS: SRow[] = [
   ['s_m365', 'Сяо M365', 25, 2.6, 450, 0.11, 1.08], ['s_m365pro', 'Сяо M365 Pro', 25, 3.0, 620, 0.11, 1.1], ['s_pro2', 'Сяо Pro 2', 25, 3.1, 700, 0.11, 1.12], ['s_1s', 'Сяо 1S', 25, 2.8, 520, 0.11, 1.08],
-  ['s_ess', 'Сяо Essential', 20, 2.4, 380, 0.1, 1.05], ['s_ultra4', 'Сяо Ultra 4', 25, 3.4, 980, 0.13, 1.2, false, false, true], ['nb_max', 'Найн Max G30', 30, 3.2, 850, 0.13, 1.18],
+  ['s_ess', 'Сяо Essential · передний привод', 18, 2.4, 380, 0.085, 0.82], ['s_ultra4', 'Сяо Ultra 4', 25, 3.4, 980, 0.13, 1.2, false, false, true], ['nb_max', 'Найн Max G30', 30, 3.2, 850, 0.13, 1.18],
   ['k_s1', 'Кугу S1', 30, 3.2, 480, 0.11, 1.1, false, false, true], ['k_s1pro', 'Кугу S1 Pro', 30, 3.4, 560, 0.11, 1.12, false, false, true], ['k_s3', 'Кугу S3', 35, 3.6, 640, 0.11, 1.12, false, false, true],
   ['k_s3pro', 'Кугу S3 Pro', 35, 3.8, 720, 0.12, 1.14, false, false, true], ['k_m4', 'Кугу M4 (сиденье)', 45, 3.8, 1100, 0.14, 1.25, true, false, true], ['k_m4pro', 'Кугу M4 Pro (сиденье)', 50, 4.2, 1350, 0.14, 1.28, true, false, true],
   ['k_c1', 'Кугу C1', 40, 3.6, 900, 0.13, 1.2, true, false, true], ['k_g1', 'Кугу G1', 50, 4.4, 1450, 0.14, 1.3, false, false, true], ['k_g2pro', 'Кугу G2 Pro', 50, 4.8, 1600, 0.14, 1.32, false, false, true],
   ['k_gmax', 'Кугу G-Max', 55, 5.2, 1900, 0.15, 1.34, false, false, true], ['k_gbooster', 'Кугу G-Booster', 55, 6.0, 2200, 0.15, 1.36, false, true, true],
   ['x1', 'X1 Dual', 60, 6.8, 2900, 0.15, 1.38, false, true, true, ['#111827', '#ea580c']], ['maxspeed', 'Max Speed 80', 80, 8.5, 4500, 0.16, 1.42, false, true, true, ['#dc2626', '#111827']],
 ];
-for (const [id, name, kmh, accel, price, r, deck, seat, dual, susp, colors] of SCOOTERS) VEHICLES[id] = { id, name, body: 'scooter', len: deck + 0.25, wid: 0.55, hei: 1.15, maxSpeed: kmh / 3.6, accel, price, ev: true, colors: colors ?? ['#1f2937', '#e5e7eb', '#16a34a', '#2563eb'], forSale: 'scooter', sc: { r, deck, seat, dual, susp } };
+for (const [index, [id, name, kmh, accel, price, r, deck, seat, dual, susp, colors]] of SCOOTERS.entries()) {
+  const compact=id==='s_ess', utility=!!seat, sport=id.startsWith('k_g') || id==='x1' || id==='maxspeed';
+  const style: NonNullable<VSpec['sc']>['style']=compact ? 'compact' : utility ? 'utility' : sport ? 'sport' : 'urban';
+  const deckWidth=compact ? .18 : (sport ? .30 : utility ? .27 : .22)+(index%3)*.012;
+  const handleHeight=compact ? .92 : (sport ? 1.24 : utility ? 1.16 : 1.1)+(index%4)*.025;
+  VEHICLES[id] = { id, name, body:'scooter', len:deck+.25, wid:compact ? .40 : sport ? .70 : .55, hei:handleHeight+.07,
+    maxSpeed:kmh/3.6, accel, price, ev:true, colors:colors ?? ['#1f2937','#e5e7eb','#16a34a','#2563eb'], forSale:'scooter',
+    sc:{r,deck,seat,dual,susp,frontDrive:compact,deckWidth,handleHeight,style} };
+}
 // Игровые характеристики, не обещание скоростей реальных моделей.
 for (const [id, name, kmh, accel, price, r, deck] of [
   ['dualtron_mini', 'Dualtron Mini', 65, 6.5, 7500, 0.15, 1.28],
   ['dualtron_victor', 'Dualtron Victor', 100, 9.5, 14500, 0.165, 1.38],
   ['dualtron_thunder', 'Dualtron Thunder', 140, 13, 28000, 0.18, 1.48],
-  ['dualtron_x200', 'Dualtron X 200 · игровая версия', 200, 18, 65000, 0.195, 1.55],
+  ['dualtron_x200', 'Dualtron X 200 · игровая версия', 200, 18, 65000, 0.235, 1.72],
 ] as [string, string, number, number, number, number, number][]) {
-  VEHICLES[id] = { id, name, body: 'scooter', len: deck + 0.32, wid: 0.72, hei: 1.25,
+  const beast=id==='dualtron_x200', thunder=id==='dualtron_thunder', victor=id==='dualtron_victor';
+  const deckWidth=beast ? .48 : thunder ? .38 : victor ? .33 : .28;
+  const handleHeight=beast ? 1.52 : thunder ? 1.33 : victor ? 1.24 : 1.14;
+  VEHICLES[id] = { id, name, body: 'scooter', len: deck + 0.32, wid: beast ? .99 : thunder ? .80 : .72, hei: handleHeight+.08,
     maxSpeed: kmh / 3.6, accel, price, ev: true, colors: ['#111827', '#20232b', '#991b1b', '#1e3a8a'],
-    forSale: 'scooter', sc: { r, deck, dual: true, susp: true, premium: true } };
+    forSale: 'scooter', sc: { r, deck, dual: true, susp: true, premium: true, deckWidth, handleHeight, style:beast ? 'beast' : 'dualtron' } };
 }
-export const TRAFFIC_TYPES = ['volga', 'lada', 'pchelka', 'kolibri', 'taiga', 'bizon', 'gazelka', 'volta', 'drakon', 'fenghuang', 'taxi', 'titan', 'bus', 'strizh', 'police', 'semi', ...MORE.map((r) => r[0]).filter((id) => VEHICLES[id].price < 150000), 'dalnoboy', 'severyanin', 'titanxl', 'refr'];
-export const TRAFFIC_WEIGHTS = [5, 5, 5, 4, 3, 3, 2, 2, 2, 2, 3, 2, 2, 2, 0.6, 1, ...MORE.filter((r) => VEHICLES[r[0]].price < 150000).map(() => 0.9), 0.5, 0.5, 0.5, 0.5];
+// Buses remain purchasable personal vehicles, but no longer spawn as NPC traffic.
+export const TRAFFIC_TYPES = ['volga', 'lada', 'pchelka', 'kolibri', 'taiga', 'bizon', 'gazelka', 'volta', 'drakon', 'fenghuang', 'taxi', 'titan', 'strizh', 'police', 'semi', ...MORE.map((r) => r[0]).filter((id) => VEHICLES[id].price < 150000), 'dalnoboy', 'severyanin', 'titanxl', 'refr'];
+export const TRAFFIC_WEIGHTS = [5, 5, 5, 4, 3, 3, 2, 2, 2, 2, 3, 2, 2, 0.6, 1, ...MORE.filter((r) => VEHICLES[r[0]].price < 150000).map(() => 0.9), 0.5, 0.5, 0.5, 0.5];
 
 export function hasSubwooferTrunk(body:BodyKind, variant?: VSpec['variant']):boolean { return ['sedan','hatch','suv','pickup','sport','van'].includes(body) || ((body === 'truck' || body === 'semi') && variant !== 'tank' && variant !== 'flat'); }
 
@@ -507,8 +519,12 @@ export const KIOSK_TYPES = [
   { name: 'Фрукты', items: ['apple', 'banana', 'juice'], price: 10000, income: 80, color: '#16a34a' },
   { name: 'Хот-доги', items: ['sausage', 'cola', 'chips'], price: 22000, income: 175, color: '#dc2626' },
 ];
-export const KIOSK_PERIOD = 60; // секунд реального времени между начислениями
-export const KIOSK_MAX_PERIODS = 120;
+// `income` above is the legacy per-minute rate, retained to settle existing
+// kiosks once on upgrade. New income is fixed and independent of stock.
+export const KIOSK_HOURLY_INCOME = 70;
+export const KIOSK_PERIOD = 3600; // секунд реального времени
+export const KIOSK_LEGACY_PERIOD = 60;
+export const KIOSK_LEGACY_MAX_PERIODS = 120;
 
 export const VILLAGE_NAMES = ['Сосновка'];
 export const SELLER_NAMES = ['Гиви', 'Пётр Палыч', 'Арсен', 'Толик', 'Марина', 'Ринат', 'Семёныч', 'Оксана'];

@@ -22,5 +22,7 @@ assert.equal(hand({tr:[],th:'a'}).th,undefined);
 assert.deepEqual(hand({camp:{x:12,y:0,z:1300,a:1,secret:'x'},fl:1}).camp,{x:12,y:0,z:1300,a:1});assert.equal(hand({camp:{x:99999,y:0,z:1,a:0},fl:2}).camp,null);assert.equal(hand({fl:2}).fl,undefined);
 for(const wet of [0,1,2,3])assert.equal(hand({wet}).wet,wet);
 for(const wet of [-1,4,1.5,'3',null,{},[]])assert.equal(hand({wet}).wet,undefined);
+for(const cb of ['yandostavka','raketa','volnah'])assert.equal(hand({cb}).cb,cb);
+for(const cb of ['constructor','__proto__','yellow','RAKETA','',null,0,{},[]])assert.equal(hand({cb}).cb,undefined);
 assert.equal(cleanVehicleStateMessage('§LGN{}'),'§LGN{}');assert.equal(cleanVehicleStateMessage('§LG{broken'),'§LG{broken');
 console.log('✓ фильтр надписей в серверном relay');

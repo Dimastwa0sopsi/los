@@ -120,11 +120,7 @@ try {
     console.log(`   ${v.name}: ${cnt} домов, улица ${Math.round(Math.hypot(v.ex - v.sx, v.ez - v.sz))} м + ответвления`);
     if (cnt < 8) throw new Error(`село ${v.name} слишком маленькое`);
   }
-  // автобусная сеть: 3 маршрута, остановки на тротуарах
-  console.log(`  автобус: маршрутов ${L.busRoutes.length}, остановок ${L.busStops.length}, автопарк (${Math.round(L.busDepot.x)}, ${Math.round(L.busDepot.z)})`);
-  if (L.busRoutes.length !== 3) throw new Error('должно быть три автобусных маршрута');
-  const stopsProps = L.props.filter((p) => p.t === 'busstop').length;
-  if (stopsProps !== L.busStops.length) throw new Error('остановки нарисованы не все');
+  if (L.props.some(p => String(p.t) === 'busstop' || (p.t === 'vsign' && (p.c ?? '').startsWith('Автобус')))) throw new Error('в городе осталась автобусная остановка');
   // городские услуги: мойка, шиномонтаж, паркомат, автомат, ломбард, доставка, садок, стоянка, запчасти, зарядка
   const svc = ['washbay', 'tirestack', 'parkmeter', 'slot', 'pawnshop', 'foodbox', 'fishkeeper', 'impound', 'partsshop', 'evcharger'] as const;
   const svcCount = Object.fromEntries(svc.map((t) => [t, L.props.filter((p) => p.t === t).length]));
@@ -152,7 +148,6 @@ try {
   const tops = L.buildings.filter((b) => b.kind !== 'factory' && b.kind !== 'warehouse').sort((a, b) => b.h - a.h);
   if (!flag || !tops.length || flag.h < tops[0].h) throw new Error('пасхалка-флаг не на самом высоком доме');
   console.log(`  пасхалка: флаг на «${tops[0].name}» (${tops[0].h.toFixed(0)} м, квартал ${Math.round(tops[0].x)},${Math.round(tops[0].z)})`);
-  if (L.busStops.length < 15) throw new Error('слишком мало автобусных остановок');
   // дороги: не должно быть двух полотен на одной линии (мерцание «две дороги на одной»)
   {
     const seen = new Set<string>(); let dup = 0;

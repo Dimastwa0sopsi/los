@@ -36,6 +36,9 @@ const { createAdsStore, AD_TTL } = require('./ads.cjs');
 const { createNoticeStore, validBoard } = require('./notices.cjs');
 const { createAccountStore, normalizeLogin } = require('./account-store.cjs');
 const { createBankStore } = require('./bank-store.cjs');
+// The optional player-delivery lab is loaded only when explicitly enabled.
+// A disabled lab must not add a startup dependency to the existing server.
+let CourierError = class extends Error { constructor(message) { super(message); this.code='courier_conflict'; } };
 const { readKioskOwners } = require('./business-owners.cjs');
 const { createRadioRegistry } = require('./radio-sync.cjs');
 const { hamsterSpawn } = require('./hamster-spawn.cjs');
@@ -515,6 +518,17 @@ const ITEMS = [
   ['fish_big', 'Щука', '🐠', 10, 'fish'],
 ];
 const ITEM_BY_ID = new Map(ITEMS.map(([id, name, icon, price, g]) => [id, { id, name, icon, price, g }]));
+// Player-to-player delivery is unfinished; the normal NPC courier work and
+// previously paid timed deliveries do not depend on this experimental ledger.
+// Never advertise or initialize it on the production database by default.
+let courier=null;
+if (process.env.LOS_EXPERIMENTAL_PLAYER_COURIER === '1') {
+  try {
+    const lab=require('./courier-store.cjs');
+    CourierError=lab.CourierError;
+    courier=lab.createCourierStore(db,new Map([...ITEM_BY_ID].map(([id,item])=>[id,item.price])));
+  } catch(e) { console.error('[courier] experimental deliveries disabled:',e.message); }
+}
 /** кнопки вкладки «🎁 Предметы»: id, группа, подпись, нужен ли игрок/предмет */
 const ITEM_ACTIONS = [
   { id: 'item_give', g: 'give', t: '🎁 Выдать выбранному', need: true, item: true },
@@ -1446,7 +1460,7 @@ wss.on('connection', (ws) => {
       console.log(`[login] ${row.name} вошёл (онлайн: ${active.size})`);
       let hamsterSnapshot=null;
       try { hamsterSnapshot=hamsterWorld?.snapshot() ?? null; } catch (e) { console.error('[hamster] state unavailable:',e.message); }
-      send(ws, { type: 'login_success', hamster: hamsterSpawn(), hamsterWorld: hamsterSnapshot, accountState: account.state, accountRevision: account.revision, accountSaveId: account.saveId, cashEpoch: row.cash_epoch, caps: { state: 1, peds: 1, adm: 1, relay: 1, accounts: 1, saveIds: 1, cashEpoch: 1, bank: bank ? 1 : 0, notices: notices ? 1 : 0, noticeIds: notices ? 1 : 0, voice: 1, radio: 1, fullPlayers: 1, offlineVehicles: offlineVehicles ? 1 : 0, hamsterWorld: hamsterSnapshot ? 1 : 0 }, player: {
+      send(ws, { type: 'login_success', hamster: hamsterSpawn(), hamsterWorld: hamsterSnapshot, accountState: account.state, accountRevision: account.revision, accountSaveId: account.saveId, cashEpoch: row.cash_epoch, caps: { state: 1, peds: 1, adm: 1, relay: 1, accounts: 1, saveIds: 1, cashEpoch: 1, bank: bank ? 1 : 0, courier: courier ? 1 : 0, notices: notices ? 1 : 0, noticeIds: notices ? 1 : 0, voice: 1, radio: 1, fullPlayers: 1, offlineVehicles: offlineVehicles ? 1 : 0, hamsterWorld: hamsterSnapshot ? 1 : 0 }, player: {
         id: row.id, name: row.name, gender: row.gender, money: row.money,
         x: row.pos_x, z: row.pos_z, rot: row.pos_rot, number: row.car_number, carNumber: row.car_number,
       } });
@@ -1581,10 +1595,36 @@ wss.on('connection', (ws) => {
       catch(e) { console.error('[bank] recovery:',e.message); return send(ws,{type:'bank_recovery',ok:false,error:'storage',requestId:m.request?.requestId}); }
     }
 
+    // These positions are recently reported by clients, not an authoritative
+    // physics simulation. The ledger nevertheless requires two distinct live
+    // authenticated players in the same location for a handoff.
+    if (m.type === 'courier_list') {
+      try { return send(ws,{type:'courier_list',...(courier ? courier.list(account.login) : {ok:false,error:'unavailable'}),revision:accounts.read(account.login).revision}); }
+      catch(e) { console.error('[courier] list:',e.message); return send(ws,{type:'courier_list',ok:false,error:'storage'}); }
+    }
+    if (['courier_claim','courier_pickup','courier_deliver','courier_cancel'].includes(m.type)) {
+      const action=m.type.slice(8), id=typeof m.id==='string' ? m.id : '';
+      if (!courier) return send(ws,{type:'courier_result',action,orderId:id,ok:false,error:'unavailable'});
+      const fresh = p => p && Date.now()-p.at<=5000 && p.at<=Date.now() && !p.v && !p.r;
+      try {
+        let result;
+        if (action==='claim') result=courier.claim(account.login,id);
+        else if (action==='cancel') result=courier.cancel(account.login,id);
+        else if (action==='pickup') result=courier.pickup(account.login,id,from=>fresh(ws.courierPos) && ws.courierPos.i===`${from}::`);
+        else result=courier.deliver(account.login,id,buyer=>{
+          const other=onlineByName(buyer)?.ws, a=ws.courierPos, b=other?.courierPos;
+          return !!other && other!==ws && fresh(a) && fresh(b) && a.i===b.i && Math.abs(a.y-b.y)<=1.5 && Math.hypot(a.x-b.x,a.z-b.z)<=3.2;
+        });
+        send(ws,{type:'courier_result',action,orderId:id,...result});
+        return send(ws,{type:'courier_list',...courier.list(account.login),revision:accounts.read(account.login).revision});
+      } catch(e) { console.error('[courier] action:',e.message); return send(ws,{type:'courier_result',action,orderId:id,ok:false,error:'storage'}); }
+    }
+
     if (m.type === 'account_save') {
       const value = Number(m.state?.money);
       if (!Number.isFinite(value)) return send(ws, { type: 'account_saved', ok: false, error: 'invalid', saveId: m.saveId });
-      const result = db.transaction(() => {
+      let result;
+      try { result = db.transaction(() => {
         const current = accounts.read(account.login);
         // The old revision may be a replay of an already acknowledged save;
         // accounts.save verifies the exact ID and snapshot without writing.
@@ -1599,9 +1639,23 @@ wss.on('connection', (ws) => {
         if (!live || !Number.isSafeInteger(epoch) || epoch < 0) return {ok:false,error:'invalid'};
         if (epoch !== live.cash_epoch) return {ok:false,error:'cash_changed',cashEpoch:live.cash_epoch,money:live.money};
         const r = accounts.save(account.login, m.state, m.revision, m.saveId);
-        if (r.ok && !r.replay) q.money.run(money(value), row.name);
+        if (r.ok && !r.replay) {
+          // The paid purchase / assignment and account revision commit or
+          // roll back together. No other player's live snapshot is overwritten.
+          if (courier) courier.applySnapshot(account.login,row.name,current.state,m.state);
+          else {
+            const hasOrders=s => (Array.isArray(s?.svc?.deliveries) && s.svc.deliveries.some(o=>o?.online)) || (Array.isArray(s?.courier?.orders) && s.courier.orders.some(o=>o?.online));
+            if (hasOrders(current.state) || hasOrders(m.state)) throw new CourierError('courier store unavailable');
+          }
+          q.money.run(money(value), row.name);
+        }
         return r;
-      })();
+      })(); } catch(e) {
+        if (e instanceof CourierError) {
+          console.error('[courier] account snapshot refused:',e.message);
+          result={ok:false,error:e.code};
+        } else throw e;
+      }
       if (result.ok) {
         if (!result.replay) row.money = money(value);
         account.revision = result.revision; kioskOwnersCache = null;
@@ -1650,6 +1704,16 @@ wss.on('connection', (ws) => {
       const proto = raw.charAt(0) === '§';
       const text = cleanVehicleStateMessage(raw.slice(0, proto ? 20000 : 200));
       if (!text) return;
+      if (text.startsWith('§LG{')) {
+        try {
+          const p=JSON.parse(text.slice(3));
+          if ([p.x,p.y,p.z].every(v=>typeof v==='number' && Number.isFinite(v) && Math.abs(v)<=20000)
+            && typeof p.i==='string' && p.i.length<=40 && typeof p.v==='string' && p.v.length<=48
+            && (p.r===undefined || Number.isSafeInteger(p.r)))
+            ws.courierPos={x:p.x,y:p.y,z:p.z,i:p.i,v:p.v,r:p.r,at:Date.now()};
+          else ws.courierPos=null;
+        } catch { ws.courierPos=null; }
+      }
       let dm = null;
       if (text.startsWith('§LGE')) { try { const event = JSON.parse(text.slice(4)); if (event.e === 'dm') dm = String(event.text || ''); } catch { /* невалидное событие игнорируется получателем */ } }
       const spoken = !proto || text.startsWith('§LGM') || text.startsWith('§LGS') || dm !== null;

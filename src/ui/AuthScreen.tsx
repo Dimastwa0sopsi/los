@@ -54,8 +54,6 @@ export function AuthScreen({ onLaunch, busy = false }: { onLaunch: (l: JoinLaunc
             <button className="lg-btn auth-solo" onClick={() => play('solo')} disabled={busy}>
               🎮 Одиночная игра
             </button>
-            <p className="auth-mode-note">Без сервера · прогресс сохраняется в этом браузере</p>
-            <p className="auth-mode-note">Офлайн-прогулка доступна, когда сервер недоступен</p>
           </div>
         </div>
       </div>

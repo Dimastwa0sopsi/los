@@ -32,7 +32,7 @@ const inputTest = (key: string, keys: string[], inVehicle = false, mobile = fals
   const h = Object.create(Game.prototype) as any;
   let enter = 0, action = 0, exit = 0;
   h.input = { down: () => false, vDown: () => false, pressed: (k: string) => !mobile && k === key, vPressed: (k: string) => mobile && k === 'interact', lookDX: 0, lookDY: 0, zoomDelta: 0 };
-  h.settings = { sensitivity: 1 }; h.mobile = false; h.camMode = false; h.rideRemote = null; h.inVeh = inVehicle ? { isHeli: false } : null; h.passenger = true; h.lastLook = 0;
+  h.state = {}; h.settings = { sensitivity: 1 }; h.mobile = false; h.camMode = false; h.rideRemote = null; h.inVeh = inVehicle ? { isHeli: false } : null; h.passenger = true; h.lastLook = 0;
   h.prompt = { keys, act: () => action++ }; h.tryEnterVehicle = () => enter++; h.exitVehicle = () => exit++;
   h.handleInput(0.1);
   return { enter, action, exit };
@@ -47,7 +47,7 @@ r = inputTest('', ['F'], false, true); test('контекстная кнопка
   const h = Object.create(Game.prototype) as any;
   let selection: any = null, called = '';
   h.input = { down: () => false, vDown: () => false, pressed: (k: string) => k === K.interact, vPressed: () => false, lookDX: 0, lookDY: 0, zoomDelta: 0 };
-  h.settings = { sensitivity: 1 }; h.mobile = false; h.camMode = false; h.rideRemote = null; h.inVeh = null; h.lastLook = 0;
+  h.state = {}; h.settings = { sensitivity: 1 }; h.mobile = false; h.camMode = false; h.rideRemote = null; h.inVeh = null; h.lastLook = 0;
   h.prompt = { text: 'E — войти · L — запереть', keys: ['E', 'L'], act: () => { called = 'enter'; }, l: () => { called = 'lock'; } };
   h.openPanel = (p: any) => { selection = p; };
   h.handleInput(0.1);

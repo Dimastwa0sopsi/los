@@ -1,4 +1,4 @@
-import { visibleRoadIntervals } from './roadSurface';
+import { beachParkingTurn, beachParkingTurnTrim, beachParkingTurnMarkings, visibleRoadIntervals } from './roadSurface';
 import { crosswalksForEdge } from './roadMarkings';
 import { generateSpeedCameras } from './speedCameras';
 // Построение 3D-мира из раскладки: чанки, объединённая геометрия, инстансы
@@ -263,6 +263,7 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   // ---------- дороги ----------
   progress(0.18, 'Дороги и разметка');
   const isCity = (id: number) => L.nodes[id].gi !== undefined;
+  const beachTurn = beachParkingTurn(L);
   // у каждого узла — направления и полуширины асфальтовых дорог: по ним подрезаем просёлки,
   // чтобы земля не залезала на асфальт (в Сосновке был «пятак» грунта посреди улицы)
   const pavedAt = new Map<number, { dx: number; dz: number; half: number }[]>();
@@ -294,6 +295,9 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
     }
     if (isCity(e.a)) { ax += ux * ROAD_W / 2; az += uz * ROAD_W / 2; }
     if (isCity(e.b)) { bx -= ux * ROAD_W / 2; bz -= uz * ROAD_W / 2; }
+    const [beachStart, beachEnd] = beachParkingTurnTrim(e, beachTurn);
+    ax += ux * beachStart; az += uz * beachStart;
+    bx -= ux * beachEnd; bz -= uz * beachEnd;
     // три дизайна городского полотна: чередуются по кварталам, чтобы асфальт не был одинаковым
     const baseKey = e.kind === 'dirt' ? 'road:road_dirt'
       : e.kind === 'highway' ? 'road:road_highway6'
@@ -327,6 +331,14 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   for (const n of L.nodes) {
     if (n.dead || !L.adj[n.id]?.length) continue;      // узлы-сироты после чистки дублей: дорог нет
     const deg = L.adj[n.id].length;
+    if (n.id === beachTurn?.node) {
+      // One surface joins the two trimmed strips, instead of two coplanar
+      // textured roads with a circular decal over them (z-fighting).
+      const turnBatch = B(n.x, n.z);
+      turnBatch.add('road:patch', T.plane, M(n.x, 0.03, n.z, 0, beachTurn.width, beachTurn.width, 1, -Math.PI / 2), 12);
+      for (const marking of beachParkingTurnMarkings(beachTurn)) flat4(turnBatch, marking.key, marking.points, 0.04);
+      continue;
+    }
     if (n.gi !== undefined) B(n.x, n.z).add('road:patch', T.plane, M(n.x, 0.035, n.z, 0, ROAD_W, ROAD_W, 1, -Math.PI / 2), 12);
     else if (deg !== 2 || true) {
       const adjoining = L.adj[n.id].map(a => L.edges[a.e]);
@@ -475,9 +487,6 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   // Новая АЗС на месте бывшей станции; узкий боковой въезд с дороги.
   B(-63, 509).add('tex:asphalt', T.plane, M(-63, 0.14, 509, 0, 48, 36, 1, -Math.PI / 2), 6);
   B(-42, 491).add('tex:asphalt', T.plane, M(-42, 0.145, 491, 0, 8, 12, 1, -Math.PI / 2), 4);
-  // Небольшая площадка для рабочего автобуса напротив АЗС.
-  B(-78, 447).add('tex:asphalt', T.plane, M(-78, 0.14, 447, 0, 22, 18, 1, -Math.PI / 2), 5);
-  B(-78, 464).add('tex:asphalt', T.plane, M(-78, 0.145, 464, 0, 8, 18, 1, -Math.PI / 2), 4);
   const F = L.farm;
   for (const f of [F, ...F.aiFields]) {
     for (let x = f.x0; x < f.x1; x += 60) for (let z = f.z0; z < f.z1; z += 60) {
@@ -1366,28 +1375,6 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
     }
     case 'dock': b.box('tex:concrete', x, 0, z, p.w ?? 40, p.h ?? 1.2, p.d ?? 4, 0, 4); b.box('c:#facc15', x, (p.h ?? 1.2) - 0.05, z + (p.d ?? 4) / 2 - 0.1, p.w ?? 40, 0.1, 0.2); break;
     case 'booth': b.box('c:#e5e7eb', x, 0, z, 2.5, 2.6, 2.5); b.box('glass:0.5', x, 1.1, z, 2.55, 1.0, 2.55); b.box('c:#1e3a8a', x, 2.6, z, 2.9, 0.2, 2.9); break;
-    case 'busstop': {
-      // остановка: навес, стеклянная задняя стенка, боковины, лавочка и табличка с номером линии
-      const c = p.c ?? '#f59e0b';
-      b.box('c:#6b7280', x, 0, z, 3.6, 0.12, 1.5, r);                       // плита основания
-      b.box('c:#374151', x, 0.12, z, 3.6, 0.08, 1.5, r);                    // пол
-      for (const sx of [-1.7, 1.7]) {                                       // стойки навеса
-        const px = x + Math.cos(r) * sx, pz = z - Math.sin(r) * sx;
-        b.box('c:#374151', px, 0, pz, 0.12, 2.5, 0.12);
-      }
-      const backX = x + Math.sin(r) * 0.72, backZ = z + Math.cos(r) * 0.72;
-      b.add('glass:0.35', T.box, M(backX, 1.35, backZ, r, 3.5, 1.9, 0.05)); // заднее стекло
-      b.add(c, T.box, M(backX, 2.4, backZ, r, 3.5, 0.22, 0.1));             // цветная полоса линии
-      b.box(c, x, 2.5, z, 4.0, 0.16, 1.7, r);                               // козырёк
-      b.add('c:#111827', T.box, M(x, 0.42, z + Math.sin(r) * 0.1, r, 2.2, 0.06, 0.45)); // сиденье
-      b.box('c:#374151', x - Math.cos(r) * 0.9, 0.12, z + Math.sin(r) * 0.9, 0.1, 0.32, 0.4);
-      b.box('c:#374151', x + Math.cos(r) * 0.9, 0.12, z - Math.sin(r) * 0.9, 0.1, 0.32, 0.4);
-      // указатель с номером маршрута
-      const poleX = x - Math.cos(r) * 2.1, poleZ = z + Math.sin(r) * 2.1;
-      b.box('c:#4b5563', poleX, 0, poleZ, 0.1, 2.6, 0.1);
-      b.add(`sign:${p.v ?? 1}|${c}`, T.plane, M(poleX, 3.05, poleZ, r + Math.PI, 0.6, 0.6, 1));
-      break;
-    }
     case 'flag': {
       // 🏳️‍⚧️ пасхалка: пятиполосный флаг на мачте выше крыши
       const base = p.h ?? 30;

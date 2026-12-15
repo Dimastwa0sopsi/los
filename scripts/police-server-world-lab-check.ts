@@ -3,6 +3,7 @@ import {generateLayout} from '../src/game/worldgen';
 import {createPoliceWorldLab,loadPoliceWorldSnapshotLab} from '../server/police-world-lab';
 import {createPoliceWorldLab as createV1} from '../server/police-world-v1-lab';
 import {createPoliceWorldLab as createV2} from '../server/police-world-v2-lab';
+import {createPoliceWorldLab as createV3} from '../server/police-world-v3-lab';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
@@ -11,7 +12,31 @@ const a=createPoliceWorldLab(),b=createPoliceWorldLab(),world=generateLayout();
 assert.match(a.worldVersion,/^lab3-[a-f0-9]{40}$/);assert.equal(a.worldVersion,b.worldVersion,'идентичные данные дают одинаковый отпечаток');
 const raw=a.exportSnapshot(),restored=loadPoliceWorldSnapshotLab(raw,a.worldVersion);
 assert.equal(restored.worldVersion,a.worldVersion);assert.equal(restored.exportSnapshot(),raw);
-assert.equal(JSON.parse(raw).algorithm,'police-routing-v3');
+assert.equal(JSON.parse(raw).algorithm,'police-routing-v4');
+// The independently captured v3 fingerprints come from the published source
+// before bus stops were removed. Its archived routes must keep that geometry.
+const v3=createV3(),v3Raw=v3.exportSnapshot(),v3Graph=JSON.parse(v3Raw);
+assert.equal(v3.worldVersion,'lab3-6551aaba94b524dbbf44e7ab44b3e1a3f75f9c9c');
+assert.equal(v3Graph.algorithm,'police-routing-v3');
+assert(v3Graph.colliders.length>JSON.parse(raw).colliders.length,'v3 must retain the old bus-stop colliders');
+const restoredV3=loadPoliceWorldSnapshotLab(v3Raw,v3.worldVersion),v3Cases:any[]=[];
+assert.equal(restoredV3.exportSnapshot(),v3Raw);
+for(const e of v3Graph.edges){
+ const p=v3Graph.nodes[e.a],q=v3Graph.nodes[e.b];
+ if(!p||!q||Math.hypot(p.x-q.x,p.z-q.z)<12)continue;
+ const from={x:p.x,z:p.z},to={x:q.x,z:q.z},route=restoredV3.planPursuit(from,to);
+ assert.equal(restoredV3.clearVehicle(from,to),v3.clearVehicle(from,to));
+ assert.deepEqual(route,v3.planPursuit(from,to));
+ if(route)v3Cases.push({from,to,route});if(v3Cases.length===12)break;
+}
+const v3Station=v3Graph.stations.find((s:any)=>s.enter&&!s.removed);let v3Transport:any=null;
+for(const n of v3Graph.nodes.filter((n:any)=>!n.dead&&v3Graph.adj[n.id]?.length).filter((_:any,i:number)=>i%30===0)){
+ const from={x:n.x,z:n.z},plan=restoredV3.planTransport(from,v3Station.id);
+ if(plan){assert.deepEqual(plan,v3.planTransport(from,v3Station.id));v3Transport={from,plan,verified:restoredV3.verifyTransport(from,v3Station.id,plan)};break;}
+}
+assert.equal(v3Cases.length,12);assert(v3Transport?.verified);
+assert.equal(createHash('sha256').update(JSON.stringify({cases:v3Cases,transport:v3Transport})).digest('hex'),
+ 'a5fab1df4ff566c97b8e0fcafa437ad84614e96a8d2d53ac2d8d19d9ab9a887e');
 // The v2 fixture was independently captured from the unmodified parent commit.
 // It preserves the old road graph and demonstrates that loading it does not
 // silently reinterpret an archived journey with the new beach geometry.

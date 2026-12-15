@@ -112,6 +112,7 @@ export class Vehicle {
   removeDummy() { if (this.dummyCharacter) { this.dummyCharacter.dispose(); this.dummyCharacter=null; } else this.dummy?.parent?.remove(this.dummy); this.dummy=null; }
   place(x: number, z: number, a: number, y = 0) { this.x = x; this.z = z; this.heading = a; this.y = y; this.sync(); }
   sync() {
+    if (this.isScooter) this.model.updateScooterDisplay(this.speed, this.fuel);
     const g = this.model.group;
     g.position.set(this.x, this.y, this.z);
     g.rotation.set(0, this.heading, 0);
@@ -162,10 +163,13 @@ export function playerDrive(v: Vehicle, inp: DriveInput, dt: number, col: Collis
   const tun = v.model.tuning;
   let maxSp = s.maxSpeed * (1 + tun.turbo * 0.08 + tun.engine * 0.05);
   let acc = s.accel * (1 + tun.turbo * 0.25 + tun.engine * 0.15);
+  // A scooter builds speed more gradually than a car; the top speed is
+  // unchanged, but pulling away and steering feel less instantaneous.
+  if (v.isScooter) acc *= 0.7;
   if (v.condition < 0.2) maxSp *= 0.5;
   else if (v.condition < 0.5) maxSp *= 0.55 + 0.45 * (v.condition / 0.5); // сломанная машина едет, но медленно
   if (v.condition < 0.25) acc *= 0.6; // двигатель «троит»
-  if (s.unbreakable) { maxSp = s.maxSpeed * (1 + tun.turbo * 0.08 + tun.engine * 0.05); acc = s.accel * (1 + tun.turbo * 0.25 + tun.engine * 0.15); v.condition = 1; }
+  if (s.unbreakable) { maxSp = s.maxSpeed * (1 + tun.turbo * 0.08 + tun.engine * 0.05); acc = s.accel * (1 + tun.turbo * 0.25 + tun.engine * 0.15) * (v.isScooter ? 0.7 : 1); v.condition = 1; }
   maxSp = Math.min(maxSp, damagedSpeedLimit(v));
   const mw = v.model.missingWheels(); if (mw > 0) maxSp *= v.isMoto ? 0.1 : 0.3;
   // спущенные шины: машину ведёт в сторону, разгон и максималка падают
@@ -174,7 +178,7 @@ export function playerDrive(v: Vehicle, inp: DriveInput, dt: number, col: Collis
     maxSp *= flats >= 3 ? 0.55 : flats === 2 ? 0.72 : 0.86;
     acc *= flats >= 2 ? 0.7 : 0.85;
   }
-  if (v.isScooter || s.unbreakable) v.fuel = 100;   // самокат и промо-машина не расходуют бак
+  if (s.unbreakable && !v.isScooter) v.fuel = 100; // промо-машины не расходуют бак
   if (v.fuel <= 0) acc = 0;
   const inWater = waterAt(v.x, v.z);
   if (inWater) maxSp = Math.min(maxSp, 2.5);
@@ -196,6 +200,9 @@ export function playerDrive(v: Vehicle, inp: DriveInput, dt: number, col: Collis
     if (forwardSp < top) a = acc * k * inp.throttle; else a = -2; // отсечка
     if (forwardSp < -0.5) a = acc * 2; // движемся назад — газ тормозит
   }
+  // The compact scooter is front-wheel drive: a lifted front wheel has no
+  // road contact, so throttle cannot propel it until it comes down again.
+  if (s.sc?.frontDrive && v.wheelie > 0.08 && forwardSp >= 0 && a > 0) a = 0;
   if (inp.brake > 0) {
     if (forwardSp > 0.5) a -= 19 * inp.brake; // тормоза мощнее: короткий уверенный стоп
     else if (g !== 0 || !manual) a = -acc * 0.6 * inp.brake; // задний ход
@@ -216,15 +223,16 @@ export function playerDrive(v: Vehicle, inp: DriveInput, dt: number, col: Collis
   if (g === 0) v.rpm += ((800 + inp.throttle * 6000) - v.rpm) * Math.min(1, dt * 6);
   else { const top = GEAR_TOP[g] * maxSp; v.rpm = clamp(900 + (Math.abs(v.speed) / top) * 6100, 850, 7300); }
   v.throttle = inp.throttle;
-  if (inp.throttle > 0 && !s.unbreakable) v.fuel = Math.max(0, v.fuel - dt * 0.06 * inp.throttle * (s.ev ? 0.7 : 1));
+  if (inp.throttle > 0 && !s.unbreakable && !v.isScooter) v.fuel = Math.max(0, v.fuel - dt * 0.06 * inp.throttle * (s.ev ? 0.7 : 1));
   // руль
   let driftRes: DriveResult['stunt'] | undefined;
-  v.steer += (inp.steer - v.steer) * Math.min(1, dt * (inp.steer === 0 ? 5.5 : 3.9)); // руль откликается живее
+  const steerRate = v.isScooter ? (inp.steer === 0 ? 2.8 : 1.7) : (inp.steer === 0 ? 5.5 : 3.9);
+  v.steer += (inp.steer - v.steer) * Math.min(1, dt * steerRate);
   // габаритные машины (грузовик, автобус, тягач, лимузин) поворачивают круче — им это нужнее;
   // мотоцикл наоборот чуть «мягче», чтобы не закладывать нереальные дуги
   const bulky = v.spec.len >= 6.5 || v.spec.body === 'truck' || v.spec.body === 'semi' || v.spec.body === 'bus';
   const moto = v.spec.body === 'moto';
-  const steerBase = moto ? 0.54 : bulky ? 0.86 : v.isRide ? 0.66 : 0.58;
+  const steerBase = v.isScooter ? 0.48 : moto ? 0.54 : bulky ? 0.86 : v.isRide ? 0.66 : 0.58;
   const speedFall = bulky ? 0.05 : moto ? 0.06 : 0.055;
   const maxSteer = steerBase / (1 + Math.abs(v.speed) * speedFall); // на скорости руль менее острый
   const wb = Math.max(1.2, s.len * (bulky ? 0.5 : 0.6));
@@ -291,9 +299,9 @@ export function playerDrive(v: Vehicle, inp: DriveInput, dt: number, col: Collis
   v.model.setBrake(inp.brake > 0.05 && v.speed > 0.4);
   // перемещение
   const fx = Math.sin(v.heading), fz = Math.cos(v.heading);
-  const ox = v.x, oz = v.z;
+  const ox = v.x, oz = v.z, attemptedDistance = Math.abs(v.speed * dt);
   v.x += fx * v.speed * dt; v.z += fz * v.speed * dt;
-  v.mileage += Math.abs(v.speed * dt);
+  v.mileage += attemptedDistance;
   // коллизии: цепочка кругов вдоль кузова
   const r = s.wid * 0.55; const n = s.len > 6 ? 3 : 2;
   let impact = 0, hnx = 0, hnz = 0;
@@ -311,6 +319,9 @@ export function playerDrive(v: Vehicle, inp: DriveInput, dt: number, col: Collis
   // Неубиваемые машины, включая временную машину прогулки, не теряют стекло.
   if (!v.unbreakable && impact > 7 && Math.random() < Math.min(0.9, impact / 22)) v.model.breakWindow();
   if (!isFinite(v.x) || !isFinite(v.z)) { v.x = ox; v.z = oz; v.speed = 0; }
+  // 10 percentage points per kilometre actually travelled. A collision
+  // correction cannot charge for a longer distance than the attempted step.
+  if (v.isScooter) v.fuel = Math.max(0, v.fuel - Math.min(attemptedDistance, Math.hypot(v.x - ox, v.z - oz)) * 0.01);
   // высота
   const gy = col.groundAt(v.x, v.z, v.y, 0.6, 0.5);
   v.y += (gy - v.y) * Math.min(1, dt * 12);

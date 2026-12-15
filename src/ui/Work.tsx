@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { Game } from '../game/game';
+import { COURIER_COMPANIES, type CourierCompany } from '../game/courier';
 import { Modal } from './MenuScreens';
 import { SPEAKERS, speakerById } from '../game/speakers';
 import { RadioPanel } from './Radio';
@@ -98,6 +99,32 @@ export function OfficeHr({ g, close }: { g: Game; close: () => void }) {
       <div className="ui-card mt-3">{hired ? <>Вы работаете в «ЛосТех». Садитесь за любой свободный ПК (E). <button className="ui-btn sm danger ml-2" onClick={() => { g.quitOffice(); f((x) => x + 1); }}>Уволиться</button></> : <button className="ui-btn main" onClick={() => { g.hireOffice(); f((x) => x + 1); }}>Устроиться на работу</button>}</div>
     </Modal>
   );
+}
+
+/** A short interview is required before employment can be saved. */
+export function CourierHr({ g, close }: { g: Game; close: () => void }) {
+  const [company, setCompany] = useState<CourierCompany>('yandostavka');
+  const [answers, setAnswers] = useState<(number | null)[]>([null, null, null]);
+  const questions = [
+    { q: 'Где курьер получает заказ?', options: ['У двери клиента', 'У продавца внутри магазина', 'У любого прохожего'] },
+    { q: 'Как передать заказ клиенту?', options: ['В подъезде у нужной двери удерживать действие', 'Оставить у входа в дом', 'Продать другому игроку'] },
+    { q: 'Как безопасно добраться до адреса?', options: ['Ехать по встречной полосе', 'Не смотреть на дорогу', 'Соблюдать правила, пешком или на транспорте'] },
+  ];
+  return <Modal title="📦 Курьерская служба · собеседование" onClose={close} wide>
+    <p>Выберите компанию и ответьте на три вопроса. После собеседования выдадим форму и сумку на пять заказов. Аренда самоката в форме — $3/мин.</p>
+    <div className="courier-companies">{(Object.keys(COURIER_COMPANIES) as CourierCompany[]).map(id => {
+      const c=COURIER_COMPANIES[id];
+      return <button key={id} className={`ui-btn sm ${company===id ? 'main' : ''}`} onClick={()=>setCompany(id)} aria-pressed={company===id}>
+        <span className="courier-swatch" style={{background:c.color}} /> {c.name}
+      </button>;
+    })}</div>
+    {questions.map((q,i)=><fieldset className="courier-question" key={q.q}>
+      <legend>{i+1}. {q.q}</legend>
+      {q.options.map((o,k)=><label key={o}><input type="radio" name={`courier-question-${i}`} checked={answers[i]===k} onChange={()=>setAnswers(a=>a.map((v,n)=>n===i ? k : v))} /> {o}</label>)}
+    </fieldset>)}
+    <button className="ui-btn main mt-3" disabled={answers.some(x=>x===null)} onClick={()=>{ if (g.hireCourier(company,answers as number[])) close(); }}>Закончить собеседование</button>
+    <p className="tb-note mt-2">Заказы выдаются в приложении «Курьер Доставка» из магазина LosSt.</p>
+  </Modal>;
 }
 
 export function Livestock({ g, close }: { g: Game; close: () => void }) {

@@ -56,6 +56,29 @@ if (!chrome) { console.error('Chromium is required: set CHROME_BIN to its execut
     await check('held block stops on a touch cancellation',async()=>{
       await clear();let p=await named('Блок: удерживать');await start(1,p.x,p.y);assert((await snap()).held.includes('block'));await cancel();assert(!(await snap()).held.includes('block'));
     });
+    await check('courier action is held, supports two fingers, and cancels cleanly',async()=>{
+      await clear();await page.evaluate(()=>{const f=window.mobileFixture;f.hud.prompt='Удерживайте E — вручить заказ';f.hud.promptKeys=['E'];f.hud.promptHold=true;f.refresh();});
+      await page.getByRole('button',{name:'Удерживать для вручения заказа'}).waitFor();
+      let p=await named('Удерживать для вручения заказа');await start(1,p.x-5,p.y);await start(2,p.x+5,p.y);
+      assert((await snap()).held.includes('interact'));assert(!(await snap()).taps.includes('interact'));
+      await end(1);assert((await snap()).held.includes('interact'));await cancel();assert(!(await snap()).held.includes('interact'));
+      await start(3,p.x,p.y);assert((await snap()).held.includes('interact'));
+      await page.evaluate(()=>{const f=window.mobileFixture;f.hud.promptHold=false;f.refresh();});await sleep(100);
+      assert(!(await snap()).held.includes('interact'),'changing the prompt unmounts and releases the hold');await end(3);
+      await tap(4,await named('Действие'));assert((await snap()).taps.includes('interact'),'ordinary action remains a tap');
+      await page.evaluate(()=>{const f=window.mobileFixture;f.hud.prompt=null;f.hud.promptKeys=[];f.hud.promptHold=false;f.refresh();});
+    });
+    await check('scooter prompts expose separate E, F and R touch actions',async()=>{
+      await clear();await scene('foot');
+      await page.evaluate(()=>{const f=window.mobileFixture;f.hud.prompt='F — сесть · E — взять';f.hud.promptKeys=['F','E'];f.refresh();});
+      await tap(1,await named('Сесть в транспорт'));assert((await snap()).taps.includes('enter'));
+      await tap(2,await named('Действие'));assert((await snap()).taps.includes('interact'));
+      await page.evaluate(()=>{const f=window.mobileFixture;f.hud.prompt='E — взять · R — зарядить';f.hud.promptKeys=['E','R'];f.refresh();});
+      await tap(3,await named('Дополнительное действие R'));assert((await snap()).taps.includes('work'));
+      await page.evaluate(()=>{const f=window.mobileFixture;f.hud.prompt='E — выйти';f.hud.promptKeys=['E'];f.hud.carryingScooter=true;f.refresh();});
+      await tap(4,await named('Поставить самокат'));assert((await snap()).taps.includes('enter'));
+      await page.evaluate(()=>{const f=window.mobileFixture;f.hud.prompt=null;f.hud.promptKeys=[];f.hud.carryingScooter=false;f.refresh();});
+    });
     await check('opening the menu releases an active joystick and attack',async()=>{
       await clear();let j=await at(page.locator('.mui-stick')),a=await named('Атака'),m=await named('Меню');await start(1,j.x+25,j.y);await start(2,a.x,a.y);await start(3,m.x,m.y);await end(3);let s=await snap();assert.equal(s.joy.x,0);assert(!s.held.includes('attack'));await end(1);await end(2);await page.getByRole('button',{name:'Меню',exact:true}).dispatchEvent('pointerdown',{pointerId:50,pointerType:'touch',button:0});
     });

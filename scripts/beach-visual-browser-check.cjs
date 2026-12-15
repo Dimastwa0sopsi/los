@@ -28,7 +28,25 @@ fs.mkdirSync(out,{recursive:true});
       await page.screenshot({path:path.join(out,view+'.png')});
       console.log('✓ пляж/WebGL:',view,JSON.stringify(info.from),'→',JSON.stringify(info.to));
     }
+    await page.evaluate(()=>window.worldFixture.beachView('road'));
+    const desktopProbe=await page.evaluate(()=>window.worldFixture.beachTurnSurfaceProbe());
+    assert.equal(desktopProbe.hits[0].key,'roadmark:#f5c518');
+    assert(desktopProbe.visiblePixels>10,'curved paint must be rendered over the road, not just exist in geometry');
     assert.deepEqual(errors,[]);
     console.log('✓ снимки реального мира получены; изображения требуют визуального осмотра');
+
+    const phone=await browser.newPage({viewport:{width:844,height:390},isMobile:true,hasTouch:true}),phoneErrors=[];
+    phone.on('pageerror',e=>phoneErrors.push(String(e)));
+    phone.on('console',m=>{if(m.type()==='error')phoneErrors.push(m.text());});
+    await phone.goto(`http://127.0.0.1:${server.httpServer.address().port}/scripts/world-visual-browser/`,{waitUntil:'domcontentloaded'});
+    await phone.waitForFunction(()=>!!window.worldFixture,null,{timeout:120000});
+    for(let i=0;i<4;i++){
+      const probe=await phone.evaluate(n=>window.worldFixture.beachTurnDriveView(n),i);
+      assert.equal(probe.hits[0].key,'roadmark:#f5c518',`turn paint ${i} must be the top road surface`);
+      assert(probe.normal[1]>.99 && probe.visiblePixels>10,`turn paint ${i} is rendered while the viewpoint moves`);
+      await phone.screenshot({path:path.join(out,`road-mobile-${i}.png`)});
+    }
+    assert.deepEqual(phoneErrors,[]); await phone.close();
+    console.log('✓ emulated phone WebGL: curved markings visible at four moving viewpoints (not a physical device or vehicle-physics test)');
   }finally{if(browser)await browser.close();await server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

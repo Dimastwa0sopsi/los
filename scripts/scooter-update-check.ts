@@ -30,3 +30,26 @@ for (const [id, expected] of [['dualtron_mini',65],['dualtron_victor',100],['dua
   console.log(`✓ ${spec.name}: ${peak.toFixed(1)} км/ч, геометрия и работающая физика`);
   v.dispose();
 }
+
+const compact = new Vehicle('s_ess','player'), beast = new Vehicle('dualtron_x200','player');
+const sizeOf=(v:Vehicle)=>{v.model.group.updateMatrixWorld(true);return new THREE.Box3().setFromObject(v.model.group).getSize(new THREE.Vector3());};
+const little=sizeOf(compact), large=sizeOf(beast);
+assert(VEHICLES.s_ess.sc?.frontDrive);
+assert(little.x < large.x*.6 && little.y < large.y*.7 && little.z < large.z*.7, `compact vs beast silhouettes: ${little.toArray()} / ${large.toArray()}`);
+assert.equal(Math.round(VEHICLES.s_ess.maxSpeed*3.6),18);
+compact.speed=4; compact.wheelie=.23;
+const initial=compact.speed;
+for(let i=0;i<90;i++) playerDrive(compact,{...input,wheelie:true},1/60,clear,false,()=>false);
+assert(compact.wheelie>.08 && compact.speed < initial, 'throttle cannot accelerate while the driven front wheel is raised');
+for(let i=0;i<480;i++) playerDrive(compact,{...input,wheelie:false},1/60,clear,false,()=>false);
+assert(compact.wheelie<.08 && compact.speed>4.5, 'power returns after the wheel touches down');
+const other=new Vehicle('dualtron_victor','player');other.speed=4;other.wheelie=.23;
+for(let i=0;i<30;i++)playerDrive(other,{...input,wheelie:true},1/60,clear,false,()=>false);
+assert(other.speed>4, 'front-drive limitation does not affect other scooters');
+const shapes=new Set<string>();
+for(const spec of Object.values(VEHICLES).filter(s=>s.forSale==='scooter')) {
+  const c=spec.sc!;shapes.add([c.r,c.deck,c.deckWidth,c.handleHeight,c.seat,c.dual,c.style].join('|'));
+}
+assert(shapes.size>=22, `catalogue has distinct silhouettes (${shapes.size})`);
+compact.dispose(); beast.dispose(); other.dispose();
+console.log(`✓ compact front-drive stunt loses power; power recovers on landing; ${shapes.size} distinct scooter silhouettes`);

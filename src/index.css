@@ -1339,3 +1339,14 @@ button.tb-card:hover { background: rgba(255,255,255,.09); } button.tb-card:activ
 .dealer-filters .lg-btn { min-height:42px; }
 .dealer-result, .dealer-empty { color:var(--mut); font-size:13px; margin:8px 0; }
 @media(max-width:800px) { .dealer-filters { grid-template-columns:repeat(2,minmax(0,1fr)); } .dealer-filters label:first-child { grid-column:1/-1; } }
+
+/* Courier employment, insulated bag and five delivery slots. */
+.courier-companies { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0; }
+.courier-swatch { display:inline-block; width:1.1em; height:1.1em; border-radius:4px; border:1px solid rgba(255,255,255,.5); vertical-align:middle; flex:none; }
+.courier-question { border:1px solid var(--line2); border-radius:12px; padding:10px 12px; margin:10px 0; }
+.courier-question legend { font-weight:700; padding:0 4px; }
+.courier-question label { display:block; margin:5px 0; cursor:pointer; }
+.courier-inventory { border-top:1px solid var(--line2); border-bottom:1px solid var(--line2); padding:10px 0; margin:8px 0; }
+.courier-bag-row { display:flex; align-items:center; gap:12px; }
+.courier-bag-row small, .courier-inventory > small { display:block; opacity:.72; font-size:12px; }
+.courier-slots { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }

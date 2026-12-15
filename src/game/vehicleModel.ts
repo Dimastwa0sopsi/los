@@ -132,6 +132,8 @@ export class VehicleModel {
   spec: VSpec; color: string; tuning: Tuning;
   private cur!: Part;
   private steerHandle: THREE.Object3D | null = null;
+  /** Independent, live instrument screen; it must not share a cached material. */
+  private scooterDisplay: { mesh: THREE.Mesh; texture: THREE.CanvasTexture; canvas: HTMLCanvasElement; last: string } | null = null;
   private subwooferModel: THREE.Group | null = null;
   /** Experimental: opt-in until interaction, storage and networking are ready. */
   private trunkAnimationEnabled = false;
@@ -256,6 +258,7 @@ export class VehicleModel {
     this.buildGlass();
   }
   private construct() {
+    this.clearScooterDisplay();
     // Preserve individual damaged panes across a full tuning rebuild, and
     // detach their old meshes (the shared plane/material must not be disposed).
     const brokenPanes = this.glassPanes.map(p => p.broken);
@@ -1004,10 +1007,10 @@ export class VehicleModel {
   }
   private buildScooter() {
     const PAINT = 'PAINT', cfg: NonNullable<VSpec['sc']> = this.spec.sc ?? { r: 0.1, deck: 0.9 };
-    const r = cfg.r, premium = !!cfg.premium; this.wheelR = r;
+    const r = cfg.r, premium = !!cfg.premium, beast = cfg.style === 'beast', sport = cfg.style === 'sport'; this.wheelR = r;
     const zf = cfg.deck / 2 - 0.02, zr = -cfg.deck / 2 + 0.04;
-    const dy = r + (premium ? 0.07 : 0.04), deckW = premium ? 0.31 : cfg.dual ? 0.25 : 0.21;
-    const deckLength = cfg.deck * (premium ? 0.77 : 0.73), deckH = premium ? 0.11 : 0.075;
+    const dy = r + (premium ? 0.07 : 0.04), deckW = cfg.deckWidth ?? (premium ? 0.31 : cfg.dual ? 0.25 : 0.21);
+    const deckLength = cfg.deck * (premium ? 0.77 : 0.73), deckH = beast ? .16 : premium ? 0.11 : sport ? .10 : 0.075;
     const dark = 'c:#191c20', metal = 'c:#454a50', rubber = 'c:#101216';
     this.part('frame', false);
     // A deep battery enclosure, edge rails, rubber grip and rear footrest make
@@ -1016,27 +1019,29 @@ export class VehicleModel {
     this.box(rubber, 0, dy + deckH / 2 + 0.009, -0.03, deckW - 0.035, 0.018, deckLength * 0.89);
     for (const side of [-1, 1]) {
       this.box(PAINT, side * (deckW / 2 - 0.014), dy, -0.03, 0.028, deckH * 0.9, deckLength);
-      this.box(metal, side * (deckW / 2 - 0.025), dy + deckH / 2 + 0.006, -0.03, 0.012, 0.012, deckLength * 0.9);
+      // The metal edging sits outside the rubber rather than sharing its
+      // surface, avoiding flickering/coplanar faces on the deck.
+      this.box(metal, side * (deckW / 2 - 0.006), dy + deckH / 2 + 0.006, -0.03, 0.012, 0.012, deckLength * 0.9);
       if (premium) {
         this.box('glow:#38bdf8', side * (deckW / 2 + 0.003), dy + 0.005, -0.04, 0.01, 0.022, deckLength * 0.64);
         this.add('sign:DUALTRON|#161b20', T.plane, M(side * (deckW / 2 + 0.01), dy - 0.015, -0.03, side * Math.PI / 2, deckLength * 0.55, 0.045, 1));
       }
     }
     if (premium) {
-      for (let i = 0; i < 7; i++) this.box('c:#30353a', 0, dy + deckH / 2 + 0.02, -deckLength * 0.38 + i * deckLength * 0.12, deckW * 0.75, 0.007, 0.014);
+      for (let i = 0; i < 7; i++) this.box('c:#30353a', 0, dy + deckH / 2 + 0.027, -deckLength * 0.38 + i * deckLength * 0.12, deckW * 0.75, 0.007, 0.014);
       this.box(dark, 0, dy + 0.12, zr + r * 0.5, deckW * 0.9, 0.07, 0.24, -0.35);
     }
     // Front and rear mudguards follow the wheel arc in several short segments.
     for (const zz of [zf, zr]) for (let i = 0; i < 5; i++) {
       const a = -1.0 + (i + 0.5) * 0.4;
       this.box(dark, 0, r + Math.cos(a) * (r + 0.025), zz + Math.sin(a) * (r + 0.025),
-        premium ? 0.18 : 0.13, 0.025, (r + 0.025) * 0.44, a);
+        beast ? .26 : premium ? 0.18 : 0.13, 0.025, (r + 0.025) * 0.44, a);
     }
     this.box('glow:#ff1a1a', 0, r * 2 + 0.01, zr - r * 0.65, premium ? 0.13 : 0.07, 0.03, 0.025);
     // Forks and swingarms connect the axles to the deck, with independent
     // visible shocks on the heavy models.
     for (const side of [-1, 1]) {
-      const wheelSide = premium ? 0.105 : 0.07;
+      const wheelSide = beast ? .15 : premium ? 0.105 : sport ? .09 : 0.07;
       this.box(metal, side * wheelSide, r + 0.065, zf - 0.055, 0.035, 0.15, 0.12, -0.3);
       this.box(metal, side * wheelSide, r + 0.035, zr + 0.08, 0.035, 0.07, 0.22, 0.18);
       if (cfg.susp) for (const z of [zf, zr]) {
@@ -1045,11 +1050,11 @@ export class VehicleModel {
         this.box(premium ? 'c:#d6b45d' : 'c:#b8bcc4', side * (wheelSide + 0.022), r + 0.14, z - sign * 0.12, 0.018, 0.19, 0.022, sign * 0.42);
       }
       // Small brake discs sit on the outside of each wheel.
-      for (const z of [zf, zr]) this.cyl('c:#c5c9cd', side * (premium ? 0.105 : 0.07), r, z, r * 0.55, 0.012, 'x');
+      for (const z of [zf, zr]) this.cyl('c:#c5c9cd', side * (beast ? .15 : premium ? 0.105 : sport ? .09 : 0.07), r, z, r * 0.55, 0.012, 'x');
     }
     // Angled stem, folding clamp, cylindrical handlebar, grips and levers.
-    const handleY = premium ? 1.2 : 1.1, stemZ = zf - 0.13, handleWidth = premium ? 0.67 : cfg.dual ? 0.6 : 0.5;
-    const stems = cfg.dual && !premium ? [-0.05, 0.05] : [0];
+    const handleY = cfg.handleHeight ?? (premium ? 1.2 : 1.1), stemZ = zf - 0.13, handleWidth = beast ? .94 : premium ? Math.min(.78, this.spec.wid-.05) : sport ? .66 : cfg.style === 'compact' ? .38 : cfg.dual ? 0.6 : 0.5;
+    const stems = beast ? [-.11,.11] : cfg.dual && !premium ? [-0.05, 0.05] : [0];
     for (const sx of stems) this.box(PAINT, sx, (dy + handleY) / 2, stemZ, premium ? 0.085 : 0.055, handleY - dy, premium ? 0.085 : 0.055, -0.10);
     this.box(metal, 0, dy + 0.1, stemZ + 0.03, premium ? 0.16 : 0.12, 0.11, 0.15, -0.1);
     this.cyl(dark, 0, handleY, stemZ - 0.045, 0.022, handleWidth, 'x');
@@ -1057,19 +1062,82 @@ export class VehicleModel {
       this.cyl(rubber, side * (handleWidth / 2 - 0.045), handleY, stemZ - 0.045, 0.028, 0.1, 'x');
       this.box('c:#b8bcc4', side * (handleWidth / 2 - 0.12), handleY - 0.035, stemZ + 0.01, 0.10, 0.015, 0.025, 0, 0, side * 0.25);
     }
-    this.box(dark, 0, handleY + 0.025, stemZ - 0.04, premium ? 0.12 : 0.085, 0.04, 0.08);
-    this.box('glow:#7dd3fc', 0, handleY + 0.048, stemZ - 0.04, premium ? 0.08 : 0.05, 0.006, 0.05);
+    this.box(dark, 0, handleY + 0.025, stemZ - 0.04, premium ? 0.16 : 0.12, 0.04, 0.10);
+    this.buildScooterDisplay(handleY + 0.047, stemZ - 0.04, premium ? 0.14 : 0.10);
     if (cfg.seat) { this.cyl(metal, 0, 0.45, -0.1, 0.025, 0.55, 'y'); this.box(rubber, 0, 0.74, -0.12, 0.22, 0.06, 0.28); }
+    if (cfg.style === 'utility') { // delivery-style rear rack / basket
+      this.box(metal, 0, dy + .16, zr + .08, .28, .025, .32);
+      this.box(metal, 0, dy + .27, zr - .06, .28, .20, .025);
+    }
+    if (sport || beast) { // reinforced side rails and tall front light tower
+      for (const side of [-1,1]) this.box(metal, side * (deckW/2+.035), dy+.055, -.05, .035, .10, deckLength*.72);
+      this.box(dark, 0, handleY-.12, stemZ+.065, beast ? .20 : .13, .20, .09, -.1);
+    }
+    if (beast) { // the largest scooter is visibly broader and taller
+      this.box('c:#333b42', 0, dy+.10, -deckLength*.38, deckW*.96, .12, .22, -.25);
+      for (const side of [-1,1]) this.box('glow:#f59e0b', side*(deckW/2+.055), dy+.06, -.04, .025, .04, deckLength*.6);
+    }
+    if (cfg.style === 'compact') this.box('c:#e5e7eb', 0, dy+.04, zr+.06, deckW*.8, .035, .14);
+    // Each catalogue model has its own recognisable hardware: clamp bands,
+    // deck markings and reflectors. These are geometry, not just repainting.
+    const signature=[...this.spec.id].reduce((h,c)=>(h*33+c.charCodeAt(0))>>>0,5381);
+    const bands=1+signature%4;
+    for (let i=0;i<bands;i++) this.box('c:#aab2bb',0,dy+.18+i*.045,stemZ+.05,beast ? .27 : premium ? .12 : .09,.018,.025);
+    if (!premium) for (let i=0;i<1+(signature>>>3)%4;i++) this.box('c:#65717a',0,dy+deckH/2+.027,-deckLength*.25+i*.075,deckW*.68,.009,.018);
+    if ((signature & 16)!==0) for(const side of [-1,1]) this.box('glow:#f59e0b',side*(deckW/2+.01),dy+.02,deckLength*.24,.018,.04,.09);
     if (this.spec.id === 'scooter') this.box('c:#f8fafc', 0, 0.95, stemZ + 0.05, 0.06, 0.14, 0.02, -0.12);
     this.part('lightsF', false);
     if (premium) for (const side of [-1, 1]) this.box('HEAD', side * 0.10, dy + 0.02, zf - 0.15, 0.065, 0.045, 0.035);
     else this.box('HEAD', 0, 0.86, stemZ + 0.05, 0.07, 0.05, 0.035);
-    const wheelW = premium ? 0.16 : cfg.r > 0.13 ? 0.11 : 0.075;
+    const wheelW = beast ? .23 : premium ? 0.16 : cfg.r > 0.13 ? 0.11 : 0.075;
     this.addWheel(0, r, zf, r, wheelW, true, 3, this.body);
     this.addWheel(0, r, zr, r, wheelW, false, 3, this.body);
-    this.driver = cfg.seat ? { x: 0, y: 0.6, z: -0.16, pose: 'ride', scale: 1 } : { x: 0, y: dy + deckH / 2 + 0.025, z: -0.08, pose: 'scoot', scale: 1 };
+    // The ride pose's hips are at the root origin; place their bottom on the
+    // saddle's top (0.77), instead of putting the rider through the cushion.
+    this.driver = cfg.seat ? { x: 0, y: 0.85, z: -0.12, pose: 'ride', scale: 1 } : { x: 0, y: dy + deckH / 2 + 0.025, z: -0.08, pose: 'scoot', scale: 1 };
     this.passenger = { x: 0, y: dy + deckH / 2 + 0.025, z: -0.32, pose: 'scoot', scale: 1 };
     this.axles = { f: zf, r: zr };
+  }
+  private buildScooterDisplay(y: number, z: number, width: number) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256; canvas.height = 160;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 0.625), new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }));
+    mesh.name = 'scooter-instrument-display';
+    mesh.position.set(0, y, z); mesh.rotation.x = -Math.PI / 2;
+    this.body.add(mesh);
+    this.scooterDisplay = { mesh, texture, canvas, last: '' };
+    this.updateScooterDisplay(0, 100);
+  }
+  /** Update only when the visible integer values change. */
+  updateScooterDisplay(speed: number, charge: number) {
+    const display = this.scooterDisplay;
+    if (!display) return;
+    const kmh = Math.round(Math.abs(Number.isFinite(speed) ? speed : 0) * 3.6);
+    const pct = Math.round(Math.max(0, Math.min(100, Number.isFinite(charge) ? charge : 0)));
+    const text = `${kmh}:${pct}`;
+    if (display.last === text) return;
+    display.last = text;
+    // Expose the currently displayed values for inspection without reading pixels.
+    display.mesh.userData.kmh = kmh; display.mesh.userData.charge = pct;
+    const ctx = display.canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#07131b'; ctx.fillRect(0, 0, 256, 160);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#9cecff';
+    ctx.font = 'bold 78px sans-serif'; ctx.fillText(String(kmh), 108, 88);
+    ctx.font = '20px sans-serif'; ctx.fillText('km/h', 198, 80);
+    ctx.fillStyle = '#e2f8ff'; ctx.font = 'bold 23px sans-serif'; ctx.fillText(`${pct}%`, 207, 128);
+    ctx.strokeStyle = '#9cecff'; ctx.lineWidth = 3; ctx.strokeRect(24, 109, 145, 20);
+    ctx.fillStyle = pct > 20 ? '#4ade80' : '#fb7185'; ctx.fillRect(28, 113, 137 * pct / 100, 12);
+    display.texture.needsUpdate = true;
+  }
+  private clearScooterDisplay() {
+    const display = this.scooterDisplay;
+    if (!display) return;
+    display.mesh.removeFromParent(); display.mesh.geometry.dispose();
+    (display.mesh.material as THREE.Material).dispose(); display.texture.dispose();
+    this.scooterDisplay = null;
   }
   private buildQuad() {
     const PAINT = 'PAINT', r = 0.3; this.wheelR = r;
@@ -1405,5 +1473,5 @@ export class VehicleModel {
     for (const w of this.frontWheels) w.rotation.y = -steer * 0.5;
     if (this.steerHandle) this.steerHandle.rotation.z = -steer;
   }
-  dispose() { this.setSideText(''); this.clearTrunkPivot(); this.rainbowHeadMaterial?.dispose(); this.rainbowHeadMaterial = null; for (const m of this.meshes) m.geometry.dispose(); if(this.subwooferModel){this.subwooferModel.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh)m.geometry.dispose();});this.subwooferModel.removeFromParent();this.subwooferModel=null;} for (const p of [this.plate, this.frontPlate]) if (p) { p.geometry.dispose(); (p.material as THREE.Material).dispose(); } this.plateTexture?.dispose(); this.group.parent?.remove(this.group); }
+  dispose() { this.setSideText(''); this.clearScooterDisplay(); this.clearTrunkPivot(); this.rainbowHeadMaterial?.dispose(); this.rainbowHeadMaterial = null; for (const m of this.meshes) m.geometry.dispose(); if(this.subwooferModel){this.subwooferModel.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh)m.geometry.dispose();});this.subwooferModel.removeFromParent();this.subwooferModel=null;} for (const p of [this.plate, this.frontPlate]) if (p) { p.geometry.dispose(); (p.material as THREE.Material).dispose(); } this.plateTexture?.dispose(); this.group.parent?.remove(this.group); }
 }

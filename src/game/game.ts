@@ -1,3 +1,5 @@
+import { COURIER_COMPANIES, COURIER_CAPACITY, COURIER_HOLD_SECONDS, COURIER_SCOOTER_RATE, isCourierCompany, makeCourierOrder, selectedCourierOrder, type CourierCompany, type CourierOrder } from './courier';
+import { makeCourierCutscene, COURIER_SCENE_SECONDS } from './courierCutscene';
 import { changeBeachOutfit, changeWornLook, soakWornClothes, wetClothingFlags, WET_ENERGY_MULTIPLIER } from './beachClothes';
 import { canUseWingJump, equipLimited, slipperSpeedMultiplier } from './limitedLook';
 import {stepCustody,validCustodyState} from './policeCustodyLab';
@@ -61,9 +63,10 @@ import {disposeHomeSpeaker, makeHomeSpeaker} from './speakerModel';
 import { setSoundCloudMobile } from './soundCloudWidget';
 import { allMaterials, disposeTextures, mat, GFX, getTex } from './textures';
 import { T, M } from './geom';
-import { LIMITED, limitedAvailable, CROPS, EMOTES, SCOOTER_RATE, HYDRO_PRICE, WEAPONS, WEAPON_ORDER, AMMO_NAMES, ITEMS, VEHICLES, TRAFFIC_TYPES, TRAFFIC_WEIGHTS, KIOSK_TYPES, KIOSK_PERIOD, KIOSK_MAX_PERIODS, SHOP_ITEMS, randomPlate, plateKey, normalizePlate, type ShopKind, type Look, type Tuning, defaultTuning, TUNE_PRICES, TUNE_CATALOG, HAIR_STYLES, TOPS, BOTTOMS, BAR_DRINKS } from './data';
-import { type GameState, newState, loadState, readSoloSave, saveState, migrate, type OwnedVehicle, type PendingDelivery, marketOffers, sellPrice, repairCost, carValue, uid, type MarketOffer } from './state';
-import { advanceKioskIncome, kioskPayout } from './kioskIncome';
+import { LIMITED, limitedAvailable, CROPS, EMOTES, SCOOTER_RATE, HYDRO_PRICE, WEAPONS, WEAPON_ORDER, AMMO_NAMES, ITEMS, VEHICLES, TRAFFIC_TYPES, TRAFFIC_WEIGHTS, KIOSK_TYPES, KIOSK_HOURLY_INCOME, SHOP_ITEMS, randomPlate, plateKey, normalizePlate, type ShopKind, type Look, type Tuning, defaultTuning, TUNE_PRICES, TUNE_CATALOG, HAIR_STYLES, TOPS, BOTTOMS, BAR_DRINKS } from './data';
+import { type GameState, newState, loadState, readSoloSave, saveState, migrate, validScooterIndoor, type OwnedVehicle, type Location, type PendingDelivery, marketOffers, sellPrice, repairCost, carValue, uid, type MarketOffer } from './state';
+import { advanceHourlyKioskIncome, kioskPayout } from './kioskIncome';
+import { KIOSK_STOCK_CAPACITY, KIOSK_STOCK_MONEY_LIMIT, KIOSK_SUPPLY_UNIT_COST, readSoloKioskLogistics, type SoloKioskTrip } from './kioskStockSolo';
 import { createWalkState, offlineWalkSpawn, removeWalkAnimals, walkVehicleSpec, WALK_CAR } from './offlineWalk';
 
 export interface HudState {
@@ -71,8 +74,8 @@ export interface HudState {
   vehicle: null | { name: string; kmh: number; gear: string; rpm: number; fuel: number; autopilot: boolean; heli: boolean; alt: number; moto: boolean; lights: boolean; canAuto: boolean; manual: boolean; passenger: boolean; cruise: number; canHydro: boolean; hydro: number; hydroMax: boolean; belt: boolean; beltAvailable: boolean; diag: { flat: number; missing: number; glass: number; glassMax: number; parts: number; cond: number } };
   /** погоня: сколько полицейских машин с мигалками рядом и как далеко ближайшая */
   chase: null | { n: number; dist: number };
-  prompt: string | null; promptKeys: string[]; location: string; job: string | null; taxi: string | null; inside: boolean; weapon: string; ammo: number;
-  lying: boolean; fps: number; intro: boolean; carrying: boolean; destination: boolean;
+  prompt: string | null; promptKeys: string[]; promptHold?: boolean; location: string; job: string | null; taxi: string | null; inside: boolean; weapon: string; ammo: number;
+  lying: boolean; fps: number; intro: boolean; cutscene?: boolean; carrying: boolean; carryingScooter?: boolean; destination: boolean;
   online: null | { status: string; players: number; id: number | null; nick: string }; chat: { name: string; text: string; color: string }[];
   camera: null | { mode: 'selfie' | 'rear' }; flash: number;
   quest: string | null; rental: null | { min: number; cost: number }; trip: number; emote: string | null; hotbar: { id: string; name: string; key: number }[]; tradeInvite: string | null;
@@ -89,13 +92,13 @@ export type Panel =
   | { type: 'shop'; kind: ShopKind; title: string; items: string[] } | { type: 'kiosk'; id: number } | { type: 'market'; sellUid?: string }
   | { type: 'cityhall' } | { type: 'fines' } | { type: 'notices'; board: string } | { type: 'tuning'; uid: string } | { type: 'trunk'; uid: string } | { type: 'clothes' } | { type: 'barber' } | { type: 'hospital' } | { type: 'police'; title: string }
   | { type: 'property'; b: number; unit: number } | { type: 'garage'; id: number } | { type: 'vadmin'; village: string } | { type: 'factory' } | { type: 'bank' }
-  | { type: 'catGuide' } | { type: 'pc'; mode: 'office' | 'home' } | { type: 'officehr' } | { type: 'livestock' } | { type: 'dealer'; scooter?: boolean } | { type: 'trucker' } | { type: 'emotes'; dance?: boolean } | { type: 'passport' } | { type: 'trade' } | { type: 'tradeInvite' } | { type: 'plant'; key: string; basement: boolean } | { type: 'quest' } | { type: 'editor'; fresh: boolean } | { type: 'listing'; uid: string; slot: number } | { type: 'info'; title: string; text: string } | { type: 'map'; mode: 'waypoint' | 'taxi' | 'autopilot' } | { type: 'phone'; tab?: string } | { type: 'onlineJoin' } | { type: 'inventory' } | { type: 'promo' } | { type: 'settings' } | { type: 'help'; tab?: string } | { type: 'farm' } | { type: 'radio'; listenOnly?: boolean } | { type: 'bar'; name?: string; casino?: boolean } | { type: 'ozgim' } | { type: 'casino'; name?: string } | { type: 'roulette'; name?: string } | { type: 'svc'; kind: SvcKind } | { type: 'ads' };
+  | { type: 'catGuide' } | { type: 'courierhr' } | { type: 'pc'; mode: 'office' | 'home' } | { type: 'officehr' } | { type: 'livestock' } | { type: 'dealer'; scooter?: boolean } | { type: 'trucker' } | { type: 'emotes'; dance?: boolean } | { type: 'passport' } | { type: 'trade' } | { type: 'tradeInvite' } | { type: 'plant'; key: string; basement: boolean } | { type: 'quest' } | { type: 'editor'; fresh: boolean } | { type: 'listing'; uid: string; slot: number } | { type: 'info'; title: string; text: string } | { type: 'map'; mode: 'waypoint' | 'taxi' | 'autopilot' } | { type: 'phone'; tab?: string } | { type: 'onlineJoin' } | { type: 'inventory' } | { type: 'promo' } | { type: 'settings' } | { type: 'help'; tab?: string } | { type: 'farm' } | { type: 'radio'; listenOnly?: boolean } | { type: 'bar'; name?: string; casino?: boolean } | { type: 'ozgim' } | { type: 'casino'; name?: string } | { type: 'roulette'; name?: string } | { type: 'svc'; kind: SvcKind } | { type: 'ads' };
 /** городские услуги: мойка, шиномонтаж, доставка, парковка, автомат, ломбард, садок, стоянка, запчасти */
 export type SvcKind = 'wash' | 'tire' | 'food' | 'park' | 'slot' | 'pawn' | 'fish' | 'impound' | 'parts' | 'charge';
-interface Prompt { text: string; keys: string[]; act: () => void; r?: () => void; l?: () => void }
+interface Prompt { text: string; keys: string[]; act: () => void; hold?: boolean; r?: () => void; l?: () => void; directR?: boolean }
 interface Debris { obj: THREE.Object3D; vx: number; vy: number; vz: number; wx: number; wz: number; rest: boolean }
-type TruckOrder = { name: string; x: number; z: number; cargo: string; pay: number; dist: number };
-type Job = { type: 'bus'; line: number; next: number; riders: number; earned: number; bus: Vehicle; stage: 'toBus' | 'drive' } | { type: 'farm'; stage: 'pickup' | 'feed' | 'eggs' | 'crate'; trough: number; fed: boolean[]; cycles: number } | { type: 'truck'; stage: 'toTruck' | 'drive' | 'return'; order: TruckOrder; drop: { x: number; z: number }; truck: Vehicle } | { type: 'factory'; stage: 'pickup' | 'load'; truck: number; trips: number } | { type: 'courier'; stage: 'pickup' | 'drop'; from: Building; to: Building; pay: number } | { type: 'combine'; earned: number; strips: boolean[] } | { type: 'shift'; b: number; served: number; cust: Ped | null; stage: 'enter' | 'wait' | 'leave'; t: number }
+type TruckOrder = { name: string; x: number; z: number; cargo: string; pay: number; dist: number; soloSupply?: SoloKioskTrip };
+type Job = { type: 'farm'; stage: 'pickup' | 'feed' | 'eggs' | 'crate'; trough: number; fed: boolean[]; cycles: number } | { type: 'truck'; stage: 'toTruck' | 'drive' | 'return'; order: TruckOrder; drop: { x: number; z: number }; truck: Vehicle } | { type: 'factory'; stage: 'pickup' | 'load'; truck: number; trips: number } | { type: 'combine'; earned: number; strips: boolean[] } | { type: 'shift'; b: number; served: number; cust: Ped | null; stage: 'enter' | 'wait' | 'leave'; t: number }
   | { type: 'doctor'; served: number; phase: 'idle' | 'pick' | 'treat'; need: number; timer: number; cust: Ped | null; t: number };
 
 export interface GameCallbacks {
@@ -142,7 +145,7 @@ export const QUEST_STEPS = [
 ];
 const PHOTO_KEY = 'losgorod_photos';
 /** пропы-услуги → раздел панели */
-const SVC_PROPS: Record<string, SvcKind | undefined> = { washbay: 'wash', tirestack: 'tire', parkmeter: 'park', slot: 'slot', pawnshop: 'pawn', foodbox: 'food', fishkeeper: 'fish', impound: 'impound', partsshop: 'parts' };
+const SVC_PROPS: Record<string, SvcKind | undefined> = { washbay: 'wash', tirestack: 'tire', parkmeter: 'park', slot: 'slot', pawnshop: 'pawn', foodbox: 'food', fishkeeper: 'fish', impound: 'impound', partsshop: 'parts', evcharger: 'charge' };
 const SVC_TITLES: Record<SvcKind, string> = {
   wash: 'Автомойка', tire: 'Шиномонтаж', food: 'Доставка еды', park: 'Платная парковка', slot: 'Игровой автомат',
   pawn: 'Ломбард', fish: 'Садок: сдать улов', impound: 'Штрафстоянка и эвакуатор', parts: 'Автомагазин запчастей',
@@ -174,6 +177,7 @@ export class Game {
   inVeh: Vehicle | null = null; passenger = false;
   private custodyCar: Vehicle | null = null; private custodyStuck = 0; private custodyReplan = 0; private custodyLast = {x:0,z:0}; private custodyNotice = 0;
   camYaw = 0; camPitch = 0.25; camDist = 5; lastLook = 0;
+  private stableRideCamera: { vehicle: Vehicle; y: number } | null = null;
   /** вид от первого лица */
   firstPerson = false;
   /** угол поворота персонажа в 3D-превью одежды */
@@ -196,8 +200,6 @@ export class Game {
   crouch = false; editorYaw = 0; chatFocus: ((openingKey?: string) => void) | null = null; viewOffsetOn = false;
   rideDist = 0; private pedNetT = 0; private bazaarT = 0;
   private pendingBuy: { slot: number; price: number; seller: number; t: number } | null = null;
-  /** сколько стоим на остановке (посадка пассажиров) */
-  private busDwellT = 0;
   combat!: Combat; rideRemote: { id: number; seat: number } | null = null;
   /** аттракционы парка: динамические модели + поездка игрока */
   rides: ParkRides | null = null;
@@ -209,7 +211,13 @@ export class Game {
   seenNow = false;
   rideOn: { id: string; name: string; t: number; dur: number } | null = null;
   lying = false; carrying = false; autopilot = false; destination: { x: number; z: number } | null = null;
+  private carriedScooter: Vehicle | null = null;
+  private scooterSceneKey = '';
+  private courierHold = { id: '', t: 0 };
+  private courierScene: (ReturnType<typeof makeCourierCutscene> & { t: number; orderId: string; world: GameState }) | null = null;
+  private pendingCourierPayout: {world:GameState; net:NetClient; revision:number; order:CourierOrder; index:number; completed:number; selected?:string} | null = null;
   job: Job | null = null; taxi: { v: Vehicle; stage: 'coming' | 'waiting' | 'riding' | 'arrived' | 'leaving'; dist: number; t: number } | null = null;
+  private kioskSupplyRetryAt = 0;
   service: { v: Vehicle; kind: 'police' | 'ambulance'; t: number; treated?: boolean; done?: boolean } | null = null;
   debris: Debris[] = []; marker!: THREE.Mesh; flash!: THREE.PointLight; headlight!: THREE.SpotLight; neonLight!: THREE.PointLight;
   bustT = 0; noPoliceT = 0; private policeSpawnT = 0; robbedAt = new Map<number, number>();
@@ -354,7 +362,7 @@ export class Game {
   wall: { nx: number; nz: number } | null = null; coverOn = false; private coverLostT = 0; private coverSlide = false; private wallJumpT = 0;
   private exhaustT = 0; private backfireT = 0;
   private backfires: { s: THREE.Sprite; life: number }[] = [];
-  rental: { v: Vehicle; t: number; paid: number } | null = null;
+  rental: { v: Vehicle; t: number; paid: number; rate: number; minutes: number } | null = null;
   drugT = 0; localChat: ChatMsg[] = [];
   trade: { peer: number; name: string; mine: Record<string, number>; myMoney: number; theirs: Record<string, number>; theirMoney: number; myReady: boolean; theirReady: boolean; th?: string; th2?: string; view: 'theirs' | 'mine' } | null = null;
   tradeInvite: { from: number; name: string; t: number } | null = null;
@@ -449,6 +457,7 @@ export class Game {
     // Отсутствующий слот создаётся заново, повреждённый не затирается.
     this.state = this.offlineWalk ? createWalkState(this.L.playerSpawn) : loaded ?? newState(opts.gender, this.L.playerSpawn);
     this.player = new Character(this.state.look);
+    this.syncCourierVisual();
     this.scene.add(this.player.root);
     this.combat = new Combat(this);
     this.input = new Input(this.renderer.domElement);
@@ -486,6 +495,7 @@ export class Game {
     this.mapIdx = new MapIndex(this.L);
     P(0.98, 'Размещение игрока');
     this.restorePosition();
+    this.syncScooterScene(true);
     if (this.offlineWalk) this.startOfflineWalk();
     else this.restoreSoloCustody();
     this.sound.setVolume(this.settings.volume, this.settings.muted); this.voice.setVolume(this.settings.voiceVolume);
@@ -590,6 +600,7 @@ export class Game {
     if (!this.renderer) return;
     const w = this.container.clientWidth || window.innerWidth, h = this.container.clientHeight || window.innerHeight;
     this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    if (this.courierScene) { this.courierScene.camera.aspect = w / h; this.courierScene.camera.updateProjectionMatrix(); }
   }
   // ================= ТРАНСПОРТ: создание =================
   private startOfflineWalk() {
@@ -625,7 +636,119 @@ export class Game {
     this.toast('Машина возвращена на дорогу');
   }
   addVehicle(v: Vehicle) { this.vehicles.push(v); this.vehGroup.add(v.model.group); v.sync(); return v; }
-  removeVehicle(v: Vehicle) { const i = this.vehicles.indexOf(v); if (i >= 0) this.vehicles.splice(i, 1); v.dispose(); }
+  removeVehicle(v: Vehicle) {
+    if (this.carriedScooter === v) { this.carriedScooter = null; this.carrying = false; }
+    const i = this.vehicles.indexOf(v); if (i >= 0) this.vehicles.splice(i, 1); v.dispose();
+  }
+  private sameScooterLocation(a: Location | null | undefined, b: Location | null | undefined) {
+    return !!a && !!b && a.b === b.b && a.unit === b.unit && a.sub === b.sub;
+  }
+  /** Indoor models are scene siblings, never children of the disposable
+   * interior geometry. An old save with no indoor field remains outdoors. */
+  private syncScooterScene(force = false) {
+    const loc = this.interior ? this.state.location : null;
+    const key = loc ? `${loc.b}:${loc.unit ?? ''}:${loc.sub ?? ''}` : 'outside';
+    if (!force && key === this.scooterSceneKey) return;
+    this.scooterSceneKey = key;
+    for (const v of this.vehicles) {
+      if (!v.isScooter || !v.owned || v === this.carriedScooter) continue;
+      const indoor = v.owned.scooterIndoor;
+      if (validScooterIndoor(indoor)) {
+        if (this.sameScooterLocation(indoor.location, loc)) {
+          this.scene.add(v.model.group); v.place(indoor.x, indoor.z, indoor.a, indoor.y); v.model.group.visible = true;
+        } else {
+          this.vehGroup.add(v.model.group); v.model.group.visible = false;
+        }
+      } else {
+        if (v.model.group.parent !== this.vehGroup) {
+          this.vehGroup.add(v.model.group);
+          const p = v.owned.pos; if (p) v.place(p.x, p.z, p.a, p.y ?? 0);
+        }
+        v.model.group.visible = true;
+      }
+    }
+  }
+  private alignCarriedScooter(v: Vehicle) {
+    v.model.group.position.set(0, .9, .64); v.model.group.rotation.set(0, Math.PI / 2, 0);
+  }
+  private pickUpScooter(v: Vehicle) {
+    if (this.carrying || this.inVeh || this.rideRemote || this.rideOn || this.lying || this.furnitureSeat || this.fallT > 0 || !v.owned || !v.isScooter || !this.vehicles.includes(v)
+      || v.hasDriver || Math.abs(v.speed) > .3 || this.state.listings?.some(l => l.uid === v.owned!.uid)
+      || !v.model.group.visible || (this.interior ? v.model.group.parent !== this.scene : v.model.group.parent !== this.vehGroup)
+      || Math.abs(v.y - this.py) > 1.5 || Math.hypot(v.x - this.px, v.z - this.pz) > 3) return false;
+    this.carriedScooter = v; this.carrying = true; this.emote = null;
+    if (this.coverOn) this.exitCover();
+    this.player.setItem('none');
+    this.player.root.add(v.model.group);
+    this.alignCarriedScooter(v);
+    this.save(); // Publish removal of the old parked position as soon as possible.
+    this.toast('🛴 Самокат в руках · F — поставить');
+    return true;
+  }
+  /** Never put a scooter inside a wall; try several nearby positions. On a
+   * forced drop (fainting/arrest), use the player's own floor position as a
+   * last resort, rather than teleporting the held vehicle with the player. */
+  private putDownScooter(forced = false) {
+    const v = this.carriedScooter;
+    if (!v?.owned) return false;
+    let spot: { x: number; z: number; y: number } | null = null;
+    for (const turn of [0, .8, -.8, 1.55, -1.55, Math.PI]) {
+      const a = this.pa + turn, x = this.px + Math.sin(a) * 1.05, z = this.pz + Math.cos(a) * 1.05;
+      const y = this.activeCol.groundAt(x, z, this.py, .45, .2);
+      const p = {x, z};
+      if (Math.abs(y - this.py) > .5 || this.activeCol.pushCircle(p, Math.max(.28, v.spec.wid / 2), y, v.spec.hei, .25)) continue;
+      if (this.interior && (x < this.interior.bounds.x0 + .3 || x > this.interior.bounds.x1 - .3 || z < this.interior.bounds.z0 + .3 || z > this.interior.bounds.z1 - .3)) continue;
+      spot = {x, z, y}; break;
+    }
+    if (!spot && forced) spot = {x:this.px, z:this.pz, y:this.activeCol.groundAt(this.px, this.pz, this.py, .45, .2)};
+    if (!spot) { this.toast('Нет свободного места — отойдите от стены'); return false; }
+    this.carriedScooter = null; this.carrying = false;
+    if (this.interior && this.state.location) {
+      v.owned.scooterIndoor = {location:{...this.state.location}, x:spot.x, z:spot.z, a:this.pa, y:spot.y};
+      this.scene.add(v.model.group);
+    } else {
+      delete v.owned.scooterIndoor;
+      v.owned.pos = {x:spot.x, z:spot.z, a:this.pa, y:spot.y};
+      this.vehGroup.add(v.model.group);
+    }
+    v.speed = 0; v.immersion = 0;
+    v.place(spot.x, spot.z, this.pa, spot.y); v.model.group.visible = true;
+    if (!forced) { this.save(); this.toast('🛴 Самокат поставлен'); }
+    return true;
+  }
+  private ownScooterHome() {
+    const loc = this.state.location, b = loc && this.L.buildings[loc.b];
+    if (!this.interior || !loc || !b) return false;
+    if (b.kind === 'house' || b.kind === 'vhouse') return loc.sub === undefined && this.state.properties.includes(`${b.id}:0`);
+    return b.kind === 'apartment' && loc.unit !== undefined && this.state.properties.includes(`${b.id}:${loc.unit}`);
+  }
+  private chargeScooterAtHome(v: Vehicle) {
+    if (!v.owned || !v.isScooter || !this.ownScooterHome() || (v !== this.carriedScooter && (!v.owned.scooterIndoor || !this.sameScooterLocation(v.owned.scooterIndoor.location, this.state.location) || Math.hypot(v.x-this.px, v.z-this.pz) > 3))) return false;
+    if (v.fuel >= 99.99) { this.toast('Самокат уже заряжен'); return false; }
+    if (!this.chargeBattery(v, 0)) return false;
+    this.toast(this.online ? '⚡ Самокат заряжен дома · сохранение отправлено' : '⚡ Самокат заряжен дома');
+    return true;
+  }
+  /** Charge and payment share one snapshot. A rejected local write or online
+   * queue rolls both back; a queued online save still awaits server approval. */
+  private chargeBattery(v: Vehicle, cost: number): boolean {
+    if (this.disposed || this.initializing || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
+      || (this.onlineRequired && !this.online) || (this.online && (!this.net?.sessionReady || !this.net.accountSaved))) {
+      this.toast('Дождитесь подключения и сохранения'); return false;
+    }
+    const money = this.state.money, fuel = v.fuel, ownedFuel = v.owned?.fuel;
+    if (cost && !this.pay(cost)) return false;
+    v.fuel = 100; if (v.owned) v.owned.fuel = 100;
+    if (v.isScooter) v.model.updateScooterDisplay(v.speed, v.fuel);
+    let saved = false;
+    try { saved = this.persistState(true); } catch { /* storage or queue failure */ }
+    if (!saved) {
+      this.state.money = money; v.fuel = fuel; if (v.owned && ownedFuel !== undefined) v.owned.fuel = ownedFuel;
+      if (v.isScooter) v.model.updateScooterDisplay(v.speed, v.fuel);
+      this.toast('Не удалось сохранить зарядку. Изменение отменено'); return false;
+    }
+    return true;
+  }
   private spawnStaticVehicles() {
     for (const s of this.L.staticVehicles) { const v = new Vehicle(s.type, 'deco', s.color); v.place(s.x, s.z, s.a); this.addVehicle(v); }
     for (const s of this.L.parked) { const v = new Vehicle(s.type, 'parked'); v.place(s.x, s.z, s.a); this.addVehicle(v); }
@@ -808,6 +931,7 @@ export class Game {
     this.setInterior(it, kind);
     this.state.location = { b: b.id };
     this.syncHomeSpeakerVisual();
+    if (this.carriedScooter) this.save();
     if (!silent) this.sound.door();
     this.lastBuilding = b;
   }
@@ -824,11 +948,13 @@ export class Game {
     this.setInterior(buildInterior(kind, { seed: b.id * 10 + unit }), kind);
     this.state.location = { b: b.id, unit };
     this.syncHomeSpeakerVisual();
-    if (!silent) { this.sound.door(); this.save(); }
+    if (!silent) this.sound.door();
+    if (!silent || this.carriedScooter) this.save();
   }
   enterMallShop(b: Building, kind: InteriorKind, idx: number, silent = false) {
     this.setInterior(buildInterior(kind, { seed: idx }), kind);
     this.state.location = { b: b.id, sub: idx };
+    if (this.carriedScooter) this.save();
     if (!silent) this.sound.door();
   }
   exitInterior() {
@@ -841,18 +967,18 @@ export class Game {
       const owned = [0, 1, 2, 3].map((u) => this.state.properties.includes(`${b.id}:${u}`));
       const it = buildInterior('hall', { seed: b.id, owned });
       this.setInterior(it, 'hall', it.doorSpots['apt' + loc.unit]);
-      this.state.location = { b: b.id }; this.sound.door(); return;
+      this.state.location = { b: b.id }; if (this.carriedScooter) this.save(); this.sound.door(); return;
     }
     if (loc.sub !== undefined && (b.kind === 'vhouse' || b.kind === 'house')) { // из подвала — в дом, к люку
       const hk: InteriorKind = b.kind === 'house' ? 'house_city' : 'house_village';
       const it = buildInterior(hk, { seed: b.id });
       this.setInterior(it, hk, it.doorSpots['hatch']);
-      this.state.location = { b: b.id }; this.syncHomeSpeakerVisual(); this.sound.door(); return;
+      this.state.location = { b: b.id }; this.syncHomeSpeakerVisual(); if (this.carriedScooter) this.save(); this.sound.door(); return;
     }
     if (loc.sub !== undefined && b.kind === 'mall') { // из магазина — в зал торгового центра
       const it = buildInterior('mall', { seed: b.id });
       this.setInterior(it, 'mall', it.doorSpots['shop' + loc.sub]);
-      this.state.location = { b: b.id }; this.sound.door(); return;
+      this.state.location = { b: b.id }; if (this.carriedScooter) this.save(); this.sound.door(); return;
     }
     // на улицу к наружной двери именно этого здания
     if (this.interior) { this.interior.dispose(); this.peds.clearStatic(); }
@@ -863,7 +989,7 @@ export class Game {
   }
   // ================= ГЛОБАЛЬНЫЕ КЛАВИШИ =================
   private globalKey(code: string, event?: KeyboardEvent) {
-    if (this.intro || this.bankSync || this.onlineExitPending || (this.onlineRequired && (!this.online || !this.net?.sessionReady))) return;
+    if (this.intro || this.courierScene || this.bankSync || this.onlineExitPending || (this.onlineRequired && (!this.online || !this.net?.sessionReady))) return;
     if (this.offlineWalk) {
       // Модальная форма автовхода отключает ввод вне игрового panel.
       if (this.input && !this.input.enabled && !this.panel) return;
@@ -942,7 +1068,7 @@ export class Game {
   }
   openComputerRadio() { if (this.selectComputerRadioSource()) this.openPanel({type:'radio'}); }
   openPanel(p: Panel) {
-    if (this.economyLabPaused || this.bankSync || this.onlineExitPending) return;
+    if (this.courierScene || this.economyLabPaused || this.bankSync || this.onlineExitPending) return;
     if (this.offlineWalk && !['settings', 'map', 'help'].includes(p.type)) { this.toast('Во время прогулки доступны поездка, карта и настройки'); return; }
     if (this.offlineWalk) this.stopOfflineWalkCar();
     if (this.soloDetained() && p.type !== 'settings') { this.toast('Вы задержаны'); return; }
@@ -954,7 +1080,7 @@ export class Game {
       const car = this.vehicles.find(v => v.owned?.uid === uid);
       const anim = car && this.testTrunks.get(car); if (anim) anim.opening = false;
     }
-    this.panel = null; this.lookOrbit = 0; if (this.input) { this.input.enabled = !this.bankSync && !this.economyLabPaused && !this.onlineExitPending; this.input.releaseAll(); } this.cb.onPanel(null);
+    this.panel = null; this.lookOrbit = 0; if (this.input) { this.input.enabled = !this.courierScene && !this.bankSync && !this.economyLabPaused && !this.onlineExitPending; this.input.releaseAll(); } this.cb.onPanel(null);
   }
   toast(t: string) { this.cb.onToast(t); }
   // ================= ЦИКЛ =================
@@ -966,7 +1092,8 @@ export class Game {
     this.measure(real);
     const dt = Math.min(real, 0.05);
     try { this.update(dt); } catch (e) { console.error(e); }
-    this.renderer.render(this.scene, this.camera);
+    const cut = this.courierScene;
+    this.renderer.render(cut?.scene ?? this.scene, cut?.camera ?? this.camera);
     this.input.endFrame();
   };
   private measure(real: number) {
@@ -984,6 +1111,12 @@ export class Game {
     // This also covers a world that entered online from solo: while the
     // authenticated session is unavailable its simulation must not advance.
     if (!this.intro && ((this.online && !this.net?.sessionReady) || (this.onlineRequired && !this.online))) { this.emitHud(dt); return; }
+    this.clearAcknowledgedCourierPayout();
+    if (this.courierScene) {
+      this.updateCourierCutscene(dt);
+      if (this.online) this.updateNet(dt);
+      this.emitHud(dt); return;
+    }
     this.maybeOpenOnlineEditor();
     const s = this.state;
     this.ensureOwnedMask();
@@ -998,10 +1131,14 @@ export class Game {
     // Capture local vehicles before both player and NPC movement in this frame.
     const pedVehicleStarts = this.interior ? undefined : this.capturePedVehicleMotion();
     if (!this.panel && !detained) this.handleInput(dt);
+    else this.resetCourierHold();
+    if (this.courierScene) return;
     if (detained && this.state.soloCustody?.phase === 'jailed') {
       this.player.root.position.set(this.px, this.py, this.pz); this.player.root.rotation.set(0, this.pa, 0); this.player.pose('idle', performance.now()/1000);
     } else this.updatePlayer(dt);
     this.player.setWet(wetClothingFlags(this.state));
+    this.syncScooterScene();
+    this.syncCourierVisual();
     this.updateSoloCustody(dt);
     this.enforceWorldBounds();
     this.updateWorldSystems(dt, pedVehicleStarts);
@@ -1015,7 +1152,7 @@ export class Game {
     const result = new Map<Vehicle, PedVehicleMotion>();
     for (const v of this.vehicles) {
       // Interpolated remote snapshots cannot establish a reliable travelled path.
-      if (v.role === 'remote' || v.role === 'npcpuppet') continue;
+      if (v.role === 'remote' || v.role === 'npcpuppet' || v === this.carriedScooter || v.owned?.scooterIndoor) continue;
       result.set(v,{x:v.x,y:v.y,z:v.z,heading:v.heading,speed:v.speed});
     }
     return result;
@@ -1051,7 +1188,7 @@ export class Game {
     if (this.online) for (const r of this.remotes.values()) if (r.ikey && r.veh) indoors.add(r.veh);
     const beachPoints = this.observedDistantBeachPoints();
     return this.vehicles.filter(v=>{
-      if (indoors.has(v)) return false;
+      if (indoors.has(v) || v === this.carriedScooter || v.owned?.scooterIndoor) return false;
       // Include a long rotated body at the simulation edge and the bounded
       // distance a moving car can cover in the beach steering lookahead.
       const extent = Math.SQRT2 * ((v.spec.len + v.spec.wid) / 2 + 1);
@@ -1230,10 +1367,12 @@ export class Game {
     const fee = Math.min(s.money, 500);
     s.money -= fee; s.health = 60; s.food = Math.max(s.food, 40); s.water = Math.max(s.water, 40); s.energy = Math.max(s.energy, 40); s.wanted = 0;
     if (this.inVeh) this.exitVehicle(true);
+    const droppedScooter = !!this.carriedScooter && this.putDownScooter(true);
     if (this.interior) { const loc = s.location; if (loc) { this.interior.dispose(); this.peds.clearStatic(); this.interior = null; this.activeCol = this.col; this.W.root.visible = true; this.vehGroup.visible = true; this.sun.visible = true; s.location = null; } }
     const hosp = this.L.buildings.filter((b) => b.kind === 'hospital').sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))[0];
     this.lying = false; this.carrying = false; this.job = null;
     if (hosp) this.placeOutsideAt(hosp);
+    if (droppedScooter) { this.syncScooterScene(true); this.save(); }
     this.toast(`Вы потеряли сознание и очнулись у больницы. Лечение: $${fee}`);
   }
   damagePlayer(d: number, msg?: string) {
@@ -1298,14 +1437,15 @@ export class Game {
     }
     // F — посадка и выход, E — контекстные действия.
     if (I.pressed(K.packCamp) && !this.inVeh && !this.rideRemote) this.packCamp();
-    if (I.pressed(K.enterVehicle)) { if (this.inVeh) this.exitVehicle(); else if (this.rideRemote) this.exitRemoteRide(); else this.tryEnterVehicle(); }
+    if (I.pressed(K.enterVehicle)) { if (this.carriedScooter) this.putDownScooter(); else if (this.inVeh) this.exitVehicle(); else if (this.rideRemote) this.exitRemoteRide(); else this.tryEnterVehicle(); }
     if ((I.pressed(K.sitFurniture) || (this.furnitureSeat && I.vPressed('jump'))) && !this.inVeh && !this.rideRemote) this.toggleFurnitureSeat();
-    if (I.vPressed('enter')) { if (this.inVeh) this.exitVehicle(); else if (this.rideRemote) this.exitRemoteRide(); else this.tryEnterVehicle(); }
+    if (I.vPressed('enter')) { if (this.carriedScooter) this.putDownScooter(); else if (this.inVeh) this.exitVehicle(); else if (this.rideRemote) this.exitRemoteRide(); else this.tryEnterVehicle(); }
     const eKey = (I.pressed(K.interact) && !(v && v.isHeli)) || I.vPressed('interact');
     if (eKey) {
       if (this.prompt?.keys.includes('E') || (I.vPressed('interact') && this.prompt?.keys.includes('F'))) {
         const p = this.prompt;
-        if (p.r || p.l) {
+        if (p.hold) { /* handled continuously below; a tap cannot deliver */ }
+        else if ((p.r || p.l) && !p.directR) {
           const label = (key: string, fallback: string) => p.text.match(new RegExp(`${key}\\s*—\\s*([^·]+)`))?.[1].trim() || fallback;
           const choices = [{ label: label('E', 'Основное действие'), run: p.act }];
           if (p.r) choices.push({ label: label('R', 'Начать смену'), run: p.r });
@@ -1316,8 +1456,14 @@ export class Game {
       else if (I.vPressed('interact') && this.inVeh) this.exitVehicle();
       else if (I.vPressed('interact') && this.rideRemote) this.exitRemoteRide();
     }
-    if (I.pressed(K.work) && !this.lying) this.cycleWeapon();
-    // Все действия у объектов выбираются по E; R остаётся переключением оружия.
+    this.updateCourierHold(dt);
+    if (this.courierScene) return;
+    if ((I.pressed(K.work) || I.vPressed('work')) && !this.lying) {
+      if (this.prompt?.directR && this.prompt.r) this.prompt.r();
+      else if (I.pressed(K.work)) this.cycleWeapon();
+    }
+    // Most multi-action prompts still use the E context menu; the scooter's
+    // explicitly labelled R action also has a direct keyboard/touch shortcut.
     if (I.vPressed('phone')) this.togglePanel({ type: 'phone' });
     if (I.vPressed('inventory')) this.togglePanel({ type: 'inventory' });
     if (I.vPressed('map')) this.togglePanel({ type: 'map', mode: 'waypoint' });
@@ -1456,6 +1602,9 @@ export class Game {
       // столкновение с машинами
       for (const v of this.vehicles) {
         if (!this.vehGroup.visible) break;
+        // A held or indoor scooter has no outdoor physics, even when its last
+        // saved street coordinates are close to the player.
+        if (v === this.carriedScooter || v.owned?.scooterIndoor) continue;
         const ddx = p.x - v.x, ddz = p.z - v.z; if (Math.abs(ddx) + Math.abs(ddz) > 10) continue;
         const f = Math.sin(v.heading), g = Math.cos(v.heading);
         const lf = ddx * f + ddz * g, ll = ddx * g - ddz * f;
@@ -1538,6 +1687,7 @@ export class Game {
     }
     ch.root.position.set(this.px, this.py + this.dip, this.pz); ch.root.rotation.set(0, this.pa, 0); ch.root.scale.setScalar(1);
     ch.pose(pose, performance.now() / 1000, phase, lean, move);
+    if (this.carriedScooter) ch.carryBox.visible = false;
     if (this.fishT >= 0 && ch.item === 'rod' && !inWater && !cp && !this.carrying) {
       applyFishingVisual(ch, true);
     }
@@ -1613,9 +1763,10 @@ export class Game {
     if (!canDrive(this.state.documents, v.spec.body)) { this.toast('Нужна водительская лицензия — получите её в мэрии. Без неё можно ездить только на электросамокате'); return; }
     if (v.owned && this.listingOfUid(v.owned.uid)) { this.toast('Машина выставлена на продажу. Снимите объявление (E)'); return; }
     if (v.role === 'rental') {
-      if (this.state.money < SCOOTER_RATE) { this.toast(`Аренда самоката: $${SCOOTER_RATE}/мин — недостаточно денег`); return; }
-      this.state.money -= SCOOTER_RATE; this.rental = { v, t: 0, paid: SCOOTER_RATE };
-      this.toast(`🛴 Аренда началась: $${SCOOTER_RATE} в минуту. X — трюк, E — завершить`);
+      const rate=this.state.courier?.wearing ? COURIER_SCOOTER_RATE : SCOOTER_RATE;
+      if (this.state.money < rate) { this.toast(`Аренда самоката: $${rate}/мин — недостаточно денег`); return; }
+      this.state.money -= rate; this.rental = { v, t: 0, paid: rate, rate, minutes: 1 };
+      this.toast(`🛴 Аренда началась: $${rate} в минуту${rate===COURIER_SCOOTER_RATE ? ' (тариф курьера)' : ''}. X — трюк, F — завершить`);
     }
     if (v.role === 'deco') { this.toast(v.spec.body === 'semi' ? 'Фура заперта — используется для погрузки' : 'Машина заперта — это товар продавца'); return; }
     if (v.role === 'aicombine') { this.toast('Комбайн занят работой'); return; }
@@ -1734,7 +1885,7 @@ export class Game {
     if (!placed) { this.px = v.x; this.pz = v.z; }
     this.py = this.col.groundAt(this.px, this.pz, v.y + 2, 3); this.pa = v.heading;
     if (!this.passenger) { v.hasDriver = false; v.speed = 0; v.wheelie = 0; v.lean = 0; if (v.isHeli) v.vy = 0; }
-    if (this.rental && this.rental.v === v) { const m = Math.max(1, Math.ceil((this.rental.paid / SCOOTER_RATE))); this.toast(`🛴 Аренда завершена: ${m} мин · $${this.rental.paid}`); this.rental = null; }
+    if (this.rental && this.rental.v === v) { const m = this.rental.minutes; this.toast(`🛴 Аренда завершена: ${m} мин · $${this.rental.paid}`); this.rental = null; }
     if (this.taxi && this.taxi.v === v && this.passenger) {
       if (this.taxi.stage === 'arrived' || this.taxi.stage === 'waiting') { this.taxi.stage = 'leaving'; this.taxi.t = 0; v.ai = new AIDriver(); this.setWanderRoute(v, v.ai); }
     }
@@ -1831,7 +1982,7 @@ export class Game {
     this.player.pose(seatPose(v.model.driver, 0), 0, 0, v.isRide ? v.lean : -v.steer);
     if (this.rental && this.rental.v === v) {
       this.rental.t += dt;
-      if (this.rental.t >= 60) { this.rental.t -= 60; if (this.state.money < SCOOTER_RATE) { this.toast('Недостаточно денег — аренда завершена'); this.exitVehicle(true); return; } this.state.money -= SCOOTER_RATE; this.rental.paid += SCOOTER_RATE; }
+      if (this.rental.t >= 60) { const rental=this.rental; rental.t -= 60; if (this.state.money < rental.rate) { this.toast('Недостаточно денег — аренда завершена'); this.exitVehicle(true); return; } this.state.money -= rental.rate; rental.paid += rental.rate; rental.minutes++; }
     }
     this.driveByUpdate(dt, v);
     // фары
@@ -1911,7 +2062,7 @@ export class Game {
     for (const o of this.vehicles) {
       // Network copies, including offline parked snapshots, are visual and
       // interpolated. Never move or damage them as if this client owned them.
-      if (o === v || o.role === 'remote' || o.role === 'npcpuppet' || !o.model.group.visible) continue;
+      if (o === v || o.role === 'remote' || o.role === 'npcpuppet' || o === this.carriedScooter || o.owned?.scooterIndoor || !o.model.group.visible) continue;
       const dx = o.x - v.x, dz = o.z - v.z;
       const reach=Math.hypot(v.spec.len,v.spec.wid)/2+Math.hypot(o.spec.len,o.spec.wid)/2;
       if (Math.hypot(dx,dz)>reach) continue;
@@ -2047,12 +2198,12 @@ export class Game {
       return true;
     }).map(r => ({x:r.x,y:r.y,z:r.z}));
   }
-  private aiCtx(): AICtx { return { L: this.L, vehicles: this.vehicles, player: { x: this.px, y: this.py, z: this.pz, inVehicle: this.inVeh }, lightState: (n, ew) => this.lightState(n, ew), rand: () => this.rng.next(), col: this.col, pedestrians: this.interior ? [] : [...this.peds.peds.filter(p => p.kind !== 'static' && p.state !== 'gone' && p.state !== 'down' && p.state !== 'knocked' && p.active && (!this.peds.onlineMode || p.kind === 'puppet' || p.role === 'police')).map(p => ({x:p.x,y:p.kind === 'puppet' ? undefined : p.y,z:p.z})), ...this.nearbyRemotePedestrians()] }; }
+  private aiCtx(): AICtx { return { L: this.L, vehicles: this.vehicles.filter(v => v !== this.carriedScooter && !v.owned?.scooterIndoor), player: { x: this.px, y: this.py, z: this.pz, inVehicle: this.inVeh }, lightState: (n, ew) => this.lightState(n, ew), rand: () => this.rng.next(), col: this.col, pedestrians: this.interior ? [] : [...this.peds.peds.filter(p => p.kind !== 'static' && p.state !== 'gone' && p.state !== 'down' && p.state !== 'knocked' && p.active && (!this.peds.onlineMode || p.kind === 'puppet' || p.role === 'police')).map(p => ({x:p.x,y:p.kind === 'puppet' ? undefined : p.y,z:p.z})), ...this.nearbyRemotePedestrians()] }; }
   // ================= ТРАФИК =================
   private updateVehicleSinking(dt: number) {
     for (const v of this.vehicles) {
       // Remote vehicles follow their owner's network state, not local physics.
-      if (v.isHeli || v.role === 'remote' || v.role === 'npcpuppet' || v.role === 'deco') continue;
+      if (v.isHeli || v.role === 'remote' || v.role === 'npcpuppet' || v.role === 'deco' || v === this.carriedScooter || v.owned?.scooterIndoor) continue;
       const depth = this.waterDepthAt(v.x, v.z);
       v.immersion = nextImmersion(v.immersion, depth, dt);
       if (depth <= 0.55) continue;
@@ -2213,6 +2364,7 @@ export class Game {
     // иначе заказ и его счётчик продолжат работать без игрока.
     if (this.taxi && this.taxi.stage !== 'leaving') this.cancelTaxi();
     if (this.inVeh) this.exitVehicle(true);
+    if (this.carriedScooter) this.putDownScooter(true);
     this.closePanel(); this.state.soloCustody=next.state; this.state.wanted=0; this.bustT=0;
     this.custodyCar=plan.patrol; this.custodyCar.hasDriver=true; this.custodyCar.addDummyDriver(); this.custodyCar.ai=plan.route; this.custodyCar.ai.obeyLights=true;
     this.custodyCar.ai.onArrive=()=>this.arriveSoloCustody();
@@ -2455,11 +2607,13 @@ export class Game {
     if (this.interior) { this.toast('Выйдите на улицу'); return; }
     const v = this.vehicles.find((x) => x.owned?.uid === uidv); if (!v) return;
     if (v === this.inVeh) { this.toast('Вы уже в этой машине'); return; }
+    if (v === this.carriedScooter) { this.toast('Самокат уже у вас в руках'); return; }
     if (this.state.money < 150) { this.toast('Доставка стоит $150'); return; }
     const spot=this.findCarDeliverySpot(v,v);
     if (!spot) { this.toast('Рядом нет свободного сухого места для доставки'); return; }
-    v.place(spot.x, spot.z, spot.a, spot.y); v.speed = 0; v.immersion = 0;
+    if (v.owned?.scooterIndoor) { delete v.owned.scooterIndoor; this.vehGroup.add(v.model.group); v.model.group.visible = true; }
     if (v.owned) v.owned.pos = {x:spot.x,z:spot.z,a:spot.a,y:spot.y};
+    v.place(spot.x, spot.z, spot.a, spot.y); v.speed = 0; v.immersion = 0;
     this.state.money -= 150;
     this.save();
     this.toast(`${v.spec.name} доставлен к вам ($150)`); this.sound.coin();
@@ -2568,9 +2722,12 @@ export class Game {
   /** своя машина рядом (или та, в которой сидим) — для мойки и шиномонтажа */
   svcCar(): Vehicle | null {
     if (this.inVeh) return this.inVeh;
+    if (this.carriedScooter) return this.carriedScooter;
     let best: Vehicle | null = null, bd = 9;
     for (const v of this.vehicles) {
-      if (!v.owned) continue;
+      if (!v.owned || !v.model.group.visible || (this.interior
+        ? v.model.group.parent !== this.scene || !this.sameScooterLocation(v.owned.scooterIndoor?.location, this.state.location)
+        : !!v.owned.scooterIndoor || v.model.group.parent !== this.vehGroup)) continue;
       const d = Math.hypot(v.x - this.px, v.z - this.pz);
       if (d < bd) { bd = d; best = v; }
     }
@@ -2613,17 +2770,18 @@ export class Game {
   /** The payment and pending order are saved together, in the active world's
    * snapshot. A mode switch or reload cannot deliver into another account. */
   private queueDelivery(order: PendingDelivery, price: number): boolean {
-    if (this.disposed || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
-      || (this.onlineRequired && !this.online) || (this.online && !this.net?.sessionReady)) {
+    if (this.disposed || this.initializing || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
+      || (this.onlineRequired && !this.online) || (this.online && (!this.net?.sessionReady || !this.net.accountSaved))) {
       this.toast('Заказ недоступен до завершения сохранения или подключения'); return false;
     }
+    const money = this.state.money;
     if (!this.pay(price)) return false;
     const oldSvc = this.state.svc;
     this.state.svc = { ...oldSvc, deliveries: [...(oldSvc?.deliveries ?? []), order] };
     let saved = false;
-    try { saved = this.save(); } catch { /* storage or snapshot error */ }
-    if (!this.online && !saved) {
-      this.state.money += price;
+    try { saved = this.persistState(true); } catch { /* storage or snapshot error */ }
+    if (!saved) {
+      this.state.money = money;
       if (oldSvc === undefined) delete this.state.svc; else this.state.svc = oldSvc;
       this.toast('Заказ отменён: не удалось сохранить игру. Деньги не списаны'); return false;
     }
@@ -2639,7 +2797,7 @@ export class Game {
     const m = MENU[id]; if (!m) return;
     if (this.state.svc?.deliveries?.some(d => d.kind === 'food')) { this.toast('Заказ уже в пути — дождитесь курьера'); return; }
     if (!this.queueDelivery({kind:'food', due:Date.now() + m.wait * 1000, items:[id, id]}, m.price)) return;
-    this.toast(`🛵 Заказ принят: ${m.name} — курьер будет через ~${m.wait} с`);
+    this.toast(`🛵 Заказ: ${m.name} — курьер будет через ~${m.wait} с${this.online ? ' · сохранение отправлено' : ''}`);
   }
   deliveryLeft() {
     const order = this.state.svc?.deliveries?.find(d => d.kind === 'food');
@@ -2731,11 +2889,13 @@ export class Game {
     if (!o || !VEHICLES[o.type]) { this.toast('Машина не найдена'); return false; }
     if (this.state.money < price) { this.toast('Недостаточно денег'); this.sound.error(); return false; }
     const v = this.ownedVehicleNear(uidv), spec=VEHICLES[o.type];
+    if (v && v === this.carriedScooter) { this.toast('Самокат уже у вас в руках'); return false; }
     const spot = this.findCarDeliverySpot(v ?? {spec,isHeli:spec.body==='heli'},v);
     if (!spot) { this.toast('Рядом нет свободного сухого места для доставки'); return false; }
     if (!this.pay(price)) return false;
     if (v) {
       if (this.inVeh === v) this.exitVehicle(true);
+      if (o.scooterIndoor) { delete o.scooterIndoor; this.vehGroup.add(v.model.group); v.model.group.visible = true; }
       v.place(spot.x, spot.z, spot.a, spot.y);
       v.speed = 0; v.immersion = 0;
     } else {
@@ -2771,20 +2931,25 @@ export class Game {
   /** зарядка электромобиля: бак = батарея */
   chargeCar() {
     const v = this.svcCar();
-    if (!v) { this.toast('Подъедьте к станции на электромобиле'); return; }
+    if (!v) { this.toast('Подъедьте к станции на электротранспорте'); return; }
+    const x = this.inVeh ? v.x : this.px, z = this.inVeh ? v.z : this.pz;
+    const vehicleX = v === this.carriedScooter ? this.px : v.x, vehicleZ = v === this.carriedScooter ? this.pz : v.z;
+    if (this.interior || Math.abs(v.speed) >= .5 || !this.L.props.some(p => p.t === 'evcharger'
+      && Math.hypot(p.x-x,p.z-z) < (this.inVeh ? 5 : 3.3) && Math.hypot(p.x-vehicleX,p.z-vehicleZ) < 5)) {
+      this.toast('Остановитесь у электрозарядки вместе с транспортом'); return;
+    }
     if (!v.spec.ev) { this.toast('Это не электромобиль — ему нужна АЗС'); return; }
-    if (v.fuel > 96) { this.toast('Батарея и так заряжена'); return; }
+    if (v.fuel >= 99.99) { this.toast('Батарея и так заряжена'); return; }
     const need = Math.round(100 - v.fuel), cost = Math.max(20, Math.ceil(need * 1.2));
-    if (!this.pay(cost)) return;
-    v.fuel = 100; if (v.owned) v.owned.fuel = 100;
-    this.toast(`⚡ Батарея заряжена (${need}% · $${cost})`);
-    this.save();
+    if (!this.chargeBattery(v, cost)) return;
+    this.toast(`⚡ Батарея заряжена (${need}% · $${cost})${this.online ? ' · сохранение отправлено' : ''}`);
   }
   /** канистра и запчасти из инвентаря — ставим у своей машины */
   private useCarPart(id: string, it: { fuel?: number; part?: 'wheel' | 'glass' | 'body' }) {
     const v = this.svcCar();
     if (!v) { this.toast('Нужно стоять у своей машины'); return false; }
     if (it.fuel) {
+      if (v.spec.ev) { this.toast('Электротранспорту нужна зарядка, а не бензин'); return false; }
       if (v.fuel > 96) { this.toast('Бак и так полный'); return false; }
       v.fuel = Math.min(100, v.fuel + it.fuel);
       if (v.owned) v.owned.fuel = v.fuel;
@@ -2812,26 +2977,34 @@ export class Game {
   private processDeliveries() {
     // Grant and removal are one snapshot write. If localStorage fails, keep
     // the order and inventory intact and retry instead of losing the purchase.
-    if (this.disposed || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
-      || (this.onlineRequired && !this.online) || (this.online && !this.net?.sessionReady)) return;
+    if (this.disposed || this.initializing || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
+      || (this.onlineRequired && !this.online) || (this.online && (!this.net?.sessionReady || !this.net.accountSaved))) return;
     const svc = this.state.svc, now = Date.now();
     if (now >= (this.deliveryRetryAt || 0) && svc?.deliveries?.length) {
-      const arrived = svc.deliveries.filter(order => order.due <= now);
+      const view = this.online ? this.net?.currentCourierView?.() : null;
+      const arrived = svc.deliveries.filter(order => order.online
+        ? !!view?.purchases.some(p=>p.id===order.online!.id && (p.status==='delivered' || p.status==='fallback'))
+        : order.due <= now);
       if (arrived.length) {
         const before = this.state.inventory, pending = svc.deliveries;
         const inventory = { ...before };
         for (const order of arrived) for (const id of order.items) inventory[id] = (inventory[id] ?? 0) + 1;
         this.state.inventory = inventory;
-        svc.deliveries = pending.filter(order => order.due > now);
+        // Online player orders deliberately have no deadline; remove the
+        // confirmed order itself, not just orders with an expired timer.
+        // Otherwise an arrived order stays in the queue and grants again.
+        const arrivedOrders = new Set(arrived);
+        svc.deliveries = pending.filter(order => !arrivedOrders.has(order));
         let saved = false;
-        try { saved = this.save(); } catch { /* storage or snapshot error */ }
-        if (!this.online && !saved) {
+        try { saved = this.persistState(true); } catch { /* storage or snapshot error */ }
+        if (!saved) {
           this.state.inventory = before; svc.deliveries = pending; this.deliveryRetryAt = now + 5000;
         } else {
           this.deliveryRetryAt = 0;
           for (const order of arrived) {
-            if (order.kind === 'food') this.toast(`🛵 Курьер привёз: ${ITEMS[order.items[0]]?.name ?? order.items[0]} ×${order.items.length} — в инвентаре`);
-            else this.toast(`📦 Курьер доставил заказ из «${order.place ?? 'магазина'}»`);
+            const suffix = this.online ? ' · сохранение отправлено' : '';
+            if (order.kind === 'food') this.toast(`🛵 Курьер привёз: ${ITEMS[order.items[0]]?.name ?? order.items[0]} ×${order.items.length} — в инвентаре${suffix}`);
+            else this.toast(`📦 Курьер доставил заказ из «${order.place ?? 'магазина'}»${suffix}`);
           }
           this.sound.coin();
         }
@@ -2918,7 +3091,12 @@ export class Game {
     const cx = this.camera.position.x, cz = this.camera.position.z, dd = this.drawDist() + CHUNK * 0.71;
     for (const c of this.W.chunks) c.group.visible = Math.hypot(c.cx - cx, c.cz - cz) < dd;
     const vd = this.drawDist() * 0.75;
-    for (const v of this.vehicles) if (v.role === 'parked' || v.role === 'rental' || v.role === 'deco' || v.role === 'job' || (v.owned && v !== this.inVeh)) v.model.group.visible = Math.abs(v.x - cx) + Math.abs(v.z - cz) < vd;
+    for (const v of this.vehicles) {
+      if (v === this.carriedScooter) { v.model.group.visible = true; continue; }
+      if (v.owned?.scooterIndoor) { v.model.group.visible = false; continue; }
+      if (v.role === 'parked' || v.role === 'rental' || v.role === 'deco' || v.role === 'job' || (v.owned && v !== this.inVeh))
+        v.model.group.visible = Math.abs(v.x - cx) + Math.abs(v.z - cz) < vd;
+    }
   }
   private updateEnvironment() {
     const h = this.state.gameTime / 60;
@@ -2996,13 +3174,13 @@ export class Game {
       if (dyn) dyn.y1 = open ? 0 : 2.6;
     });
   }
-  private updateKiosks() {
+  updateKiosks() {
     const now = Date.now();
     for (const k of this.state.kiosks) {
       if (!k) continue;
       const kiosk = Number.isSafeInteger(k.id) && k.id >= 0 ? this.L.kiosks[k.id] : undefined;
       const kt = kiosk && kiosk.id === k.id ? KIOSK_TYPES[kiosk.type] : undefined;
-      if (kt) advanceKioskIncome(k, kt.income, KIOSK_PERIOD * 1000, KIOSK_MAX_PERIODS, now);
+      if (kt) advanceHourlyKioskIncome(k, kt.income, now);
     }
   }
   /** глубина воды в точке (0 — сухо): русло реки по профилю, пруды и бассейны */
@@ -3033,6 +3211,7 @@ export class Game {
   private toggleFurnitureSeat() {
     if (this.furnitureSeat) { const p = this.furnitureSeat; this.furnitureSeat = null; this.px = p.fromX; this.pz = p.fromZ; return; }
     if (!this.interior || this.lying || this.rideOn || this.fallT > 0) return;
+    if (this.carriedScooter) { this.toast('Сначала поставьте самокат'); return; }
     const key = this.interiorKey();
     const seats = this.interior.seats.filter(s => Math.hypot(s.x - this.px, s.z - this.pz) < 1.6 &&
       !Array.from(this.remotes.values()).some(r => r.ikey === key && r.visible && Math.hypot(r.x - s.x, r.z - s.z) < 0.55));
@@ -3234,8 +3413,10 @@ export class Game {
         const ml = this.L.marketLot.find((m) => Math.hypot(m.x - v.x, m.z - v.z) < 26);
         if (ml) return { text: 'E — Продать машину на авторынке', keys: ['E'], act: () => this.openPanel({ type: 'market', sellUid: v.owned!.uid }) };
       }
+      const charger = this.L.props.find(p => p.t === 'evcharger' && Math.hypot(p.x - v.x, p.z - v.z) < 5);
+      if (charger && v.spec.ev && Math.abs(v.speed) < .5) return {text:'E — электрозарядка', keys:['E'], act:()=>this.openPanel({type:'svc',kind:'charge'})};
       const pump = this.L.props.find((p) => p.t === 'pump' && Math.abs(p.x - v.x) < 7 && Math.abs(p.z - v.z) < 7);
-      if (pump && !v.isHeli) {
+      if (pump && !v.isHeli && !v.spec.ev) {
         const need = Math.round(100 - v.fuel), cost = Math.ceil(need * 0.9);
         return { text: need > 1 ? `E — Заправить (${need} л, $${cost})` : 'Бак полон', keys: ['E'], act: () => { if (need <= 1) return; if (this.state.money < cost) { this.toast('Не хватает денег'); return; } this.state.money -= cost; v.fuel = 100; if (v.owned) v.owned.fuel = 100; this.toast('Бак заправлен'); this.sound.coin(); } };
       }
@@ -3247,16 +3428,31 @@ export class Game {
       for (const a of this.interior.acts) {
         const d = Math.hypot(a.x - px, a.z - pz);
         if (d > a.r || Math.abs((a.y ?? 0) - this.py) > 1.2 || d > bd) continue;
-        bd = d; best = this.actPrompt(a.action, a.label);
+        bd = d;
+        const courier = this.courierActiveOrder();
+        const cashier = a.action === 'counter' && courier?.stage === 'pickup' && this.state.location?.b === courier.from
+          && this.interior.npcs.some(n => n.role === 'cashier' && Math.hypot(n.x-a.x,n.z-a.z)<2.5);
+        best = cashier && courier ? {text:'E — забрать заказ у продавца',keys:['E'],act:()=>this.pickupCourier(courier.id)} : this.actPrompt(a.action, a.label);
       }
       if (this.job?.type === 'shift' && this.job.stage === 'wait') {
         const c = this.interior.acts.find((a) => a.action === 'counter');
         if (c && Math.hypot(c.x - px, c.z - pz) < 2.2) return { text: 'E — обслужить покупателя', keys: ['E'], act: () => this.serveCustomer() };
       }
       const seat = this.interior.seats.find(s => Math.hypot(s.x - px, s.z - pz) < 1.6);
-      if (seat && !best) return { text: `. / Ю — сесть: ${seat.label}`, keys: ['E'], act: () => this.toggleFurnitureSeat() };
       if (seat && best) best.text += ` · . / Ю — сесть: ${seat.label}`;
-      return best;
+      if (best) return best;
+      if (this.carriedScooter) {
+        const v = this.carriedScooter;
+        return this.ownScooterHome()
+          ? {text:'E — зарядить самокат дома · F — поставить', keys:['E','F'], act:()=>this.chargeScooterAtHome(v)}
+          : {text:'E / F — поставить самокат', keys:['E','F'], act:()=>this.putDownScooter()};
+      }
+      const scooter = this.vehicles.find(v => v.isScooter && v.owned && v.model.group.parent === this.scene && v.model.group.visible && Math.abs(v.y-this.py) < 1.5 && Math.hypot(v.x-px,v.z-pz) < 2.3);
+      if (scooter) return this.ownScooterHome()
+        ? {text:'E — взять самокат · R — зарядить дома', keys:['E','R'], act:()=>this.pickUpScooter(scooter), r:()=>this.chargeScooterAtHome(scooter), directR:true}
+        : {text:'E — взять самокат', keys:['E'], act:()=>this.pickUpScooter(scooter)};
+      if (seat) return { text: `. / Ю — сесть: ${seat.label}`, keys: ['E'], act: () => this.toggleFurnitureSeat() };
+      return null;
     }
     if (this.rideOn) return { text: `E — сойти (${this.rideOn.name})`, keys: ['E'], act: () => this.leaveRide() };
     // Door faces negative Z. The prompt is reachable outside the solid booth.
@@ -3306,7 +3502,7 @@ export class Game {
       const j = this.job, F = this.L.livestock;
       if (j.stage === 'pickup' && Math.hypot(F.feed.x - px, F.feed.z - pz) < 3) {
         const next = j.fed.findIndex((f) => !f);
-        return { text: 'E — взять мешок корма', keys: ['E'], act: () => { j.stage = 'feed'; j.trough = next < 0 ? 0 : next; this.carrying = true; this.toast(`Насыпьте корм в кормушку №${j.trough + 1}`); } };
+        return { text: 'E — взять мешок корма', keys: ['E'], act: () => { if (this.carriedScooter) { this.toast('Сначала поставьте самокат'); return; } j.stage = 'feed'; j.trough = next < 0 ? 0 : next; this.carrying = true; this.toast(`Насыпьте корм в кормушку №${j.trough + 1}`); } };
       }
       if (j.stage === 'feed') {
         // ближайшая пустая кормушка
@@ -3316,22 +3512,19 @@ export class Game {
         F.troughs.forEach((t, i) => { if (j.fed[i]) return; const d = Math.hypot(t.x - px, t.z + 1.4 - pz); if (d < bd) { bd = d; best = i; } });
         if (best >= 0) return { text: `E — насыпать корм (кормушка №${best + 1})`, keys: ['E'], act: () => this.farmStep(best) };
       }
-      if (j.stage === 'eggs' && Math.hypot(F.coop.x - px, F.coop.z - pz) < 3.6) return { text: 'E — собрать яйца в курятнике', keys: ['E'], act: () => { j.stage = 'crate'; this.carrying = true; this.toast('Отнесите лоток с яйцами к ящику у конторы'); } };
+      if (j.stage === 'eggs' && Math.hypot(F.coop.x - px, F.coop.z - pz) < 3.6) return { text: 'E — собрать яйца в курятнике', keys: ['E'], act: () => { if (this.carriedScooter) { this.toast('Сначала поставьте самокат'); return; } j.stage = 'crate'; this.carrying = true; this.toast('Отнесите лоток с яйцами к ящику у конторы'); } };
       if (j.stage === 'crate' && Math.hypot(F.crate.x - px, F.crate.z - pz) < 2.6) return { text: 'E — сдать яйца', keys: ['E'], act: () => this.farmStep() };
     }
     // работа
     if (this.job?.type === 'factory') {
       const j = this.job;
-      if (j.stage === 'pickup') { const p = this.L.industrial.pickup; if (Math.hypot(p.x - px, p.z - pz) < 3.5) return { text: 'E — взять деталь со склада', keys: ['E'], act: () => { j.stage = 'load'; this.carrying = true; this.toast(`Отнесите деталь в фуру №${j.truck + 1}`); } }; }
+      if (j.stage === 'pickup') { const p = this.L.industrial.pickup; if (Math.hypot(p.x - px, p.z - pz) < 3.5) return { text: 'E — взять деталь со склада', keys: ['E'], act: () => { if (this.carriedScooter) { this.toast('Сначала поставьте самокат'); return; } j.stage = 'load'; this.carrying = true; this.toast(`Отнесите деталь в фуру №${j.truck + 1}`); } }; }
       else { const t = this.L.industrial.trucks[j.truck]; if (Math.hypot(t.x - px, 570.5 - pz) < 3.5) return { text: `E — загрузить в фуру №${j.truck + 1}`, keys: ['E'], act: () => this.loadTruck() }; }
-    }
-    if (this.job?.type === 'courier') {
-      const j = this.job; const b = j.stage === 'pickup' ? j.from : j.to;
-      if (Math.hypot(b.door.x - px, b.door.z - pz) < 3) return { text: j.stage === 'pickup' ? 'E — забрать посылку' : 'E — вручить посылку', keys: ['E'], act: () => this.courierStep() };
     }
     // машины
     let vp: Prompt | null = null;
     for (const v of this.vehicles) {
+      if (!v.model.group.visible || v === this.carriedScooter) continue;
       const d = Math.hypot(v.x - px, v.z - pz) - v.spec.len * 0.3;
       if (d < 3.2 && Math.abs(v.speed) < 4) {
         const lst = v.role === 'remote' ? this.remoteListingOf(v) : null;
@@ -3340,7 +3533,11 @@ export class Game {
         if (myl) { vp = { text: `Ваше объявление: $${myl.price.toLocaleString('ru')} · E — снять с продажи`, keys: ['E'], act: () => this.unlist(myl.uid) }; break; }
         if (v.role === 'npcpuppet' || (v.role === 'remote' && !this.remoteOwnerOf(v))) continue;
         const owner = v.role === 'remote' ? this.remoteOwnerOf(v) : null;
-        const label = v.role === 'rental' ? `E — арендовать самокат ($${SCOOTER_RATE}/мин)` : v.role === 'job' && v.spec.body === 'bus' ? 'E — сесть за руль автобуса' : v.role === 'job' && v.spec.body === 'semi' ? 'E — сесть в фуру (рейс)' : owner ? `E — сесть ${owner.taxi ? 'в такси' : 'пассажиром'} к ${owner.name}` : v.role === 'parked' ? `E — угнать: ${v.spec.name}` : (v.role === 'traffic' && v.dummy) ? `E — выкинуть водителя: ${v.spec.name}` : this.taxi?.v === v ? 'E — сесть в такси' : v.role === 'job' ? 'E — Комбайн: начать уборку поля' : v.owned ? `E — сесть: ${v.spec.name}` : v.role === 'deco' ? `${v.spec.name} — заперто` : `E — сесть: ${v.spec.name}`;
+        if (v.isScooter && v.owned && v.model.group.visible && !this.carriedScooter) {
+          vp = {text:`F — сесть: ${v.spec.name} · E — взять на руки`, keys:['F','E'], act:()=>this.pickUpScooter(v)};
+          break;
+        }
+        const label = v.role === 'rental' ? `E — арендовать самокат ($${this.state.courier?.wearing ? COURIER_SCOOTER_RATE : SCOOTER_RATE}/мин)` : v.role === 'job' && v.spec.body === 'semi' ? 'E — сесть в фуру (рейс)' : owner ? `E — сесть ${owner.taxi ? 'в такси' : 'пассажиром'} к ${owner.name}` : v.role === 'parked' ? `E — угнать: ${v.spec.name}` : (v.role === 'traffic' && v.dummy) ? `E — выкинуть водителя: ${v.spec.name}` : this.taxi?.v === v ? 'E — сесть в такси' : v.role === 'job' ? 'E — Комбайн: начать уборку поля' : v.owned ? `E — сесть: ${v.spec.name}` : v.role === 'deco' ? `${v.spec.name} — заперто` : `E — сесть: ${v.spec.name}`;
         vp = { text: label.replace(/^E —/, 'F —') + (this.nearbyPlate()?.vehicle === v ? ' · N (держать) — снять номер' : ''), keys: ['F'], act: () => this.tryEnterVehicle() };
         break;
       }
@@ -3443,7 +3640,7 @@ export class Game {
     for (const vd of this.L.vendors) if (Math.hypot(vd.x - px, vd.z - pz) < 2.4) return { text: 'E — Продавец: б/у машины', keys: ['E'], act: () => this.openPanel({ type: 'market' }) };
     // продавцы авторынка (у машин)
     for (const m of this.L.marketLot) if (Math.hypot(m.x - px, m.z - pz) < 14) return vp ?? { text: 'E — Авторынок: поговорить с продавцом', keys: ['E'], act: () => this.openPanel({ type: 'market' }) };
-    return vp;
+    return this.carriedScooter ? {text:'E / F — поставить самокат', keys:['E','F'], act:()=>this.putDownScooter()} : vp;
   }
   private actPrompt(action: string, label: string): Prompt {
     const b = this.L.buildings[this.state.location?.b ?? 0];
@@ -3502,6 +3699,7 @@ export class Game {
       return { text: `E — ввести препарат · ⏱ ${Math.ceil(j.timer)} с`, keys: ['E'], act: () => this.treatPatient() };
     }
     if (action === 'scooterdealer') return { text: 'E — ' + label, keys: ['E'], act: () => this.openPanel({ type: 'dealer', scooter: true }) };
+    if (action === 'courierhr') return { text: 'E — курьерская служба: собеседование', keys: ['E'], act: () => this.openPanel({ type: 'courierhr' }) };
     if (action === 'officehr') return { text: 'E — ' + label, keys: ['E'], act: () => this.openPanel({ type: 'officehr' }) };
     if (action === 'homepc') return { text: 'E — Компьютер: фриланс, LosSt', keys: ['E'], act: () => this.openPanel({ type: 'pc', mode: 'home' }) };
     if (action.startsWith('pc:')) return { text: 'E — Сесть за ' + label, keys: ['E'], act: () => { if (!this.state.officeJob) { this.toast('Сначала устройтесь в отделе кадров «ЛосТех»'); return; } this.openPanel({ type: 'pc', mode: 'office' }); } };
@@ -3526,7 +3724,12 @@ export class Game {
     if (action === 'bed') return { text: 'E — ' + label, keys: ['E'], act: () => { this.lying = true; this.toast('Вы отдыхаете. Бодрость восстанавливается (I — холодильник)'); } };
     if (action === 'fridge') return { text: 'E — ' + label, keys: ['E'], act: () => this.openPanel({ type: 'inventory' }) };
     if (action.startsWith('apt:')) {
-      const u = +action.slice(4); const id = `${b.id}:${u}`; const own = this.state.properties.includes(id); const tk = this.takenBy(id);
+      const u = +action.slice(4); const order=this.courierActiveOrder();
+      if (order?.stage==='drop' && order.to===b.id && order.unit===u && this.interiorKind==='hall') {
+        const pct=this.courierHold?.id===order.id ? Math.min(100,Math.round(this.courierHold.t/COURIER_HOLD_SECONDS*100)) : 0;
+        return {text:`Удерживайте E — вручить заказ · квартира ${u+1}${pct ? ` (${pct}%)` : ''}`,keys:['E'],hold:true,act:()=>{}};
+      }
+      const id = `${b.id}:${u}`; const own = this.state.properties.includes(id); const tk = this.takenBy(id);
       if (own) { const lk = this.isLocked(id); return { text: `E — войти в квартиру ${u + 1} · L — ${lk ? 'открыть 🔓' : 'запереть 🔒'}`, keys: ['E', 'L'], act: () => this.enterApartment(b, u), l: () => this.toggleLock(id) }; }
       if (tk) return { text: tk.locked ? `🔒 Квартира ${u + 1} игрока ${tk.name} заперта` : `E — в гости к ${tk.name} (кв. ${u + 1})`, keys: ['E'], act: () => this.enterApartment(b, u) };
       return { text: `Квартира ${u + 1} продаётся · E — купить ($${this.unitPrice(b, u).toLocaleString('ru')})`, keys: ['E'], act: () => this.enterApartment(b, u) };
@@ -3745,7 +3948,9 @@ export class Game {
   // ================= ГАРДЕРОБ =================
   /** Кабинка хранит снятый комплект отдельно, пока игрок плавает. */
   toggleBeachOutfit() {
+    if (!this.state.beachOutfit && this.state.courier?.wearing) this.undressCourier();
     const result = changeBeachOutfit(this.state);
+    this.syncCourierVisual();
     this.player.setLook(this.state.look); this.player.setWet(wetClothingFlags(this.state));
     this.netN = 0; this.save(); this.sound.door();
     this.toast(result === 'swim' ? 'Переоделись для пляжа. Одежда осталась в кабинке' : 'Снова надели свою одежду');
@@ -4018,7 +4223,7 @@ export class Game {
   }
   factoryHire() {
     if (this.job && this.job.type !== 'factory') { this.toast('Сначала завершите текущую работу'); return; }
-    if (this.job?.type === 'factory') { this.job = null; this.carrying = false; this.toast('Вы уволились со смены'); return; }
+    if (this.job?.type === 'factory') { this.job = null; this.carrying = !!this.carriedScooter; this.toast('Вы уволились со смены'); return; }
     this.job = { type: 'factory', stage: 'pickup', truck: Math.floor(this.rng.next() * 3), trips: 0 };
     this.toast('Вы приняты на смену! Заберите деталь на складе (жёлтый маркер)');
   }
@@ -4029,81 +4234,286 @@ export class Game {
     j.truck = Math.floor(this.rng.next() * 3); j.stage = 'pickup';
     this.toast(`Рейс ${j.trips}/6: +$120. Следующая деталь — в фуру №${j.truck + 1}`);
   }
+  /** The work listing points to the business centre; it never grants an order. */
   startCourier() {
-    if (this.job) { this.toast('Сначала завершите текущую работу'); return; }
-    const shops = this.L.buildings.filter((b) => ['shop24', 'cafe', 'supermarket', 'pharmacy'].includes(b.kind));
-    const from = shops.sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))[Math.floor(this.rng.next() * 3)];
-    const dests = this.L.buildings.filter((b) => (b.kind === 'apartment' || b.kind === 'house') && Math.hypot(b.x - from.x, b.z - from.z) > 250 && Math.hypot(b.x - from.x, b.z - from.z) < 700);
-    const to = dests[Math.floor(this.rng.next() * dests.length)];
-    const pay = Math.round(40 + Math.hypot(to.x - from.x, to.z - from.z) * 0.15);
-    this.job = { type: 'courier', stage: 'pickup', from, to, pay };
-    this.toast(`Курьер: заберите посылку в «${from.name}» (маркер на карте). Оплата $${pay}`);
+    const p = this.playerWorldPos();
+    const office = this.L.buildings.filter(b => b.kind === 'office' && b.enter && !b.removed)
+      .sort((a,b) => Math.hypot(a.door.x-p.x,a.door.z-p.z)-Math.hypot(b.door.x-p.x,b.door.z-p.z))[0];
+    if (!office) { this.toast('Бизнес-центр не найден'); return; }
+    this.destination = {x:office.door.x,z:office.door.z};
+    this.toast('📦 Маршрут к курьерской службе в бизнес-центре. Пройдите собеседование у стойки');
   }
-  private courierStep() {
-    const j = this.job; if (!j || j.type !== 'courier') return;
-    if (j.stage === 'pickup') { j.stage = 'drop'; this.toast('Посылка у вас. Доставьте по адресу (маркер)'); return; }
-    this.state.money += j.pay; this.sound.coin(); this.toast(`Доставлено! +$${j.pay}`); this.job = null;
+  private courierReady(): boolean {
+    if (this.disposed || this.initializing || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
+      || (this.onlineRequired && !this.online) || (this.online && (!this.net?.sessionReady || !this.net.accountSaved))) {
+      this.toast('Дождитесь подключения и подтверждения сохранения'); return false;
+    }
+    // Older Colab builds cannot reject a stale account snapshot after an admin
+    // cash change. Do not start an online job whose payout could be lost or
+    // repeated; existing orders remain untouched until a compatible server.
+    if (this.online && !this.net?.courierSaveProtected) {
+      this.toast('Курьерская работа недоступна на этой версии сервера: нужна защита сохранений'); return false;
+    }
+    return true;
   }
-  quitJob() {
-    if (this.job?.type === 'bus') {
-      const bus = this.job.bus;
-      if (this.inVeh === bus) this.exitVehicle(true);
-      if (this.vehicles.includes(bus)) this.removeVehicle(bus);
-      const earned = this.job.earned;
-      this.job = null; this.busDwellT = 0;
-      this.toast(`Смена автобусника окончена. Заработано $${earned}`);
+  /** Each change, including the payout and removal, is one snapshot. A failed
+   * local write is rolled back. Online save() queues a revisioned snapshot; it
+   * is never treated as a server acknowledgement. */
+  private courierChange(change: () => void): boolean {
+    if (!this.courierReady()) return false;
+    const s=this.state, courier=s.courier ? JSON.parse(JSON.stringify(s.courier)) as typeof s.courier : undefined;
+    const look={...s.look}, wet=s.wetClothes ? JSON.parse(JSON.stringify(s.wetClothes)) as typeof s.wetClothes : undefined, money=s.money;
+    change();
+    let saved=false;
+    try { saved=this.persistState(true); } catch { /* quota or snapshot failure */ }
+    if (!saved) {
+      if (courier) s.courier=courier; else delete s.courier;
+      s.look=look; if (wet) s.wetClothes=wet; else delete s.wetClothes; s.money=money;
+      this.player?.setLook(s.look); this.syncCourierVisual();
+      this.toast('Не удалось сохранить работу. Изменение отменено'); return false;
+    }
+    this.player?.setLook(s.look); this.syncCourierVisual(); this.netN=0;
+    return true;
+  }
+  private dressCourier() {
+    const p=this.state.courier; if (!p || p.wearing) return;
+    const l=this.state.look, company=COURIER_COMPANIES[p.company];
+    p.previous={top:l.top,topColor:l.topColor,bottom:l.bottom,bottomColor:l.bottomColor,shoes:l.shoes};
+    changeWornLook(this.state,{...l,top:'shirt',topColor:company.color,bottom:'trousers',bottomColor:company.dark,shoes:'#111827'});
+    p.wearing=true;
+  }
+  private undressCourier() {
+    const p=this.state.courier; if (!p?.wearing) return;
+    if (p.previous) changeWornLook(this.state,{...this.state.look,...p.previous});
+    p.wearing=false; delete p.previous;
+  }
+  /** If clothing was changed elsewhere, do not keep a phantom active uniform. */
+  private syncCourierVisual() {
+    const p=this.state?.courier;
+    if (p?.wearing) {
+      const l=this.state.look, c=COURIER_COMPANIES[p.company];
+      if (!c || l.top!=='shirt' || l.topColor!==c.color || l.bottom!=='trousers' || l.bottomColor!==c.dark || l.shoes!=='#111827') {
+        p.wearing=false; delete p.previous;
+      }
+    }
+    this.player?.setCourierBag?.(p?.wearing ? COURIER_COMPANIES[p.company].color : null);
+  }
+  hireCourier(company: CourierCompany, answers: number[]): boolean {
+    if (!isCourierCompany(company) || this.interiorKind!=='office' || this.panel?.type!=='courierhr') return false;
+    if (!Array.isArray(answers) || answers.length!==3 || answers[0]!==1 || answers[1]!==0 || answers[2]!==2) {
+      this.toast('Есть ошибка в ответах. Прочитайте вопросы и попробуйте ещё раз'); return false;
+    }
+    if (this.state.beachOutfit) { this.toast('Сначала верните одежду в пляжной кабинке'); return false; }
+    const old=this.state.courier;
+    if (old && old.company!==company && old.orders.length) { this.toast('Сначала завершите или отмените заказы прежней компании'); return false; }
+    if (this.job) { this.toast('Сначала завершите другую работу'); return false; }
+    if (!this.courierChange(() => {
+      if (old?.wearing) this.undressCourier();
+      this.state.courier={company,wearing:false,orders:old?.company===company ? old.orders : [],selected:old?.company===company ? old.selected : undefined,completed:old?.company===company ? old.completed : 0};
+      this.dressCourier();
+    })) return false;
+    this.toast(`✅ Вы приняты в «${COURIER_COMPANIES[company].name}». Форма и сумка выданы. Скачайте «Курьер Доставка» в LosSt`);
+    return true;
+  }
+  toggleCourierUniform(): boolean {
+    const p=this.state.courier; if (!p) { this.toast('Сначала устройтесь в бизнес-центре'); return false; }
+    if (this.state.beachOutfit) { this.toast('Сначала верните одежду в пляжной кабинке'); return false; }
+    if (this.inVeh || this.rideRemote) { this.toast('Сначала выйдите из транспорта'); return false; }
+    const takingOff=p.wearing;
+    if (!this.courierChange(() => takingOff ? this.undressCourier() : this.dressCourier())) return false;
+    this.toast(takingOff ? 'Форма и сумка сняты. Заказы сохранены' : 'Форма и сумка надеты. Курьерский тариф аренды $3/мин');
+    return true;
+  }
+  quitCourier(): boolean {
+    const p=this.state.courier; if (!p) return false;
+    if (p.orders.length || (this.online && this.net?.courierSupported && (!this.net.currentCourierView() || this.net.currentCourierView()!.assigned.length))) {
+      this.toast('Сначала дождитесь обновления, доставьте или отмените все заказы'); return false;
+    }
+    if (!this.courierChange(() => { this.undressCourier(); delete this.state.courier; })) return false;
+    this.toast('Вы уволились из курьерской службы'); return true;
+  }
+  courierActiveOrder(): CourierOrder | undefined {
+    const p=this.state.courier;
+    return p?.wearing && !this.job ? selectedCourierOrder(p) : undefined;
+  }
+  private courierTarget(): {x:number;z:number} | null {
+    const o=this.courierActiveOrder(); if (!o) return null;
+    if (o.online && o.stage==='drop') {
+      const player=this.net?.findByNick(o.online.buyer);
+      return player ? {x:player.x,z:player.y} : null;
+    }
+    const b=this.L?.buildings[o.stage==='pickup' ? o.from : o.to];
+    return b?.enter ? {x:b.door.x,z:b.door.z} : null;
+  }
+  playerCourierView() { return this.online && this.net?.courierSupported ? this.net.currentCourierView() : null; }
+  claimPlayerCourier(id: string): boolean {
+    const p=this.state.courier, view=this.playerCourierView();
+    if (!p?.wearing || !this.hasApp('courier') || this.job || p.orders.length>=COURIER_CAPACITY || !view?.available.some(o=>o.id===id)) {
+      this.toast('Дождитесь списка заказов и проверьте свободное место в сумке'); return false;
+    }
+    if (!this.net?.courierAction('claim',id)) { this.toast('Нет подтверждённого подключения'); return false; }
+    this.toast('📦 Запрос курьерского заказа отправлен'); return true;
+  }
+  /** Reconcile server assignments only against a fresh list for the currently
+   * acknowledged revision. A lost reply or browser restart is then harmless. */
+  private syncPlayerCourier() {
+    const p=this.state.courier, view=this.playerCourierView();
+    if (!p || !view || this.bankSync || this.economyLabPaused || this.onlineExitPending) return;
+    const addition=view.assigned.find(o=>!p.orders.some(job=>job.id===o.id));
+    if (addition && p.orders.length<COURIER_CAPACITY) {
+      const b=this.L.buildings[addition.from];
+      if (!b?.enter || !['shop24','supermarket','cafe','pharmacy'].includes(b.kind)) return;
+      const job:CourierOrder={id:addition.id,from:addition.from,to:addition.from,unit:0,pay:addition.pay,
+        stage:addition.status==='claimed' ? 'pickup' : 'drop',online:{buyer:addition.buyer}};
+      if (this.courierChange(()=>{p.orders.push(job);p.selected=job.id;})) this.toast(`📦 Заказ игрока ${addition.buyer}: заберите у продавца`);
       return;
     }
-    if (this.job?.type === 'farm') { this.job = null; this.carrying = false; this.toast('Работа на ферме завершена'); return; }
-    if (this.job?.type === 'truck') { const t = this.job.truck; if (this.inVeh === t) this.exitVehicle(true); if (this.vehicles.includes(t)) this.removeVehicle(t); this.job = null; this.toast('Рейс отменён'); return; } if (this.job?.type === 'combine' && this.inVeh) this.exitVehicle(true); if (this.job?.type === 'shift' && this.job.cust) this.peds.removePed(this.job.cust);
-    if (this.job?.type === 'doctor' && this.job.cust) this.peds.removePed(this.job.cust); this.job = null; this.carrying = false; this.toast('Работа завершена'); }
-  // ================= АВТОБУСНИК =================
-  /** начать смену водителя автобуса на выбранном маршруте (1..3) */
-  startBusJob(line: number) {
-    if (this.job) { this.toast('Сначала завершите текущую работу'); return; }
-    const route = this.L.busRoutes.find((r) => r.line === line) ?? this.L.busRoutes[0];
-    if (!route) { this.toast('Маршруты не найдены'); return; }
-    const d = this.L.busDepot;
-    const bus = new Vehicle('bus', 'job', route.color);
-    bus.place(d.x, d.z, d.a);
-    bus.fuel = 100;
-    this.addVehicle(bus);
-    this.job = { type: 'bus', line: route.line, next: 0, riders: 0, earned: 0, bus, stage: 'toBus' };
-    this.destination = { x: d.x, z: d.z };
-    this.toast(`🚌 Маршрут ${route.line} «${route.name}»: автобус в автопарке. Садитесь за руль (E)`);
-    this.closePanel();
-  }
-  /** маршрут, на котором сейчас работает игрок */
-  activeBusRoute(): number | null { return this.job?.type === 'bus' ? this.job.line : null; }
-  private updateBusJob(dt: number) {
-    const j = this.job;
-    if (!j || j.type !== 'bus') return;
-    const route = this.L.busRoutes.find((r) => r.line === j.line);
-    if (!route) return;
-    const stop = route.stops[j.next % route.stops.length];
-    if (this.inVeh !== j.bus) { j.stage = 'toBus'; return; }
-    j.stage = 'drive';
-    if (!stop) return;
-    if (Math.hypot(j.bus.x - stop.x, j.bus.z - stop.z) > 16 || Math.abs(j.bus.speed) > 3.5) return;
-    // выдержка у остановки, чтобы игрок успел остановиться
-    this.busDwellT += dt;
-    if (this.busDwellT < 1.6) return;
-    this.busDwellT = 0;
-    const board = 1 + Math.floor(this.rng.next() * 3);
-    const pay = board * route.pay;
-    j.riders += board; j.earned += pay; this.state.money += pay; this.sound.coin();
-    this.toast(`🚏 «${stop.name}»: ${board} пассажир(а) · +$${pay}`);
-    j.next += 1;
-    if (j.next >= route.stops.length) {
-      const bonus = route.pay * 12;
-      j.earned += bonus; this.state.money += bonus;
-      j.next = 0; j.riders = 0;
-      this.toast(`🏁 Круг по маршруту ${route.line} завершён! Премия $${bonus}`);
-      this.sound.coin();
+    for (const job of p.orders) {
+      if (!job.online) continue;
+      const remote=view.assigned.find(o=>o.id===job.id);
+      if (!remote) {
+        if (this.courierChange(()=>{p.orders=p.orders.filter(o=>o.id!==job.id);if(p.selected===job.id)p.selected=p.orders[0]?.id;})) {
+          this.gpsRoute=null; this.toast('Заказ игрока отменён или передан другому курьеру');
+        }
+        return;
+      }
+      if (job.stage==='pickup' && (remote.status==='picked' || remote.status==='delivered')) {
+        if (this.courierChange(()=>{job.stage='drop';})) { this.gpsRoute=null; this.toast(`📦 Отнесите заказ игроку ${job.online.buyer}`); }
+        return;
+      }
+      if (remote.status==='delivered' && job.stage==='drop') { this.finishCourierPayout(job); return; }
     }
-    this.save();
   }
-
+  takeCourierOrder(): boolean {
+    const p=this.state.courier;
+    if (!this.hasApp('courier')) { this.toast('Скачайте приложение «Курьер Доставка» в LosSt'); return false; }
+    if (!p) { this.toast('Сначала пройдите собеседование в бизнес-центре'); return false; }
+    if (!p.wearing) { this.toast('Наденьте форму и сумку'); return false; }
+    if (this.job) { this.toast('Сначала завершите другую работу'); return false; }
+    if (p.orders.length>=COURIER_CAPACITY) { this.toast('Все пять мест сумки заняты заказами'); return false; }
+    const pos=this.playerWorldPos();
+    const base=`${Date.now().toString(36)}_${uid()}`; let id=base, suffix=0;
+    while (p.orders.some(o=>o.id===id)) id=`${base}_${++suffix}`;
+    const order=makeCourierOrder(this.L.buildings,pos.x,pos.z,()=>this.rng.next(),id);
+    if (!order) { this.toast('Сейчас нет доступных адресов'); return false; }
+    if (!this.courierChange(() => { p.orders.push(order); p.selected=order.id; })) return false;
+    this.toast(`📍 Новый заказ: заберите у продавца в «${this.L.buildings[order.from].name}» · оплата $${order.pay}`); return true;
+  }
+  selectCourierOrder(id: string): boolean {
+    const p=this.state.courier; if (!p?.orders.some(o=>o.id===id)) return false;
+    if (!this.courierChange(() => { p.selected=id; })) return false;
+    this.gpsRoute=null; this.toast('Маршрут выбран'); return true;
+  }
+  cancelCourierOrder(id: string): boolean {
+    const p=this.state.courier, order=p?.orders.find(o=>o.id===id); if (!p || !order) return false;
+    if (order.online) {
+      if (!this.net?.courierAction('cancel',id)) { this.toast('Дождитесь подключения и сохранения'); return false; }
+      this.toast('Запрос отмены отправлен'); return true;
+    }
+    if (!this.courierChange(() => {
+      p.orders=p.orders.filter(o=>o.id!==id);
+      if (p.selected===id) p.selected=p.orders[0]?.id;
+    })) return false;
+    this.resetCourierHold(); this.gpsRoute=null;
+    this.toast('Заказ отменён, оплаты за него не будет'); return true;
+  }
+  private canPickupCourier(order: CourierOrder): boolean {
+    if (!this.interior || this.state.location?.b!==order.from || order.stage!=='pickup') return false;
+    return this.interior.acts.some(a => a.action==='counter' && Math.abs((a.y??0)-this.py)<1.2
+      && Math.hypot(a.x-this.px,a.z-this.pz)<=a.r
+      && this.interior!.npcs.some(n=>n.role==='cashier' && Math.hypot(n.x-a.x,n.z-a.z)<2.5));
+  }
+  private pickupCourier(id: string) {
+    const o=this.courierActiveOrder();
+    if (!o || o.id!==id || !this.canPickupCourier(o)) return;
+    if (o.online) {
+      if (!this.playerCourierView()?.assigned.some(a=>a.id===id && a.status==='claimed') || !this.net?.courierAction('pickup',id)) {
+        this.toast('Дождитесь обновления заказа'); return;
+      }
+      this.toast('📦 Подтверждаем получение заказа у продавца'); return;
+    }
+    if (!this.courierChange(() => { o.stage='drop'; })) return;
+    this.gpsRoute=null; this.sound.coin();
+    this.toast(`📦 Продавец передал заказ. Войдите в подъезд и найдите квартиру ${o.unit+1}`);
+  }
+  private courierDoorOrder(): CourierOrder | undefined {
+    const o=this.courierActiveOrder();
+    if (!o || o.online || o.stage!=='drop' || this.interiorKind!=='hall' || this.state.location?.b!==o.to || this.inVeh || this.rideRemote) return;
+    const a=this.interior?.acts.find(a=>a.action===`apt:${o.unit}`);
+    if (!a || Math.abs((a.y??0)-this.py)>1.2 || Math.hypot(a.x-this.px,a.z-this.pz)>a.r) return;
+    return o;
+  }
+  private resetCourierHold() { this.courierHold={id:'',t:0}; }
+  private updateCourierHold(dt: number) {
+    const o=this.courierDoorOrder();
+    if (!o || !this.prompt?.hold || !(this.input.down(K.interact) || this.input.vDown('interact'))) { this.resetCourierHold(); return; }
+    if (this.courierHold.id!==o.id) this.courierHold={id:o.id,t:0};
+    this.courierHold.t+=dt;
+    if (this.courierHold.t<COURIER_HOLD_SECONDS) return;
+    if (!this.courierReady()) { this.resetCourierHold(); this.input.releaseAll(); return; }
+    const scene=makeCourierCutscene(this.state.look,COURIER_COMPANIES[this.state.courier!.company].color,this.camera.aspect);
+    this.courierScene={...scene,t:0,orderId:o.id,world:this.state};
+    this.resetCourierHold(); this.input.releaseAll(); this.input.enabled=false; this.prompt=null;
+    this.sound.door();
+  }
+  private cancelCourierCutscene() {
+    const cut=this.courierScene; if (!cut) return;
+    this.courierScene=null; cut.dispose();
+    if (this.input) { this.input.enabled=!this.panel && !this.bankSync && !this.economyLabPaused && !this.onlineExitPending; this.input.releaseAll(); }
+  }
+  private updateCourierCutscene(dt: number) {
+    const cut=this.courierScene; if (!cut) return;
+    if (cut.world!==this.state) { this.cancelCourierCutscene(); return; }
+    cut.t+=dt; cut.update(cut.t);
+    if (cut.t<COURIER_SCENE_SECONDS) return;
+    const orderId=cut.orderId;
+    this.cancelCourierCutscene();
+    const p=this.state.courier, o=p?.orders.find(o=>o.id===orderId);
+    // The order and cash are committed together; another completion cannot
+    // find this order after a successful save, including after a reload.
+    if (!p || !o || o.stage!=='drop' || !this.courierDoorOrder() || this.courierDoorOrder()?.id!==orderId) return;
+    this.finishCourierPayout(o);
+  }
+  private finishCourierPayout(o: CourierOrder) {
+    const p=this.state.courier, orderId=o.id;
+    if (!p || !p.orders.includes(o) || (o.online && !this.playerCourierView()?.assigned.some(a=>a.id===orderId && a.status==='delivered'))) return;
+    // The online server uses a signed 32-bit balance. Never consume an order
+    // when its whole reward cannot fit; the player can spend cash and retry.
+    const moneyLimit=this.online ? BANK_MAX : Number.MAX_SAFE_INTEGER;
+    if (!Number.isFinite(this.state.money) || this.state.money < 0 || this.state.money > moneyLimit-o.pay) {
+      this.toast('Баланс достиг лимита. Освободите место для выплаты и вручите заказ снова'); return;
+    }
+    const net=this.online ? this.net : null, revision=net?.accountRevision;
+    if (net && revision!==null && revision!==undefined) this.pendingCourierPayout={world:this.state,net,revision,order:{...o},index:p.orders.indexOf(o),completed:p.completed,selected:p.selected};
+    if (!this.courierChange(() => {
+      this.state.money+=o.pay; p.completed=Math.min(Number.MAX_SAFE_INTEGER,p.completed+1); p.orders=p.orders.filter(order=>order.id!==orderId);
+      if (p.selected===orderId) p.selected=p.orders[0]?.id;
+    })) { this.pendingCourierPayout=null; return; }
+    this.gpsRoute=null; this.sound.coin();
+    this.toast(this.online ? `📦 Доставлено: +$${o.pay} · сохранение отправлено серверу` : `📦 Доставлено: +$${o.pay}`);
+  }
+  private clearAcknowledgedCourierPayout() {
+    const pending=this.pendingCourierPayout;
+    if (pending && pending.net.committedAccountRevision!==null && pending.net.committedAccountRevision>pending.revision) this.pendingCourierPayout=null;
+  }
+  /** Admin balance overrides an unacknowledged cash snapshot. Restore the
+   * order before the admin's fresh snapshot is queued, so it can be retried. */
+  private interruptCourierPayout() {
+    const pending=this.pendingCourierPayout; if (!pending) return;
+    this.clearAcknowledgedCourierPayout();
+    if (!this.pendingCourierPayout) return;
+    this.pendingCourierPayout=null;
+    if (pending.world!==this.state || pending.net!==this.net) return;
+    const p=this.state.courier;
+    if (!p || p.orders.some(o=>o.id===pending.order.id) || p.orders.length>=COURIER_CAPACITY) return;
+    p.orders.splice(Math.min(pending.index,p.orders.length),0,pending.order);
+    p.completed=pending.completed; p.selected=pending.selected ?? pending.order.id;
+    this.toast('Баланс изменился до подтверждения выплаты. Заказ возвращён — вручите его снова');
+  }
+  quitJob() {
+    if (this.job?.type === 'farm') { this.job = null; this.carrying = !!this.carriedScooter; this.toast('Работа на ферме завершена'); return; }
+    if (this.job?.type === 'truck') { const t = this.job.truck; if (this.inVeh === t) this.exitVehicle(true); if (this.vehicles.includes(t)) this.removeVehicle(t); this.job = null; this.toast('Рейс отменён'); return; } if (this.job?.type === 'combine' && this.inVeh) this.exitVehicle(true); if (this.job?.type === 'shift' && this.job.cust) this.peds.removePed(this.job.cust);
+    if (this.job?.type === 'doctor' && this.job.cust) this.peds.removePed(this.job.cust); this.job = null; this.carrying = !!this.carriedScooter; this.toast('Работа завершена'); }
   private startCombineJob() {
     if (this.job && this.job.type !== 'combine') { this.toast('Сначала завершите текущую работу'); return; }
     const F = this.L.farm;
@@ -4138,20 +4548,12 @@ export class Game {
   }
   private updateJobs(dt: number) {
     this.updateShift(dt); this.updateDoctor(dt);
-    this.updateBusJob(dt);
     // маркер
     let mx: number | null = null, mz = 0;
     if (this.job?.type === 'factory') { if (this.job.stage === 'pickup') { mx = this.L.industrial.pickup.x; mz = this.L.industrial.pickup.z; } else { mx = this.L.industrial.trucks[this.job.truck].x; mz = 570.5; } }
-    else if (this.job?.type === 'courier') { const b = this.job.stage === 'pickup' ? this.job.from : this.job.to; mx = b.door.x; mz = b.door.z; }
     else if (this.job?.type === 'farm') { const t = this.gpsTarget()!; mx = t.x; mz = t.z; }
     else if (this.job?.type === 'truck') { const t = this.gpsTarget()!; mx = t.x; mz = t.z; this.updateTruckJob(); }
-    else if (this.job?.type === 'bus') {
-      const jb = this.job;
-      const r = this.L.busRoutes.find((x) => x.line === jb.line);
-      const st = r ? r.stops[jb.next % r.stops.length] : null;
-      if (st) { mx = st.x; mz = st.z; }
-    }
-    else if (this.destination && !this.taxi) { mx = this.destination.x; mz = this.destination.z; }
+    else { const courier = this.courierTarget(); if (courier) { mx = courier.x; mz = courier.z; } else if (this.destination && !this.taxi) { mx = this.destination.x; mz = this.destination.z; } }
     if (mx !== null && !this.interior) { this.marker.visible = true; this.marker.position.set(mx, 0, mz); (this.marker.material as THREE.MeshBasicMaterial).opacity = 0.35 + Math.sin(performance.now() / 300) * 0.1; }
     else this.marker.visible = false;
     if (this.destination && !this.autopilot && !(this.taxi && this.passenger)) { const w = this.playerWorldPos(); if (Math.hypot(this.destination.x - w.x, this.destination.z - w.z) < (this.inVeh || this.rideRemote ? 14 : 7)) {
@@ -4213,7 +4615,7 @@ export class Game {
     if (!Number.isSafeInteger(this.state.money) || this.state.money < 0) { this.toast('Не удалось купить ларёк: повреждён баланс'); return; }
     if (this.state.money < kt.price) { this.toast('Недостаточно денег'); this.sound.error(); return; }
     const oldMoney = this.state.money;
-    const entry = { id, last: Date.now(), acc: 0 };
+    const entry = { id, last: Date.now(), acc: 0, incomeVersion: 2 as const };
     this.state.money -= kt.price;
     this.state.kiosks.push(entry);
     let saved = false;
@@ -4223,7 +4625,107 @@ export class Game {
       const index = this.state.kiosks.indexOf(entry); if (index >= 0) this.state.kiosks.splice(index, 1);
       this.toast('Покупка отменена: не удалось сохранить игру. Проверьте хранилище браузера'); return;
     }
-    this.sound.coin(); this.toast(`Ларёк ID ${id + 1} «${kt.name}» ваш! Доход $${kt.income} каждую минуту`);
+    this.sound.coin(); this.toast(`Ларёк ID ${id + 1} «${kt.name}» ваш! Доход $${KIOSK_HOURLY_INCOME} в час`);
+  }
+  /** The solo warehouse cannot be applied to an online snapshot. Reject
+   * duplicate/unknown owners rather than updating an arbitrary kiosk. */
+  private soloKiosk(id: number) {
+    if (!Number.isSafeInteger(id) || id < 0 || this.L.kiosks[id]?.id !== id || !KIOSK_TYPES[this.L.kiosks[id].type]) return null;
+    const owned = this.state.kiosks.filter(k => k && k.id === id);
+    return owned.length === 1 ? owned[0] : null;
+  }
+  orderSoloKioskSupply(id: number, qty: number): boolean {
+    if (!this.canWriteSoloProgress()) { this.toast('Склад пока доступен только в одиночной игре'); return false; }
+    const kiosk = this.soloKiosk(id), data = kiosk && readSoloKioskLogistics(kiosk.soloLogistics);
+    if (!kiosk || !data) { this.toast('Не удалось открыть склад: данные ларька повреждены или он вам не принадлежит'); return false; }
+    if (data.pending) { this.toast('Сначала доставьте или отмените текущую поставку'); return false; }
+    if (!Number.isSafeInteger(qty) || qty < 1 || qty > KIOSK_STOCK_CAPACITY - data.stock) { this.toast('Укажите количество в пределах свободного места на складе'); return false; }
+    const cost = qty * KIOSK_SUPPLY_UNIT_COST, money = this.state.money;
+    if (!Number.isSafeInteger(money) || money < 0 || money > KIOSK_STOCK_MONEY_LIMIT || data.serial >= Number.MAX_SAFE_INTEGER) { this.toast('Не удалось оформить поставку: неверные данные'); return false; }
+    if (money < cost) { this.toast('Недостаточно денег для закупки'); return false; }
+    const previous = kiosk.soloLogistics;
+    kiosk.soloLogistics = {...data,serial:data.serial + 1,pending:{serial:data.serial + 1,qty}};
+    this.state.money = money - cost;
+    let saved = false; try { saved = this.save(); } catch { /* snapshot preparation failed */ }
+    if (!saved) {
+      this.state.money = money;
+      if (previous === undefined) delete kiosk.soloLogistics; else kiosk.soloLogistics = previous;
+      this.toast('Поставка отменена: не удалось сохранить игру, деньги не списаны'); return false;
+    }
+    this.sound.coin();
+    this.toast(`📦 Закуплено ${qty} товаров за $${cost}. Заберите заказ у диспетчера дальнобойщиков`);
+    return true;
+  }
+  cancelSoloKioskSupply(id: number): boolean {
+    if (!this.canWriteSoloProgress()) { this.toast('Склад пока доступен только в одиночной игре'); return false; }
+    const kiosk = this.soloKiosk(id), data = kiosk && readSoloKioskLogistics(kiosk.soloLogistics);
+    if (!kiosk || !data?.pending) { this.toast('Нет ожидающей поставки'); return false; }
+    const pending = data.pending;
+    if (this.job?.type === 'truck' && this.job.order.soloSupply?.kiosk === id && this.job.order.soloSupply.serial === pending.serial && this.job.stage !== 'return') {
+      this.toast('Сначала отмените рейс дальнобойщика'); return false;
+    }
+    const refund = pending.qty * KIOSK_SUPPLY_UNIT_COST, money = this.state.money;
+    if (!Number.isSafeInteger(money) || money < 0 || money > KIOSK_STOCK_MONEY_LIMIT - refund) { this.toast('Возврат не помещается в баланс'); return false; }
+    const previous = kiosk.soloLogistics;
+    kiosk.soloLogistics = {version:1,stock:data.stock,serial:data.serial};
+    this.state.money = money + refund;
+    let saved = false; try { saved = this.save(); } catch { /* snapshot preparation failed */ }
+    if (!saved) {
+      this.state.money = money; kiosk.soloLogistics = previous;
+      this.toast('Возврат отменён: не удалось сохранить игру'); return false;
+    }
+    this.sound.coin(); this.toast(`Закупка отменена: возвращено $${refund}`); return true;
+  }
+  /** The stock arrival and driver reward live in one localStorage snapshot.
+   * An interrupted or stale trip cannot deliver an order with a newer serial. */
+  private finishSoloKioskSupply(trip: SoloKioskTrip, reward: number): 'ok' | 'stale' | 'limit' | 'storage' {
+    if (!this.canWriteSoloProgress()) return 'stale';
+    const kiosk = this.soloKiosk(trip.kiosk), data = kiosk && readSoloKioskLogistics(kiosk.soloLogistics);
+    if (!kiosk || !data?.pending || data.pending.serial !== trip.serial || data.pending.qty !== trip.qty) return 'stale';
+    const money = this.state.money;
+    if (!Number.isSafeInteger(reward) || reward < 0 || !Number.isSafeInteger(money) || money < 0 || money > KIOSK_STOCK_MONEY_LIMIT - reward) return 'limit';
+    const previous = kiosk.soloLogistics;
+    kiosk.soloLogistics = {version:1,stock:data.stock + data.pending.qty,serial:data.serial};
+    this.state.money = money + reward;
+    let saved = false; try { saved = this.save(); } catch { /* snapshot preparation failed */ }
+    if (!saved) { this.state.money = money; kiosk.soloLogistics = previous; return 'storage'; }
+    return 'ok';
+  }
+  /** Buying from one's solo kiosk moves the retail payment to its register and
+   * consumes one stocked unit. Online retail remains on the legacy path and
+   * does not pretend to credit another player's business. */
+  buyKioskItem(id: number, itemId: string): boolean | void {
+    const spot = Number.isSafeInteger(id) && id >= 0 ? this.L.kiosks[id] : undefined;
+    const def = spot?.id === id ? KIOSK_TYPES[spot.type] : undefined;
+    const item = Object.prototype.hasOwnProperty.call(ITEMS,itemId) ? ITEMS[itemId] : undefined;
+    if (!def || !item || !def.items.includes(itemId)) { this.toast('Товар в этом ларьке не найден'); return false; }
+    if (this.online || !this.state.kiosks.some(k => k && k.id === id)) { this.buy(itemId); return; }
+    if (!this.canWriteSoloProgress()) { this.toast('Покупка сейчас недоступна'); return false; }
+    const kiosk = this.soloKiosk(id), data = kiosk && readSoloKioskLogistics(kiosk.soloLogistics);
+    if (!kiosk || !data || item.ammo || item.weapon) { this.toast('Не удалось купить товар: данные ларька повреждены'); return false; }
+    if (kiosk.closed) { this.toast('Ларёк закрыт'); return false; }
+    if (!data.stock) { this.toast('Склад пуст. Закажите товары и доставьте их фурой'); return false; }
+    // The existing item price is the margin above the fixed purchase price.
+    const price = KIOSK_SUPPLY_UNIT_COST + item.price, money = this.state.money;
+    const inv = this.state.inventory, count = inv?.[itemId] ?? 0, revenue = kiosk.acc;
+    if (!Number.isSafeInteger(price) || price < 1 || !Number.isSafeInteger(money) || money < 0 || money > KIOSK_STOCK_MONEY_LIMIT
+        || !Number.isSafeInteger(revenue) || revenue < 0 || revenue > KIOSK_STOCK_MONEY_LIMIT - price
+        || !Number.isSafeInteger(count) || count < 0 || count >= KIOSK_STOCK_MONEY_LIMIT) {
+      this.toast('Не удалось купить товар: превышен предел кассы или инвентаря'); return false;
+    }
+    if (money < price) { this.toast('Недостаточно денег'); return false; }
+    const previous = kiosk.soloLogistics;
+    kiosk.soloLogistics = {...data,stock:data.stock - 1};
+    kiosk.acc = revenue + price; this.state.money = money - price;
+    this.state.inventory = {...inv,[itemId]:count + 1};
+    let saved = false; try { saved = this.save(); } catch { /* snapshot preparation failed */ }
+    if (!saved) {
+      if (previous === undefined) delete kiosk.soloLogistics; else kiosk.soloLogistics = previous;
+      kiosk.acc = revenue; this.state.money = money; this.state.inventory = inv;
+      this.toast('Покупка отменена: не удалось сохранить игру'); return false;
+    }
+    if (itemId === 'water') this.questEvent('water');
+    this.sound.coin(); this.toast(`Куплено: ${item.name} · $${price} зачислено в кассу ларька`); return true;
   }
   /** Balances in online mode come only from the bank ledger, never a snapshot. */
   bankBalance(): number | null {
@@ -4384,10 +4886,11 @@ export class Game {
     const next = { ...t, plate: o.tuning.plate, turbo: Math.max(o.tuning.turbo, t.turbo), engine: Math.max(o.tuning.engine, t.engine) };
     const cost = this.tuningCost(o.tuning, next);
     if (cost > 0 && !this.pay(cost)) return false;
-    o.tuning = next; v.model.applyTuning(o.tuning); v.sync(); this.toast(`Тюнинг установлен: $${cost}`); this.save(); return true;
+    o.tuning = next; v.model.applyTuning(o.tuning); this.syncTunedVehicle(v); this.toast(`Тюнинг установлен: $${cost}`); this.save(); return true;
   }
-  previewTuning(uidv: string, t: Tuning) { const v = this.vehicles.find((x) => x.owned?.uid === uidv); if (v) { v.model.applyTuning(t); v.sync(); } }
-  revertTuning(uidv: string) { const v = this.vehicles.find((x) => x.owned?.uid === uidv); const o = this.state.vehicles.find((x) => x.uid === uidv); if (v && o) { v.model.applyTuning(o.tuning); v.sync(); } }
+  private syncTunedVehicle(v: Vehicle) { v.sync(); if (v === this.carriedScooter) this.alignCarriedScooter(v); }
+  previewTuning(uidv: string, t: Tuning) { const v = this.vehicles.find((x) => x.owned?.uid === uidv); if (v) { v.model.applyTuning(t); this.syncTunedVehicle(v); } }
+  revertTuning(uidv: string) { const v = this.vehicles.find((x) => x.owned?.uid === uidv); const o = this.state.vehicles.find((x) => x.uid === uidv); if (v && o) { v.model.applyTuning(o.tuning); this.syncTunedVehicle(v); } }
   previewLook(l: Look) { this.player.setLook(l); }
   /** 3D-предпросмотр одежды: поворот персонажа (0 — вернуть как было) */
   orbitLook(angle: number) {
@@ -4567,6 +5070,7 @@ export class Game {
     out.push({ x: this.L.beach.x0 + 40, z: (this.L.beach.z0 + this.L.beach.z1) / 2, icon: '🏖️', color: POI_COLOR.beach, size: 0.85 });
     out.push({ x: this.L.helipad.x, z: this.L.helipad.z, icon: '🚁', color: '#334155', size: 0.75 });
     for (const d of this.L.scooterDocks) out.push({ x: d.x, z: d.z, icon: '🛴', color: '#16a34a', size: 0.7, small: true, label: 'Аренда' });
+    for (const p of this.L.props) if (p.t === 'evcharger') out.push({x:p.x,z:p.z,icon:'⚡',color:'#16a34a',size:.8,small:true,label:'Электрозарядка'});
     for (const b of this.L.buildings) if (b.kind === 'office' || b.kind === 'scootershop') out.push({ x: b.x, z: b.z, icon: b.kind === 'office' ? '💻' : '🛴', color: b.kind === 'office' ? '#0ea5e9' : '#16a34a', size: 0.9 });
     out.push({ x: this.L.depot.office.x, z: this.L.depot.office.z, icon: '🚚', color: '#b45309', label: 'Терминал', small: true });
     for (const lot of this.L.lots) out.push({ x: (lot.x0 + lot.x1) / 2, z: (lot.z0 + lot.z1) / 2, icon: 'P', color: '#1d4ed8', size: 0.85 });
@@ -4575,7 +5079,10 @@ export class Game {
   dynMarkers(): MapIcon[] {
     const out: MapIcon[] = [];
     for (const v of this.vehicles) {
-      if (v.owned && v !== this.inVeh) out.push({ x: v.x, z: v.z, icon: '🚘', color: '#2563eb', size: 0.8, clamp: false });
+      if (v.owned && v !== this.inVeh && v !== this.carriedScooter) {
+        const inside = v.owned.scooterIndoor && this.L.buildings[v.owned.scooterIndoor.location.b];
+        out.push({ x: inside?.door.x ?? v.x, z: inside?.door.z ?? v.z, icon: v.isScooter ? '🛴' : '🚘', color: '#2563eb', size: 0.8, clamp: false });
+      }
       if (v.role === 'police' && v.sirens) out.push({ x: v.x, z: v.z, icon: '🚓', color: Math.floor(performance.now() / 250) % 2 ? '#dc2626' : '#2563eb', size: 0.8 });
     }
     if (this.taxi) out.push({ x: this.taxi.v.x, z: this.taxi.v.z, icon: '🚕', color: '#eab308', clamp: true, pulse: true });
@@ -4593,7 +5100,7 @@ export class Game {
   }
   /** цель маршрута GPS */
   gpsTarget(): { x: number; z: number; job: boolean } | null {
-    const qt = !this.job && !this.destination ? this.questTarget() : null; if (qt) return { ...qt, job: true };
+    const qt = !this.job && !this.destination && !this.courierTarget() ? this.questTarget() : null; if (qt) return { ...qt, job: true };
     if (this.job?.type === 'farm') {
       const j = this.job, F = this.L.livestock;
       const next = j.fed.findIndex((f) => !f);
@@ -4602,7 +5109,7 @@ export class Game {
     }
     if (this.job?.type === 'truck') { const j = this.job; const p = j.stage === 'toTruck' ? { x: j.truck.x, z: j.truck.z } : j.stage === 'drive' ? j.drop : { x: 1220, z: 488 }; return { ...p, job: true }; }
     if (this.job?.type === 'factory') { const p = this.job.stage === 'pickup' ? this.L.industrial.pickup : { x: this.L.industrial.trucks[this.job.truck].x, z: 570.5 }; return { ...p, job: true }; }
-    if (this.job?.type === 'courier') { const b = this.job.stage === 'pickup' ? this.job.from : this.job.to; return { x: b.door.x, z: b.door.z, job: true }; }
+    const courier = this.courierTarget(); if (courier) return { ...courier, job: true };
     if (this.taxi && this.taxi.stage === 'coming') return { x: this.taxi.v.x, z: this.taxi.v.z, job: false };
     if (this.destination) return { ...this.destination, job: false };
     return null;
@@ -4683,44 +5190,23 @@ export class Game {
     drawPlayerArrow(g, q.x, q.y, Math.PI - p.a, 1.1);
     g.restore();
   }
-  /** отдельная карта автобусов: все три маршрута, остановки и автопарк */
-  drawBusMap(cv: HTMLCanvasElement, view: { cx: number; cz: number; scale: number }, dpr = 1, active: number | null = null) {
-    const r = cv.getContext('2d'); if (!r || !this.mapIdx) return;
-    const W = cv.width, H = cv.height;
-    const v: MapView = { cx: view.cx, cz: view.cz, scale: view.scale * dpr, rot: 0, ox: W / 2, oy: H / 2 };
-    drawMap(r, this.mapIdx, v, W, H, { labels: true, buildings: view.scale > 0.3, online: this.online, bus: { routes: this.L.busRoutes, active } });
-    r.save(); r.scale(dpr, dpr);
-    const vS = { ...v, scale: view.scale, ox: W / dpr / 2, oy: H / dpr / 2 };
-    const icons: MapIcon[] = [];
-    const show = (line: number) => active === null || active === line;
-    for (const route of this.L.busRoutes) {
-      if (!show(route.line)) continue;
-      for (const st of route.stops) icons.push({ x: st.x, z: st.z, icon: '🚏', color: route.color, label: st.name, small: true, size: active === route.line ? 0.72 : 0.6 });
-    }
-    // живые автобусы на карте
-    for (const vh of this.vehicles) {
-      if (!vh.model.group.visible || vh.spec.id !== 'bus' || vh === this.inVeh) continue;
-      icons.push({ x: vh.x, z: vh.z, icon: '🚌', color: '#fbbf24', size: 0.8 });
-    }
-    icons.push({ x: this.L.busDepot.x, z: this.L.busDepot.z, icon: '🚌', color: '#f59e0b', label: 'Автопарк', size: 1.05 });
-    // следующая остановка смены — пульсирующий зелёный маркер
-    const j = this.job;
-    if (j && j.type === 'bus') {
-      const route = this.L.busRoutes.find((x) => x.line === j.line);
-      const st = route ? route.stops[j.next % route.stops.length] : null;
-      if (st) icons.push({ x: st.x, z: st.z, icon: '🚏', color: '#22c55e', label: 'следующая', size: 1.1, pulse: true });
-    }
-    drawIcons(r, vS, W / dpr, H / dpr, icons, null);
-    const p = this.playerWorldPos(); const q = toScreen(vS, p.x, p.z);
-    drawPlayerArrow(r, q.x, q.y, Math.PI - p.a, 1.1);
-    r.restore();
-  }
   // ================= ДАЛЬНОБОЙЩИК =================
   truckOrders(): TruckOrder[] {
     const per = Math.floor(Date.now() / (5 * 60 * 1000)); const r = new RNG(per * 13 + 5);
     const cargos = ['Стройматериалы', 'Продукты', 'Электроника', 'Мебель', 'Запчасти', 'Удобрения', 'Металлопрокат', 'Бытовая химия', 'Напитки'];
     const D = this.L.depot; const dests = this.L.truckDests.filter((d) => d.x < D.x0 || d.x > D.x1 || d.z < D.z0 || d.z > D.z1);
     const out: TruckOrder[] = [];
+    if (this.canWriteSoloProgress()) {
+      for (const k of this.state.kiosks) {
+        const own = k && this.soloKiosk(k.id), pending = own && readSoloKioskLogistics(own.soloLogistics)?.pending;
+        const spot = own && this.L.kiosks[own.id];
+        if (!own || !pending || !spot || !Number.isFinite(spot.x) || !Number.isFinite(spot.z)) continue;
+        const dist = Math.round(Math.hypot(spot.x - 1220, spot.z - 480) * 1.3);
+        out.push({name:`Ларёк №${own.id + 1} «${KIOSK_TYPES[spot.type].name}»`,x:spot.x,z:spot.z,
+          cargo:`Товары для бизнеса · ${pending.qty} шт.`,dist,pay:Math.round((260 + dist * 0.85) / 10) * 10,
+          soloSupply:{kiosk:own.id,serial:pending.serial,qty:pending.qty}});
+      }
+    }
     for (let i = 0; i < 5 && dests.length; i++) {
       const d = dests[Math.floor(r.next() * dests.length)];
       const dist = Math.round(Math.hypot(d.x - 1220, d.z - 480) * 1.3);
@@ -4732,11 +5218,19 @@ export class Game {
   takeTruckOrder(o: TruckOrder) {
     if (!this.state.trucker) { this.toast('Сначала устройтесь на работу в офисе «Восток-Транс»'); return; }
     if (this.job) { this.toast('Сначала завершите текущую работу'); return; }
+    if (o.soloSupply) {
+      const trip = o.soloSupply;
+      const fresh = this.truckOrders().find(candidate => candidate.soloSupply?.kiosk === trip.kiosk
+        && candidate.soloSupply.serial === trip.serial && candidate.soloSupply.qty === trip.qty);
+      if (!fresh) { this.toast('Поставка уже изменилась. Обновите список заказов'); return; }
+      o = fresh;
+    }
     const drop = this.roadSpotNear(o.x, o.z);
     if (!drop) { this.toast('Маршрут недоступен — попробуйте позже'); return; }
     const bay = this.L.depot.bays.find((b) => !this.vehicles.some((v) => Math.hypot(v.x - b.x, v.z - b.z) < 6)) ?? this.L.depot.bays[0];
     const truck = new Vehicle(['semi', 'magistral2', 'dalnoboy', 'severyanin', 'titanxl', 'refr'][Math.floor(Math.random() * 6)], 'job', ['#9f1239', '#1e40af', '#f8fafc', '#15803d'][Math.floor(Math.random() * 4)]);
     truck.place(bay.x, bay.z, bay.a); truck.fuel = 100; this.addVehicle(truck);
+    this.kioskSupplyRetryAt = 0;
     this.job = { type: 'truck', stage: 'toTruck', order: o, drop: { x: drop.x, z: drop.z }, truck };
     this.closePanel(); this.toast(`🚚 Заказ принят: «${o.cargo}» → ${o.name}. Фура ждёт на площадке`);
   }
@@ -4747,9 +5241,21 @@ export class Game {
     if (j.stage === 'toTruck' && inTruck) { j.stage = 'drive'; this.toast(`Везите груз: ${j.order.name} (${(j.order.dist / 1000).toFixed(1)} км). Повреждения снижают оплату`); }
     if (j.stage === 'drive' && inTruck && Math.hypot(t.x - j.drop.x, t.z - j.drop.z) < 18 && Math.abs(t.speed) < 1.5) {
       const pay = Math.round(j.order.pay * (0.5 + 0.5 * t.condition));
-      this.state.money += pay; this.sound.coin();
-      this.toast(`📦 Груз доставлен: +$${pay}${t.condition < 0.95 ? ` (повреждения −$${j.order.pay - pay})` : ''}. Верните фуру на терминал за бонус или завершите работу`);
-      j.stage = 'return';
+      if (j.order.soloSupply) {
+        if (Date.now() < this.kioskSupplyRetryAt) return;
+        const result = this.finishSoloKioskSupply(j.order.soloSupply, pay);
+        if (result !== 'ok') {
+          this.kioskSupplyRetryAt = Date.now() + 5000;
+          this.toast(result === 'storage' ? 'Не удалось сохранить поставку. Попробуем ещё раз; груз остаётся в заказе'
+            : result === 'limit' ? 'Оплата рейса не помещается в баланс; освободите место и вернитесь'
+            : 'Заказ изменился: завершите рейс и проверьте склад');
+          return;
+        }
+      } else this.state.money += pay;
+      // Change the stage immediately after the committed snapshot, before any
+      // cosmetic callbacks, so this trip cannot be paid/delivered twice.
+      j.stage = 'return'; this.sound.coin();
+      this.toast(`📦 Груз доставлен${j.order.soloSupply ? `: склад пополнен на ${j.order.soloSupply.qty} шт.` : ''} · +$${pay}${t.condition < 0.95 ? ` (повреждения −$${j.order.pay - pay})` : ''}. Верните фуру на терминал за бонус или завершите работу`);
     }
     if (j.stage === 'return' && inTruck && Math.hypot(t.x - 1220, t.z - 485) < 30 && Math.abs(t.speed) < 1.5) {
       this.state.money += 120; this.sound.coin();
@@ -4860,6 +5366,7 @@ export class Game {
     if (!this.state.properties.includes(`${b.id}:0`)) { this.toast('Подвал заперт — это не ваш дом'); return; }
     this.setInterior(buildInterior('basement', { seed: b.id }), 'basement');
     this.state.location = { b: b.id, sub: 1 };
+    if (this.carriedScooter) this.save();
     if (!silent) this.sound.door();
   }
   plantProgress(key: string) { const p = this.state.plants?.[key]; if (!p) return -1; const c = CROPS[p.crop]; return c ? Math.min(1, (Date.now() - p.t) / (c.time * 1000)) : -1; }
@@ -5541,7 +6048,24 @@ export class Game {
     if (!items.length || items.some(id => !Object.prototype.hasOwnProperty.call(ITEMS, id))) return false;
     const cost = items.reduce((a, id) => a + ITEMS[id].price, 0) + 5;
     if (!this.queueDelivery({kind:'store', due:Date.now() + 20_000, items:[...items], place}, cost)) return false;
-    this.toast(`🛵 Заказ из «${place}» принят ($${cost}). Курьер будет через 20 секунд`);
+    this.toast(`🛵 Заказ из «${place}» ($${cost}). Курьер будет через 20 секунд${this.online ? ' · сохранение отправлено' : ''}`);
+    return true;
+  }
+  /** Optional player delivery; legacy paid timed orders remain untouched. */
+  orderDeliveryPlayer(place: string, items: string[]): boolean {
+    if (!this.online || !this.net?.sessionReady || !this.net.courierSupported) { this.toast('Для заказа игроку нужен обновлённый онлайн-сервер'); return false; }
+    if (!items.length || items.length>20 || typeof place!=='string' || place.length>80
+      || items.some(id=>!Object.prototype.hasOwnProperty.call(ITEMS,id))) { this.toast('В заказе может быть от 1 до 20 товаров'); return false; }
+    if ((this.state.svc?.deliveries ?? []).filter(d=>d.online).length>=5) { this.toast('Можно ждать не больше пяти заказов игроков'); return false; }
+    const w=this.playerWorldPos();
+    const from=this.L.buildings.filter(b=>b.enter && !b.removed && ['shop24','supermarket','cafe','pharmacy'].includes(b.kind))
+      .sort((a,b)=>Math.hypot(a.door.x-w.x,a.door.z-w.z)-Math.hypot(b.door.x-w.x,b.door.z-w.z))[0];
+    if (!from) { this.toast('Магазин сейчас недоступен'); return false; }
+    let id:string; try { id=crypto.randomUUID(); } catch { this.toast('Браузер не поддерживает безопасный номер заказа'); return false; }
+    const cost=items.reduce((a,item)=>a+ITEMS[item].price,0)+5;
+    if (!this.queueDelivery({kind:'store',due:Number.MAX_SAFE_INTEGER,items:[...items],place,online:{id,from:from.id}},cost)) return false;
+    this.net.requestCourierOrders();
+    this.toast('📦 Заказ отправлен на сохранение. После подтверждения его увидят курьеры; если никто не возьмёт, привезёт NPC.');
     return true;
   }
   buyLimited(id: string) {
@@ -5850,6 +6374,7 @@ export class Game {
     this.forceOutside();
     if (this.job?.type === 'shift' && this.job.cust) this.peds.removePed(this.job.cust);
     if (this.job?.type === 'truck' && this.vehicles.includes(this.job.truck)) this.removeVehicle(this.job.truck);
+    this.cancelCourierCutscene(); this.resetCourierHold(); this.pendingCourierPayout=null;
     this.job = null; this.carrying = false; this.autopilot = false; this.destination = null; this.lying = false; this.fallT = 0;
     if (this.taxi) { this.removeVehicle(this.taxi.v); this.taxi = null; }
     if (this.service) { this.removeVehicle(this.service.v); this.service = null; }
@@ -5870,10 +6395,11 @@ export class Game {
     this.deliveryRetryAt = 0;
     this.flashlightOn=false;
     this.weapon = 'fists'; this.player.setItem('none'); this.combat.reset(); this.combat.clearFx();
-    this.player.setLook(next.look);
+    this.player.setLook(next.look); this.syncCourierVisual();
     this.spawnOwnedVehicles(preserveSnapshot);
     this.poiCache = null; this.gpsRoute = null; this.bustT = 0;
     this.restorePosition();
+    this.syncScooterScene(true);
     this.restoreSoloCustody();
     this.camera.position.set(this.px - Math.sin(this.camYaw) * 5, this.py + 3, this.pz - Math.cos(this.camYaw) * 5);
   }
@@ -6007,6 +6533,7 @@ export class Game {
         return;
       }
       if (act === 'money') {
+        if (m.reason === 'admin') this.interruptCourierPayout();
         const v = Number(m.money);
         if (m.reason === 'admin' && isFinite(v)) { this.state.money = Math.max(0, Math.round(v)); this.lastMoney = -1; this.save(); this.toast(`💵 Администратор изменил баланс: $${this.state.money.toLocaleString('ru-RU')}`); this.sound.coin(); }
         return;
@@ -6230,6 +6757,7 @@ export class Game {
         i: this.interiorKey(), hp: Math.round(this.state.health),
       };
       st.wet = wetClothingFlags(this.state);
+      if (this.state.courier?.wearing) st.cb=this.state.courier.company;
       st.camp=parseCamp(this.state.camp);
       if(this.flashlightOn && (this.state.inventory.flashlight ?? 0)>0 && !host)st.fl=1;
       if (this.rideRemote) st.r = this.rideRemote.id;
@@ -6248,7 +6776,7 @@ export class Game {
       const listedVehicles = new Set((this.state.listings ?? []).map(l => l.uid));
       for(const car of this.vehicles){
         const o=car.owned;
-        if(!o || car===v || !ownedVehicles.has(o) || listedVehicles.has(o.uid))continue;
+        if(!o || car===v || car===this.carriedScooter || o.scooterIndoor || !ownedVehicles.has(o) || listedVehicles.has(o.uid))continue;
         const color='#'+new THREE.Color(car.model.tuning.paint ?? car.model.color).getHexString();
         const text=['bus','truck','semi'].includes(car.spec.body)&&validVehicleSideText(o.sideText) ? (o.sideText ?? '') : '';
         const vehicle:ParkedVehicleVisual=[o.uid,car.spec.id,color,r2(car.x),r2(car.y),r2(car.z),r2(car.heading),text];
@@ -6410,6 +6938,7 @@ export class Game {
       if (st?.l) { const k = st.l.join('|'); if (k !== R.lookKey) { R.lookKey = k; const a = st.l as unknown as string[]; const [gender, skin, hair, hairColor, top, topColor, bottom, bottomColor, shoes] = a; const num = (x?: string) => (x && isFinite(+x) && +x > 0.5 && +x < 1.5 ? +x : undefined);
         R.char.setLook({ gender: gender === 'f' ? 'f' : 'm', skin, hair, hairColor, top, topColor, bottom, bottomColor, shoes, eyes: a[9] || undefined, height: num(a[10]), build: num(a[11]), beard: a[12] || undefined, lips: a[13] || undefined, acc: a[14] || undefined, mask: a[15] === '1', wings: a[16] === '1' }); R.weapon = -1; } }
       R.char.setWet(typeof st?.wet === 'number' ? st.wet : 0);
+      R.char.setCourierBag(isCourierCompany(st?.cb) ? COURIER_COMPANIES[st.cb].color : null);
       // интерполяция
       const k = Math.min(1, dt * 9);
       const jump = Math.hypot(tx - R.x, tz - R.z) > 40;
@@ -6699,12 +7228,18 @@ export class Game {
     if (this.lying && this.interior?.bed) return new THREE.Vector3(this.interior.bed.x, this.interior.bed.y + 0.8, this.interior.bed.z);
     return new THREE.Vector3(this.px, this.py + (this.crouch ? 1.05 : 1.6) + this.dip, this.pz);
   }
-  private desiredCam(target: THREE.Vector3) {
+  private desiredCam(target: THREE.Vector3, dt = 1/60) {
     const v = this.inVeh ?? this.rideVeh();
     let dist = v ? Math.max(this.camDist, v.spec.len * 1.1 + 3) : this.camDist;
     if (!v && this.combat?.gunOut) dist = 3.3 + (1.7 - 3.3) * this.combat.aimF;
     if (this.interior) dist = Math.min(dist, 3.4);
-    if (v && this.lastLook > 1.4 && Math.abs(v.speed) > 2) this.camYaw += angleDiff(this.camYaw, v.heading + (v.speed < 0 ? Math.PI : 0)) * 0.05;
+    if (v && this.lastLook > 1.4 && Math.abs(v.speed) > 2) {
+      const d=angleDiff(this.camYaw, v.heading + (v.speed < 0 ? Math.PI : 0));
+      // Two-wheel vehicles keep their lean and stunt animation, but the camera
+      // does not chase tiny steering fluctuations or inherit their roll.
+      if (v.isRide) this.camYaw += Math.sign(d) * Math.max(0,Math.abs(d)-.08) * (1-Math.exp(-dt*1.8));
+      else this.camYaw += d * 0.05;
+    }
     const cp = Math.cos(this.camPitch), sp = Math.sin(this.camPitch);
     const dir = new THREE.Vector3(-Math.sin(this.camYaw) * cp, sp, -Math.cos(this.camYaw) * cp);
     const c = this.interior ? this.activeCol : this.col;
@@ -6781,16 +7316,23 @@ export class Game {
       return;
     }
     const target = this.camTarget();
-    const pos = this.desiredCam(target);
+    const ride=this.inVeh ?? this.rideVeh();
+    if (ride?.isRide) {
+      if (!this.stableRideCamera || this.stableRideCamera.vehicle!==ride) this.stableRideCamera={vehicle:ride,y:target.y};
+      const diff=target.y-this.stableRideCamera.y;
+      this.stableRideCamera.y+=Math.sign(diff)*Math.max(0,Math.abs(diff)-.035)*(1-Math.exp(-dt*3));
+      target.y=this.stableRideCamera.y;
+    } else this.stableRideCamera=null;
+    const pos = this.desiredCam(target,dt);
     const k = this.interior ? 1 : Math.min(1, dt * 12);
     this.camera.position.lerp(pos, k);
     this.camera.lookAt(target);
     const fov = 65 - (WEAPONS[this.weapon]?.zoom ?? 18) * (this.combat?.aimF ?? 0);
     if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov = fov; this.camera.updateProjectionMatrix(); }
     const sh = this.combat?.shake ?? 0;
-    if (sh > 0) { this.camera.rotation.x += (Math.random() - 0.5) * sh * 0.08; this.camera.rotation.y += (Math.random() - 0.5) * sh * 0.08; }
+    if (sh > 0 && !ride?.isRide) { this.camera.rotation.x += (Math.random() - 0.5) * sh * 0.08; this.camera.rotation.y += (Math.random() - 0.5) * sh * 0.08; }
     this.followSky(dt);
-    if (this.dizzyT > 0) { const a = Math.min(1, this.dizzyT / 5) * (this.drugT > 0 ? 0.2 : 0.06); this.camera.rotation.z += Math.sin(performance.now() / 600) * a; this.camera.rotateY(Math.sin(performance.now() / 900) * a * 0.5); }
+    if (this.dizzyT > 0 && !ride?.isRide) { const a = Math.min(1, this.dizzyT / 5) * (this.drugT > 0 ? 0.2 : 0.06); this.camera.rotation.z += Math.sin(performance.now() / 600) * a; this.camera.rotateY(Math.sin(performance.now() / 900) * a * 0.5); }
   }
   /** камера под водой: сине-зелёная муть и короткая видимость (видно дно, рыбу, сваи) */
   private updateUnderwater() {
@@ -6874,12 +7416,12 @@ export class Game {
         for (const cv of cops) best = Math.min(best, Math.hypot(cv.x - this.px, cv.z - this.pz));
         return best < 120 ? { n: cops.length, dist: Math.round(best) } : null;
       })(),
-      prompt: this.prompt ? (this.prompt.r || this.prompt.l ? 'E — выбрать действие' : this.prompt.text) : null, promptKeys: this.prompt ? (this.prompt.r || this.prompt.l ? ['E'] : this.prompt.keys) : [], location: this.locationName(), job: this.jobText(), taxi: this.taxiText(), inside: !!this.interior,
-      weapon: this.weapon, ammo: this.combat.reserve, lying: this.lying, fps: this.fps, intro: !!this.intro, carrying: this.carrying, destination: !!this.destination,
+      prompt: this.prompt ? ((this.prompt.r || this.prompt.l) && !this.prompt.directR ? 'E — выбрать действие' : this.prompt.text) : null, promptKeys: this.prompt ? ((this.prompt.r || this.prompt.l) && !this.prompt.directR ? ['E'] : this.prompt.keys) : [], promptHold: !!this.prompt?.hold, location: this.locationName(), job: this.jobText(), taxi: this.taxiText(), inside: !!this.interior,
+      weapon: this.weapon, ammo: this.combat.reserve, lying: this.lying, fps: this.fps, intro: !!this.intro, cutscene: !!this.courierScene, carrying: this.carrying, carryingScooter: !!this.carriedScooter, destination: !!this.destination,
       online: this.online && this.net ? { status: this.net.status === 'online' && !this.net.sessionReady ? 'reconnecting' : this.net.status, players: this.net.players.size, id: this.net.id, nick: s.nick ?? '' } : null,
       gun: this.combat.armed ? { mag: this.combat.mag, reserve: this.combat.reserve, aiming: this.combat.aiming, spread: this.combat.spread, reloading: this.combat.reloadT > 0, name: WEAPONS[this.weapon]?.name ?? '', ammoName: AMMO_NAMES[WEAPONS[this.weapon]?.ammo ?? 'p'], driveBy: this.combat.driveBy } : null,
       camera: this.camMode ? { ...this.camMode } : null, flash: this.flashT,
-      quest: this.questText(), rental: this.rental ? { min: Math.ceil(this.rental.paid / SCOOTER_RATE), cost: this.rental.paid } : null, trip: this.drugT > 0 ? Math.min(1, this.drugT / 6) : 0,
+      quest: this.questText(), rental: this.rental ? { min: this.rental.minutes, cost: this.rental.paid } : null, trip: this.drugT > 0 ? Math.min(1, this.drugT / 6) : 0,
       emote: this.emote ? EMOTES.find((e) => e.id === this.emote!.id)?.name ?? null : null,
       hotbar: this.ownedWeapons().map((id) => ({ id, name: id === 'fists' ? 'Кулаки' : WEAPONS[id].name, key: WEAPON_ORDER.indexOf(id) + 1 })), tradeInvite: this.tradeInvite ? this.tradeInvite.name : null,
       gain: Math.round(this.gainAmt), cover: this.coverOn && !this.inVeh, stunt: this.inVeh?.canStunt && Math.abs(this.inVeh.wheelie) > 0.08 ? { angle: this.inVeh.wheelie, t: this.inVeh.stuntT, kind: this.inVeh.wheelie > 0 ? 'Вилли' : 'Стоппи' } : null, crouch: this.crouch && !this.inVeh, editor: this.panel?.type === 'editor',
@@ -6897,15 +7439,10 @@ export class Game {
     });
   }
   private jobText() {
-    const j = this.job; if (!j) return null;
+    const j = this.job;
+    if (!j) { const o = this.courierActiveOrder(); if (!o) return null; const b = this.L.buildings[o.stage === 'pickup' ? o.from : o.to]; return `Курьер: ${o.stage === 'pickup' ? 'заберите заказ у продавца' : `подъезд, квартира ${o.unit + 1}`} · ${b?.name ?? 'адрес'} ($${o.pay})`; }
     if (j.type === 'factory') return `Завод: рейс ${j.trips + 1}/6 — ${j.stage === 'pickup' ? 'возьмите деталь на складе' : 'загрузите фуру №' + (j.truck + 1)}`;
-    if (j.type === 'courier') return `Курьер: ${j.stage === 'pickup' ? 'заберите посылку — ' + j.from.name : 'доставьте посылку'} ($${j.pay})`;
     if (j.type === 'combine') return `Комбайн: заработано $${j.earned}`;
-    if (j.type === 'bus') {
-      const route = this.L.busRoutes.find((r) => r.line === j.line);
-      const stop = route?.stops[j.next % (route?.stops.length || 1)];
-      return `Автобус ${j.line} «${route?.name ?? ''}»: ${j.stage === 'toBus' ? 'сядьте за руль в автопарке' : `остановка «${stop?.name ?? ''}» · пассажиров ${j.riders} · $${j.earned}`}`;
-    }
     if (j.type === 'farm') return `Ферма «Зорька»: ${j.stage === 'pickup' ? 'возьмите корм у стогов' : j.stage === 'feed' ? `насыпьте корм в кормушку №${j.trough + 1}` : j.stage === 'eggs' ? 'соберите яйца в курятнике' : 'сдайте яйца в ящик'} · циклов ${j.cycles}`;
     if (j.type === 'doctor') {
       const st = !j.cust ? 'ожидание пациента' : j.phase === 'idle' ? 'осмотрите пациента (E)' : j.phase === 'pick' ? `нужен «${MEDS[j.need].name}» (${Math.ceil(j.timer)} с)` : 'введите препарат (E у кушетки)';
@@ -6938,18 +7475,38 @@ export class Game {
   save(): boolean {
     return !this.disposed && this.persistState();
   }
-  private persistState(): boolean {
+  /** requireAccountQueue is only for a transaction which must be queued in
+   * online mode; the normal return value remains the local-storage result. */
+  private persistState(requireAccountQueue = false): boolean {
     if (this.initializing || this.offlineWalk || this.economyLabPaused || this.bankSync || !this.state || (this.onlineRequired && !this.online)) return false;
     const s = this.state;
+    this.syncCourierVisual();
     if (!this.interior) { const p = this.playerWorldPos(); s.pos = { x: p.x, z: p.z, a: p.a }; }
-    for (const v of this.vehicles) if (v.owned) { v.owned.pos = { x: v.x, z: v.z, a: v.heading, ...(Number.isFinite(v.y) && v.y>=-100 && v.y<=1000 ? {y:v.y} : {}) }; v.owned.condition = v.condition; v.owned.fuel = v.fuel; v.owned.mileage = Math.round(v.mileage); v.owned.missing = v.model.missingParts(); }
+    for (const v of this.vehicles) if (v.owned) {
+      if (v === this.carriedScooter) {
+        // If the game closes while carrying, restore it on the floor in the
+        // same room (or at the player's outdoor position), never in two places.
+        if (this.interior && s.location) v.owned.scooterIndoor = {location:{...s.location}, x:this.px, z:this.pz, a:this.pa, y:this.py};
+        else { delete v.owned.scooterIndoor; v.owned.pos = {x:this.px,z:this.pz,a:this.pa,y:this.py}; }
+      } else if (!validScooterIndoor(v.owned.scooterIndoor)) {
+        v.owned.pos = { x: v.x, z: v.z, a: v.heading, ...(Number.isFinite(v.y) && v.y>=-100 && v.y<=1000 ? {y:v.y} : {}) };
+      }
+      v.owned.condition = v.condition; v.owned.fuel = v.fuel; v.owned.mileage = Math.round(v.mileage); v.owned.missing = v.model.missingParts();
+    }
+    // A courier transaction is rolled back if it cannot be queued. Queue it
+    // before writing the online mirror, so a failure cannot leave that mirror
+    // advertising a payout or order change which was never sent. Once queued,
+    // the mirror is only best effort; server acknowledgement still comes later.
+    const queueFirst = this.online && requireAccountQueue;
+    if (queueFirst && this.net?.saveAccount(s) !== true) return false;
     const saved = saveState(s, this.online, s.nick);
-    if (this.online) this.net?.saveAccount(s);
-    else if (!saved && Date.now() - (this.localSaveWarningAt || 0) >= 30_000) {
+    if (this.online && !queueFirst) this.net?.saveAccount(s);
+    if (!this.online && !saved && Date.now() - (this.localSaveWarningAt || 0) >= 30_000) {
       this.localSaveWarningAt = Date.now();
       this.toast('Не удалось сохранить одиночную игру. Проверьте доступ и место в хранилище браузера.');
     }
-    return saved; // localStorage only; this is not an online-server acknowledgement.
+    // Ordinary save() continues to report the local write result.
+    return queueFirst ? true : saved;
   }
   private economyJournalLab(): EconomyJournal | null {
     try { return this.net ? new EconomyJournal(localStorage,this.net.url,this.net.nick) : null; } catch { return null; }
@@ -7079,6 +7636,7 @@ export class Game {
     });
   }
   dispose() {
+    this.cancelCourierCutscene();
     if (this.disposed) return;
     this.disposed = true;
     this.pendingOnlineEditor = null;

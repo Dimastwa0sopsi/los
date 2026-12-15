@@ -1290,6 +1290,9 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       for (let i = 0; i < 6; i++) ib.f('c:#334155', 7.2 + (i % 3) * 1.4, 0, 4.4 + Math.floor(i / 3) * 2.4, 0.5, 0.5, 0.5, false);
       ib.act(8.6, 4.4, 1.2, 'Переговорная', 'info');
       ib.counter(7.5, -5.8, 3.4, 'Отдел кадров «ЛосТех»: устройство в офис', 'officehr', false); ib.npc(7.5, -6.6, 0, 'clerk');
+      // Courier companies share their own reception in the business centre.
+      ib.counter(-8.2, 5.0, 2.8, 'Курьерская служба: собеседование', 'courierhr', false); ib.npc(-8.2, 4.1, 0, 'clerk');
+      ib.plane('sign:КУРЬЕРСКАЯ СЛУЖБА|#eab308', -8.2, 2.7, 5.0, 3.2, .42, 0);
       ib.f('c:#1f2937', -10.4, 0, 5.6, 1.2, 1.0, 0.7); ib.f('c:#7c2d12', -10.4, 1.0, 5.6, 0.4, 0.4, 0.4, false);
       ib.act(-10.4, 4.6, 1.2, 'Кофемашина', 'coffee');
       ib.sofa(-4.0, 6.2, 2.6, Math.PI, '#0ea5e9'); ib.f('c:#78350f', -1.4, 0, 6.2, 1.6, 0.45, 0.7, true);
@@ -1312,7 +1315,7 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
         ib.f('c:#111827', x, 1.25, z + 0.45, 0.52, 0.04, 0.04, false);
         ib.cyl('c:#111827', x, 0.14, z - 0.5, 0.14, 0.14);
       }
-      ib.counter(5.4, 2.4, 3.2, 'Продавец: электросамокаты (20 моделей)', 'scooterdealer', false); ib.npc(5.4, 1.5, 0, 'clerk');
+      ib.counter(5.4, 2.4, 3.2, 'Продавец: электросамокаты (24 модели)', 'scooterdealer', false); ib.npc(5.4, 1.5, 0, 'clerk');
       ib.f('c:#16a34a', -W / 2 + 0.2, 0, 3.4, 0.08, 1.6, 3.0, false); // баннер с зарядками
       ib.plane('sign:🛴 ВЖУХ STORE · ТЕСТ-ДРАЙВ|#16a34a', 0, 3.2, -D / 2 + 0.18, 5.2, 0.7, 0);
       ib.plant(-6.4, 4.2); ib.plant(6.4, -4.2);

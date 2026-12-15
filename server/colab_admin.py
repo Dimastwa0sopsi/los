@@ -144,10 +144,14 @@ def api(path, body=None, timeout=15):
         return {'ok': False, 'error': 'Адрес сервера не задан'}
     url = f'{BASE}{path}'
     code, data = _request(url, body, timeout, admin=True)
+    # A POST can have reached the server even when its response was lost.
+    # Never imply that it failed or retry it automatically in that situation.
+    if body is not None and (code == 0 or code >= 500 or not isinstance(data, dict)) and code not in (401, 403):
+        return {'ok': False, 'error': 'Ответ на команду не получен: она могла выполниться. Проверьте состояние и журнал перед повтором.'}
     if isinstance(data, dict):
         return data
     if code in (401, 403):
-        return {'ok': False, 'error': 'Неверный токен админки'}
+        return {'ok': False, 'error': 'Нет доступа к админке: проверьте токен и режим панели'}
     return {'ok': False, 'error': f'HTTP {code}' if code else 'Сервер недоступен'}
 
 
@@ -239,6 +243,8 @@ qty = W.IntText(value=1, description='Кол-во', layout=L(width='170px'))
 reason = W.Text(value='Нарушение правил', description='Причина', layout=L(width='360px'))
 minutes = W.IntText(value=30, description='Минут', layout=L(width='190px'))
 danger = W.Checkbox(value=False, description='Подтверждаю опасное действие')
+server_confirm = W.Checkbox(value=False, description='Подтверждаю следующее действие для всего сервера')
+announcement = W.Text(value='', description='Объявление', placeholder='Сообщение игрокам', layout=L(width='440px'))
 inv_view = W.HTML(value='')
 log_view = W.HTML(value='')
 admin_log_view = W.HTML(value='')
@@ -450,6 +456,8 @@ def auto_retry_start():
 
 def disconnect():
     RETRY['on'] = False
+    danger.value = False
+    server_confirm.value = False
     CONN.update(ok=False, code=0, info={}, why={'level': 'down', 'title': 'Связь отключена вручную',
                                                 'hints': ['Нажмите «Подключиться».']})
     draw_conn()
@@ -559,6 +567,51 @@ def admin_action(action, title):
             return say_msg(False, 'Отметьте подтверждение опасного действия')
         danger.value = False
     return run_action(action, title, **extra)
+
+
+# These operations affect everyone, not the selected player. Explicitly
+# whitelist them and require a fresh confirmation even for a failed attempt.
+SERVER_ACTIONS = frozenset(('announce', 'maintenance_on', 'maintenance_off', 'backup'))
+
+
+def server_action(action, title):
+    confirmed = server_confirm.value is True
+    server_confirm.value = False
+    if action not in SERVER_ACTIONS:
+        return say_msg(False, 'Неизвестное действие сервера')
+    if not confirmed:
+        return say_msg(False, 'Подтвердите следующее действие для всего сервера')
+    if not CONN['ok']:
+        return say_msg(False, 'Нет связи с сервером — нажмите «Подключиться»')
+    # Do not guess whether an older server supports a global operation.
+    if not CATALOG['loaded'] or action not in CATALOG['ids']:
+        return say_msg(False, 'Это действие не подтверждено каталогом сервера; обновите подключение')
+    body = {'action': action}
+    if action == 'announce':
+        text = str(announcement.value or '').strip()
+        try:
+            units = len(text.encode('utf-16-le')) // 2  # server uses JS string length
+        except UnicodeEncodeError:
+            units = 201
+        if not text or units > 200 or any(ord(char) < 32 for char in text):
+            return say_msg(False, 'Введите объявление: 1–200 символов без переносов строк')
+        body['text'] = text
+    r = api('/admin/action', body)
+    text = r.get('message') or r.get('error') or 'Нет ответа'
+    if r.get('ok') and action == 'backup':
+        text += ' · копия находится на том же сервере; сохраните отдельную копию вне него'
+    if r.get('ok') and action == 'announce':
+        announcement.value = ''
+    say_msg(bool(r.get('ok')), text)
+    show_rows(r.get('rows') or [])
+    HIST.add(title, bool(r.get('ok')), text, '')
+    hist_view.value = HIST.html()
+    # A missing response is ambiguous. Refresh state only; never resend a POST.
+    reload_players()
+    return r
+
+
+announcement.observe(lambda _change: setattr(server_confirm, 'value', False), 'value')
 
 
 def show_tunnel():
@@ -702,6 +755,16 @@ def tab_admin():
         danger,
         W.HTML(value='Подтверждение нужно для бана, кика, убийства, истощения и возрождения; после действия оно снимается.'),
         flow(buttons),
+        head('Весь сервер · не зависит от выбранного игрока'),
+        W.HTML(value='Техработы закрывают новые входы, но не отключают игроков; после перезапуска флаг сбрасывается. '
+                     'Объявление увидят подключённые игроки. Для каждого действия нужна новая галочка.'),
+        announcement, server_confirm,
+        flow([plain('📢 Отправить всем', lambda: server_action('announce', 'объявление всем'), 'info'),
+              plain('🚧 Закрыть вход', lambda: server_action('maintenance_on', 'закрыть вход'), 'danger'),
+              plain('🔓 Открыть вход', lambda: server_action('maintenance_off', 'открыть вход'), 'success'),
+              plain('🗄️ Копия базы', lambda: server_action('backup', 'копия базы'), 'info')]),
+        W.HTML(value='Копия создаётся на том же диске, что и база, и может ненадолго задержать сервер. '
+                     'Это не независимая и не автоматически проверенная резервная копия.'),
         head('Ссылка на сервер'), plain('🔎 Показать адрес', show_tunnel, 'info'),
     ])
 

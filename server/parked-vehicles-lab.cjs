@@ -25,7 +25,8 @@ function createParkedVehiclesLab(db,catalog,options={}){
   const vehicles=[],plates=[];let complete=true;
   for(const car of state.vehicles){
    if(!car || typeof car!=='object' || Array.isArray(car) || !validId(car.uid) || counts.get(car.uid)!==1){complete=false;continue;}
-   if(listed.has(car.uid) || car.pos===null || car.pos===undefined)continue;
+   // A scooter stored indoors must not reappear at its old outdoor fallback.
+   if(listed.has(car.uid) || car.scooterIndoor!==undefined || car.pos===null || car.pos===undefined)continue;
    const body=typeof car.type==='string'?catalog.get(car.type):undefined;
    if(typeof body!=='string' || !car.pos || typeof car.pos!=='object' || Array.isArray(car.pos) || ![car.pos.x,car.pos.z,car.pos.a].every(n=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=20000) || (car.pos.y!==undefined && (typeof car.pos.y!=='number'||!Number.isFinite(car.pos.y)||car.pos.y< -100||car.pos.y>1000))){complete=false;continue;}
    const tuning=car.tuning && typeof car.tuning==='object' && !Array.isArray(car.tuning)?car.tuning:{};

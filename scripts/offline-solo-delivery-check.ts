@@ -83,6 +83,30 @@ try {
   assert.equal(failing.state.inventory.pizza, 2); assert.equal(failing.state.svc.deliveries.length, 0);
   assert.equal(loadState()!.inventory.pizza, 2);
 
+  // A confirmed player order has an intentionally infinite due time. It must
+  // be removed by identity, while an undelivered online order and the old
+  // timed-order format stay intact. Queue failure must roll everything back.
+  const player = game(); player.online = true; player.state.nick = 'Player';
+  const paidId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const waitingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  player.state.svc = {deliveries:[
+    {kind:'store',due:Number.MAX_SAFE_INTEGER,items:['water'],place:'Магазин',online:{id:paidId,from:1}},
+    {kind:'store',due:Number.MAX_SAFE_INTEGER,items:['sandwich'],place:'Магазин',online:{id:waitingId,from:1}},
+    {kind:'food',due:now-1,items:['pizza'],place:'Пиццерия'},
+  ]};
+  let queued = false, writes = 0;
+  player.net = {sessionReady:true,accountSaved:true,
+    currentCourierView:()=>({purchases:[{id:paidId,status:'delivered'},{id:waitingId,status:'open'}]}),
+    saveAccount:()=>{writes++;return queued;}};
+  player.processDeliveries();
+  assert.equal(player.state.inventory.water,2); assert.equal(player.state.inventory.pizza,undefined);
+  assert.equal(player.state.svc.deliveries.length,3, 'failed queue keeps both formats');
+  queued=true; now+=5_000; player.processDeliveries();
+  assert.equal(player.state.inventory.water,3); assert.equal(player.state.inventory.pizza,1);
+  assert.equal(player.state.svc.deliveries.length,1); assert.equal(player.state.svc.deliveries[0].online.id,waitingId);
+  const afterArrival=writes; player.processDeliveries(); assert.equal(writes,afterArrival);
+  assert.equal(player.state.inventory.water,3, 'player delivery is not granted twice');
+
   // Temporary and frozen worlds cannot grant a saved order.
   const frozen = game(); frozen.orderFood('pizza'); now += 60_000;
   for (const flag of ['offlineWalk', 'bankSync', 'onlineExitPending']) {

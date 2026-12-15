@@ -832,6 +832,10 @@ export function mat(key: string): THREE.Material {
   else if (key.startsWith('tex:')) {
     const k = key.slice(4);
     m = L({ map: getTex(k) });
+  } else if (key.startsWith('roadmark:')) {
+    // Keep thin paint over the road's own polygon offset, including at a low
+    // camera angle, without lifting the markings visibly above the asphalt.
+    m = L({ color: key.slice(9), polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   } else if (key.startsWith('road:')) {
     const k = key.slice(5);
     // асфальт с процедурной картой: при PBR добавляем шероховатость для отблесков на солнце

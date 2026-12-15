@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { Collision } from '../src/game/collision';
 import { RNG } from '../src/game/config';
 import { Game } from '../src/game/game';
+import { COURIER_COMPANIES } from '../src/game/courier';
 import { NPC_SIMULATION_RADIUS, PedSystem, pedestrianObstacle, type PedestrianContext } from '../src/game/npc';
 import { Vehicle } from '../src/game/vehicles';
 import { generateLayout } from '../src/game/worldgen';
@@ -185,8 +186,8 @@ for(const role of ['traffic','remote','npcpuppet'] as const) {
 // from the renderer at 180 m, but the passenger is still riding that car.
 {
   const scene=new THREE.Scene(), vehicle=new Vehicle('lada','remote','#ffffff');
-  const makeChar=()=>({root:new THREE.Group(),blob:new THREE.Group(),item:'none',
-    setWet(){},setItem(item:string){this.item=item;},pose(){},dispose(){}});
+  const makeChar=()=>({root:new THREE.Group(),blob:new THREE.Group(),item:'none',courierBag:null as string|null,
+    setWet(){},setCourierBag(color:string|null){this.courierBag=color;},setItem(item:string){this.item=item;},pose(){},dispose(){}});
   const makeR=(id:number,name:string)=>({id,name,tagName:name,char:makeChar(),tag:new THREE.Object3D(),
     veh:null as Vehicle|null,vehKey:'',plate:'',x:180,y:0,z:0,a:0,phase:0,lookKey:'',color:'#ffffff',
     spd:0,flinch:0,inVeh:false,ikey:'',visible:false,weapon:0,hp:100,crouch:false,listings:[],listKey:'[]',
@@ -194,19 +195,23 @@ for(const role of ['traffic','remote','npcpuppet'] as const) {
   const driver=makeR(2,'driver'),passenger=makeR(3,'passenger');
   driver.veh=vehicle;driver.vehKey='lada|#ffffff';scene.add(driver.char.root,passenger.char.root);
   const state=(overrides:Record<string,unknown>={})=>({x:180,y:0,z:0,a:0,s:0,v:'',c:'',seat:0,i:'',hp:100,...overrides});
-  const packets=[{id:2,name:'driver',nick:'driver',gender:'m',st:state({v:'lada',c:'#ffffff'}),stT:performance.now()},
+  const packets=[{id:2,name:'driver',nick:'driver',gender:'m',st:state({v:'lada',c:'#ffffff',cb:'raketa'}),stT:performance.now()},
     {id:3,name:'passenger',nick:'passenger',gender:'m',st:state({r:2,seat:1}),stT:performance.now()}];
   const game=gameAt(0,0);
   Object.assign(game,{scene,player:{root:new THREE.Group()},net:{id:1,others:()=>packets},
     remotes:new Map([[2,driver],[3,passenger]]),vehicles:[vehicle],remoteSmokeT:new Map(),drawDist:()=>160,
     updateParkedInscribed:()=>{},spawnSmoke:()=>{},col:{groundAt:()=>0}});
   game.updateRemotes(.1);
+  assert.equal(driver.char.courierBag,COURIER_COMPANIES.raketa.color,'valid remote courier bag was not applied');
+  assert.equal(passenger.char.courierBag,null,'absent bag should stay hidden');
   assert.equal(vehicle.model.group.visible,false);
   assert.equal(passenger.inVeh,false,'fixture should reproduce the hidden-host seating path');
   assert.equal(passenger.rideOwner,2,'passenger state lost when the host is not rendered');
   assert.deepEqual(game.nearbyRemotePedestrians(),[],'a seated passenger was mistaken for a pedestrian');
   assert.equal(game.pedestrianVehicles().length,1,'hidden driven car was dropped from pedestrian physics');
+  Object.assign(packets[0].st,{cb:'unknown-company'});
   Object.assign(packets[1].st,{r:undefined,seat:0});game.updateRemotes(.1);
+  assert.equal(driver.char.courierBag,null,'invalid remote bag should be hidden');
   assert.equal(passenger.rideOwner,null,'passenger flag was not cleared after exit');
   assert.deepEqual(game.nearbyRemotePedestrians(),[{x:180,y:0,z:0}]);
   vehicle.dispose();

@@ -1,5 +1,6 @@
 import type { VoiceSignal } from './voice';
 import { BankJournal, BANK_MAX, validBankRequest, type BankAction, type BankRequest } from './bankJournal';
+import { parsePlayerDeliveryLists, type PlayerDeliveryLists } from './courier';
 // Онлайн-режим: клиент WebSocket под протокол сервера.
 //
 // Основной протокол (как в задании):
@@ -120,6 +121,7 @@ export interface RemoteState {
   camp?: import('./camping').CampPosition | null; // cosmetic while owner is online
   fl?: 1; // cosmetic flashlight
   wet?: number; // cosmetic bitset: wet top/bottom, zero when dry
+  cb?: import('./courier').CourierCompany; // cosmetic courier bag only
   fish?: 1;                                      // только визуальная удочка, не улов
   cr?: number;                                    // присед
   lk?: number;                                    // машина заперта
@@ -191,9 +193,10 @@ interface Msg {
   /** авторизация онлайна: токен устройства и пароль-подсказка */
   token?: string; pass?: string;
   /** что умеет сервер (наш сервер пересылает §-протокол и умеет админ-команды) */
-  caps?: { state?: number; peds?: number; adm?: number; relay?: number; accounts?: number; saveIds?: number; cashEpoch?: number; bank?: number; notices?: number; noticeIds?: number; voice?: number; radio?: number; fullPlayers?: number; offlineVehicles?: number; hamsterWorld?: number };
+  caps?: { state?: number; peds?: number; adm?: number; relay?: number; accounts?: number; saveIds?: number; cashEpoch?: number; bank?: number; courier?: number; notices?: number; noticeIds?: number; voice?: number; radio?: number; fullPlayers?: number; offlineVehicles?: number; hamsterWorld?: number };
   board?: string; notices?: unknown; nextAt?: number;
   requestId?: string; outcome?: string; committedRevision?: number | null; wallet?: number; playerMoney?: number; cashEpoch?: number; balance?: number; history?: unknown;
+  action?: string; orderId?: string; available?: unknown; assigned?: unknown; purchases?: unknown;
   radios?: unknown; hamster?: unknown; hamsterWorld?: unknown; world?: unknown;
   /** реклама на щитах: полный список от сервера и ответ на покупку */
   ads?: Record<string, RemoteAd>; ok?: boolean; error?: string; drop?: boolean;
@@ -391,15 +394,30 @@ export class NetClient {
   private bankStorageError = false;
   bankSupported = false;
   bankView: BankView | null = null;
+  courierSupported = false;
+  courierView: PlayerDeliveryLists | null = null;
+  private courierViewAt = 0;
+  private courierRequestedAt = -Infinity;
+  onCourierResult: ((action: string, id: string, ok: boolean, error?: string) => void) | null = null;
+  /** A stale or pre-save list is never proof that an assignment vanished. */
+  currentCourierView(): PlayerDeliveryLists | null {
+    const view=this.courierView;
+    return this.sessionReady && this.accountSaved && view && view.revision===this.committedAccountRevision
+      && performance.now()-this.courierViewAt<=8000 ? view : null;
+  }
   /** Called synchronously while saves/gameplay are blocked. False fails closed. */
   onBankRecovery: ((request: BankRequest, result: BankRecovery, source: 'live' | 'journal') => boolean) | null = null;
   onBankIdle: (() => void) | null = null;
   get bankRecovering() { return this.bankStorageError || this.bankJobs.length > 0; }
   get saveConflict() { return this.conflict; }
   get canUseBank() { return this.bankSupported && this.cashEpochSupported && !this.bankStorageError && !!this.bankJournal; }
+  /** Courier pay needs replay-safe saves and protection against concurrent admin cash changes. */
+  get courierSaveProtected() { return this.saveIds && this.cashEpochSupported; }
   get accountSaved() { return !this.flight && !this.pending && !this.conflict && !this.cashSaveRejected && !this.bankRecovering && this.authenticated; }
   /** Experimental synchronization must wait for this exact acknowledged revision. */
   get accountRevision() { return this.accountSaved ? this.revision : null; }
+  /** Last server-acknowledged revision, including while another save is queued. */
+  get committedAccountRevision() { return this.revision; }
   /** Lab only: install an authoritative revision only with an idle save queue. */
   adoptEconomyRevisionLab(base: number, next: number): boolean {
     if (!this.ready || !this.accountSaved || this.revision !== base || !Number.isSafeInteger(next) || next < base) return false;
@@ -617,6 +635,17 @@ export class NetClient {
         this.requestBankRecovery(); return;
       }
       case 'bank_recovery': this.handleBankRecovery(m); return;
+      case 'courier_list': {
+        if (!this.authenticated || !this.courierSupported || m.ok !== true) return;
+        const view=parsePlayerDeliveryLists(m);
+        if (!view) return;
+        this.courierView=view; this.courierViewAt=now; this.onChange?.(); return;
+      }
+      case 'courier_result': {
+        if (!this.authenticated || !this.courierSupported || !['claim','pickup','deliver','cancel'].includes(String(m.action))
+          || typeof m.orderId!=='string' || typeof m.ok!=='boolean') return;
+        this.onCourierResult?.(m.action!,m.orderId,m.ok,typeof m.error==='string' ? m.error : undefined); return;
+      }
       case 'account_saved':
         if (!this.flight || (this.saveIds && m.saveId !== this.flight.id)) return;
         if (!m.ok && m.error === 'cash_changed' && this.cashEpochSupported) {
@@ -724,6 +753,8 @@ export class NetClient {
     this.cashEpochSupported=epochSupported;
     this.cashEpoch=epochSupported ? m.cashEpoch! : null;
     this.bankSupported = m.caps?.bank === 1;
+    this.courierSupported = m.caps?.courier === 1;
+    this.courierView = null; this.courierViewAt = 0; this.courierRequestedAt = -Infinity;
     this.noticesSupported = m.caps?.notices === 1;
     this.noticeIdsSupported = m.caps?.noticeIds === 1;
     this.bankView = null;
@@ -978,6 +1009,17 @@ export class NetClient {
     this.onChange?.();
   }
 
+  requestCourierOrders() {
+    const now=performance.now();
+    if (!this.sessionReady || !this.courierSupported || now-this.courierRequestedAt<1500) return;
+    this.courierRequestedAt=now; this.send({type:'courier_list'});
+  }
+  courierAction(action: 'claim'|'pickup'|'deliver'|'cancel', id: string): boolean {
+    if (!this.sessionReady || !this.accountSaved || !this.courierSupported
+      || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id)) return false;
+    this.send({type:`courier_${action}`,id}); return true;
+  }
+
   requestOfflineVehicles() {
     const now=performance.now();
     // Failed or lost updates must not keep stale cosmetic vehicles forever.
@@ -997,12 +1039,17 @@ export class NetClient {
     if (!this.authenticated || !this.ws || this.ws.readyState !== WebSocket.OPEN || m === this.lastSaveMoney) return;
     try { this.ws.send(JSON.stringify({ type: 'save', money: m })); this.lastSaveMoney = m; } catch { /* повторим при следующем обновлении */ }
   }
-  saveAccount(state: unknown) {
-    try { this.pending = JSON.stringify(state); } catch { this.onSaveError?.('Не удалось подготовить сохранение'); return; }
+  /** True means the snapshot was queued, not that the server committed it. */
+  saveAccount(state: unknown): boolean {
+    let json: string | undefined;
+    try { json = JSON.stringify(state); } catch { /* malformed or cyclic state */ }
+    if (typeof json !== 'string') { this.onSaveError?.('Не удалось подготовить сохранение'); return false; }
+    this.pending = json;
     // A fresh snapshot is produced after the consumer has applied the admin
     // notification (during a bank freeze this happens only after unfreezing).
     this.cashSaveRejected=false;
     this.flushAccount();
+    return true;
   }
   private flushAccount() {
     if (!this.authenticated || this.conflict || this.bankRecovering || this.flight || this.pending === null || this.revision === null || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;

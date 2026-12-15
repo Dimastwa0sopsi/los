@@ -32,6 +32,8 @@ jobs:
       - run: npm run check:buybiz-ui
       - run: npm run check:kiosk-income
       - run: npm run check:kiosk-save
+      - run: npm run check:kiosk-stock-solo
+      - run: node scripts/ci-run-annotated.cjs check:kiosk-browser
       - run: npm run check:parked-visual-priority
       - run: npm run check:parked-vehicle-server
       - run: npm run check:offline-vehicles
@@ -39,6 +41,7 @@ jobs:
       - run: npm run check:offline-vehicle-capacity
       - run: npm run check:parked-vehicle-network
       - run: npm run check:business-catalogue
+      - run: npm run check:business-logistics-lab
       - run: npm run check:game-actions
       - run: npm run check:npc-intersection-safety
       - run: npm run check:npc-junction-gridlock
@@ -60,6 +63,7 @@ jobs:
       - run: npm run check:npc-passing-traffic
       - run: npm run check:npc-level-avoidance
       - run: npm run check:npc
+      - run: npm run check:personal-bus
       - run: npx tsc --noEmit
       - run: npm run build
       - run: npm run check:version
@@ -85,6 +89,7 @@ jobs:
       - run: npm run check:apartment-door
       - run: npm run check:cityhall
       - run: npm run check:beach
+      - run: npm run check:beach-turn-browser
       - run: npm run check:beach-sports-browser
       - run: npm run check:beach-dynamic
       - run: npm run check:beach-dynamic-browser
@@ -97,11 +102,37 @@ jobs:
       - run: npm run check:police-world-archive-lab
       - run: npm run check:police-transport-replan-lab
 
+  courier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # exercise the last published server without changing Colab
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:courier
+      - run: npm run check:courier-network
+      - run: npm run check:courier-compat
+      - run: npm run check:courier-legacy
+      - run: npm run check:player-courier-lab-network
+      - run: npm run check:item-catalogue
+      - run: node scripts/ci-run-annotated.cjs check:courier-browser
+      - run: npm run check:scooter-update
+      - run: npm run check:scooter-battery
+      - run: npm run check:beach-clothes
+      - run: npm run check:vehicle-side-text-server
+
   colab-node20:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # historical server builds used by the no-restart panel check
       - uses: actions/setup-node@v4
         with:
           node-version: 20.18.1
@@ -109,6 +140,7 @@ jobs:
       - run: npm ci
       - run: npm run check:admin
       - run: npm run check:colab-production
+      - run: python3 scripts/colab-two-link-check.py --history
       - run: npm run check:offline-walk-server
       - run: npm run check:bank
       - run: npm run check:notices
