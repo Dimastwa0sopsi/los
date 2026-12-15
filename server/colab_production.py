@@ -151,7 +151,7 @@ def prepare_source(run_dir, *, repo=REPO, ref='main'):
     _say('⬇️', 'Загружаю опубликованную версию игры с GitHub…')
     _run(['git', 'clone', '--quiet', '--depth', '1', '--single-branch', '--branch', ref, repo, str(source)], run_dir, env)
     for name in ('package.json', 'package-lock.json', 'server/server.js', 'server/colab_admin.py',
-                 'server/admin_lib.py', 'server/colab_production.py'):
+                 'server/admin_lib.py', 'server/colab_admin_start.py', 'server/colab_production.py'):
         if not (source / name).is_file():
             raise RuntimeError('В загруженной версии не хватает файла: ' + name)
     revision = _run(['git', 'rev-parse', 'HEAD'], source, env, timeout=30).strip()
@@ -654,6 +654,29 @@ def show_admin(source, runtime):
                 os.environ[key] = value
 
 
+def show_running_admin(scope):
+    """Show the panel from the exact checkout that started this server.
+
+    It is safe to call again without restarting the server. Never fall back to
+    an old Drive checkout or to a public address with the admin secret.
+    """
+    runtime = scope.get('_los_prod_runtime')
+    module = scope.get('_los_prod_module')
+    if runtime is None or module is None or not callable(getattr(module, 'show_admin', None)):
+        raise RuntimeError('Сначала запустите сервер в этой среде Colab, затем откройте админку.')
+    with runtime.lock:
+        if (runtime.stop_event.is_set() or runtime.server is None or runtime.server.poll() is not None
+                or not runtime.wait_server(timeout=4)):
+            raise RuntimeError('Сервер этой ячейки не работает. Сначала запустите сервер снова.')
+        old_admin = scope.get('_los_prod_admin')
+        if isinstance(old_admin, dict) and isinstance(old_admin.get('RETRY'), dict):
+            old_admin['RETRY']['on'] = False
+        panel = module.show_admin(runtime.source, runtime)
+        scope['_los_prod_admin'] = panel
+    _say('🖥️', 'Админка открыта. Не публикуйте блокнот и доступ к Диску.')
+    return panel
+
+
 def _reject_running_legacy(scope):
     """Don't stop a server created by an older/different notebook."""
     old = scope.get('_los_server')
@@ -663,6 +686,9 @@ def _reject_running_legacy(scope):
 
 
 def main(scope):
+    # The two-link cell consumes this one-shot flag. The older one-link cell
+    # still starts both server and panel for existing notebooks.
+    server_only = scope.pop('_LOS_SERVER_ONLY', False) is True
     from google.colab import drive
     _reject_running_legacy(scope)
     _say('📁', 'Подключаю Google Drive…')
@@ -680,6 +706,8 @@ def main(scope):
             raise RuntimeError('Не удалось загрузить запускатель из версии GitHub')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        if not callable(getattr(module, 'show_running_admin', None)):
+            raise RuntimeError('Сервер и админка на GitHub обновились в разное время. Повторите ячейку.')
         node = module.prepare_dependencies(source, run_dir)
         previous = scope.get('_los_prod_runtime')
         old_admin = scope.get('_los_prod_admin')
@@ -688,8 +716,11 @@ def main(scope):
         if previous is not None and callable(getattr(previous, 'stop', None)):
             previous.stop()
         scope['_los_prod_runtime'] = None
+        scope['_los_prod_module'] = None
+        scope['_los_prod_admin'] = None
         runtime = module.start_production(source, '/content/drive/MyDrive', run_dir, node, owns_run_dir=True)
         scope['_los_prod_runtime'] = runtime
+        scope['_los_prod_module'] = module
         version = json.loads((source / 'package.json').read_text(encoding='utf-8')).get('version', '?')
         _say('📦', 'Версия игры:', 'v' + str(version), '· коммит', revision[:12])
         if runtime.public_url:
@@ -703,8 +734,11 @@ def main(scope):
         else:
             _say('⚠️', 'Публичной ссылки нет: для игроков сервер пока недоступен.')
         _say('🗃️', 'Основная база:', Path('/content/drive/MyDrive/los-gorod/data/game.db'))
-        scope['_los_prod_admin'] = module.show_admin(source, runtime)
-        _say('🖥️', 'Админка открыта. Не публикуйте блокнот и доступ к Диску.')
+        if server_only:
+            _say('⏭️', 'Сервер запущен. Открываю админку следующим шагом…')
+        else:
+            # Backwards compatibility with the previously published one-link cell.
+            module.show_running_admin(scope)
     except BaseException:
         # Once running, leave the handle visible for a safe rerun even if the
         # widget manager itself fails. Otherwise remove only our temporary files.

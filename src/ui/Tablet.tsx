@@ -654,7 +654,7 @@ function Delivery({ g, app }: { g: Game; app: string }) {
       {m.items.map((id) => { const it = ITEMS[id]; const n = cart.filter((x) => x === id).length; return (
         <div className="tb-card" key={id}><span className="emo">{it.icon}</span><div className="grow"><b>{it.name}</b><small>{$(it.price)}</small></div>
           {n > 0 && <button className="ui-btn sm" onClick={() => { const i = cart.indexOf(id); setCart(cart.filter((_, k) => k !== i)); }}>−</button>}{n > 0 && <b>{n}</b>}<button className="ui-btn sm" onClick={() => setCart([...cart, id])}>+</button></div>); })}
-      <button className="ui-btn main" disabled={!cart.length} onClick={() => { g.orderDelivery(m.name, cart); setCart([]); }}>Заказать {cart.length ? `· ${$(total)} (доставка $5)` : ''}</button>
+      <button className="ui-btn main" disabled={!cart.length} onClick={() => { if (g.orderDelivery(m.name, cart)) setCart([]); }}>Заказать {cart.length ? `· ${$(total)} (доставка $5)` : ''}</button>
     </div>
   );
 }

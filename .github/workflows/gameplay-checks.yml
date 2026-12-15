@@ -23,6 +23,8 @@ jobs:
       - run: npm run check:mobile-controls
       - run: npm run check:mobile-browser
       - run: npm run check:offline-walk
+      - run: npm run check:offline-solo
+      - run: npm run check:offline-solo-browser
       - run: npm run check:server-availability
       - run: npm run check:admin
       - run: npm run check:chat-keyboard
@@ -60,6 +62,7 @@ jobs:
       - run: npm run check:npc
       - run: npx tsc --noEmit
       - run: npm run build
+      - run: npm run check:version
 
   world-and-economy:
     runs-on: ubuntu-latest
@@ -74,6 +77,7 @@ jobs:
       - run: npm run check:account-network
       - run: npm run check:admin-browser
       - run: npm run check:money-sync
+      - run: npm run check:save-authority-lab
       - run: npm run check:ads-server
       - run: npm run check:bank
       - run: npm run check:notices

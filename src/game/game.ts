@@ -2,7 +2,6 @@ import { changeBeachOutfit, changeWornLook, soakWornClothes, wetClothingFlags, W
 import { canUseWingJump, equipLimited, slipperSpeedMultiplier } from './limitedLook';
 import {stepCustody,validCustodyState} from './policeCustodyLab';
 import {planCustodyRoute} from './policeRouteLab';
-import {wipeOfflineSaves} from './offlineSaveCleanup';
 import {usableOnlineSnapshot} from './onlineSnapshot';
 import { NearbyVoice } from './voice';
 import { canDrive, purchaseDocument, DOCUMENT_PRICES, type DocumentKind } from './documents';
@@ -63,7 +62,7 @@ import { setSoundCloudMobile } from './soundCloudWidget';
 import { allMaterials, disposeTextures, mat, GFX, getTex } from './textures';
 import { T, M } from './geom';
 import { LIMITED, limitedAvailable, CROPS, EMOTES, SCOOTER_RATE, HYDRO_PRICE, WEAPONS, WEAPON_ORDER, AMMO_NAMES, ITEMS, VEHICLES, TRAFFIC_TYPES, TRAFFIC_WEIGHTS, KIOSK_TYPES, KIOSK_PERIOD, KIOSK_MAX_PERIODS, SHOP_ITEMS, randomPlate, plateKey, normalizePlate, type ShopKind, type Look, type Tuning, defaultTuning, TUNE_PRICES, TUNE_CATALOG, HAIR_STYLES, TOPS, BOTTOMS, BAR_DRINKS } from './data';
-import { type GameState, newState, loadState, saveState, migrate, type OwnedVehicle, marketOffers, sellPrice, repairCost, carValue, uid, type MarketOffer } from './state';
+import { type GameState, newState, loadState, readSoloSave, saveState, migrate, type OwnedVehicle, type PendingDelivery, marketOffers, sellPrice, repairCost, carValue, uid, type MarketOffer } from './state';
 import { advanceKioskIncome, kioskPayout } from './kioskIncome';
 import { createWalkState, offlineWalkSpawn, removeWalkAnimals, walkVehicleSpec, WALK_CAR } from './offlineWalk';
 
@@ -216,8 +215,8 @@ export class Game {
   bustT = 0; noPoliceT = 0; private policeSpawnT = 0; robbedAt = new Map<number, number>();
   intro: { t: number; dur: number } | null = null;
   private raf = 0; private last = 0; private hudT = 0; private chunkT = 0; private lightT = 0; private saveT = 0; private promptT = 0; private slowT = 0; private envT = 0; private aiT = 0;
-  /** доставка еды: осталось секунд и что везут */
-  private delivery: { left: number; item: string } | null = null;
+  /** Avoid retrying a failed local delivery write on every animation frame. */
+  private deliveryRetryAt = 0;
   /** рыбалка: -1 — не заброшено, иначе таймер до поклёвки */
   private fishT = -1;
   /** сколько секунд своя машина стоит у паркомата без оплаты */
@@ -225,7 +224,15 @@ export class Game {
   /** раз в 15 секунд отправляем серверу снимок инвентаря (панель Colab его видит) */
   private invT = 0;
   private frameAcc: number[] = []; private fpsWin = 0; private fps = 60; private qualityLevel = 0; private goodWindows = 0;
-  private disposed = false; private rng = new RNG(77);
+  private disposed = false; private initializing = false; private readyForDisposeSave = false; private localSaveWarningAt = 0; private rng = new RNG(77);
+  // A browser may suspend or close a tab without unmounting React. Flush only
+  // the initialized solo world; online exits require a server acknowledgement.
+  private saveWhenBackgrounded = () => {
+    if (!this.disposed && this.readyForDisposeSave && !this.online) {
+      try { this.save(); } catch { /* storage or snapshot error */ }
+    }
+  };
+  private saveWhenHidden = () => { if (document.hidden) this.saveWhenBackgrounded(); };
   mapIdx: MapIndex | null = null; gpsRoute: { x: number; z: number }[] | null = null; private gpsT = 0;
   /** маршрутный компьютер: время и путь по текущей метке */
   nav: { t: number; dist: number } | null = null;
@@ -322,9 +329,10 @@ export class Game {
     void this.voice.start();
   }
   online = false; onlineRequired = false;
+  /** A fresh online character still needs its editor after bank recovery or reconnect. */
+  private pendingOnlineEditor: GameState | null = null;
   /** Временная прогулка: отдельный мир в памяти, без записи в сохранения. */
   offlineWalk = false;
-  private preserveLocalSaves = false;
   private walkSpawn: { x: number; z: number; a: number; y: number } | null = null;
   private onlineInitialMoney: number | null = null; net: NetClient | null = null; remotes = new Map<number, Remote>(); private remoteSmokeT = new Map<number, number>();
   private netT = 0; private netMoveT = 0; private netN = 0; private lastSpeed = 0;
@@ -377,10 +385,18 @@ export class Game {
   protected createRenderer(): THREE.WebGLRenderer {
     return new THREE.WebGLRenderer({ antialias: this.settings.quality !== 'low', powerPreference: 'high-performance' });
   }
-  async init(opts: { newGame: boolean; gender: 'm' | 'f'; onlineRequired?: boolean; offlineWalk?: boolean; preserveLocalSaves?: boolean }) {
+  async init(opts: { newGame: boolean; gender: 'm' | 'f'; onlineRequired?: boolean; offlineWalk?: boolean }) {
+    if (this.disposed) return;
+    this.initializing = true;
     this.offlineWalk = !!opts.offlineWalk;
-    this.preserveLocalSaves = !!opts.preserveLocalSaves;
     this.onlineRequired = !this.offlineWalk && !!opts.onlineRequired;
+    let loaded: GameState | null = null;
+    if (!opts.newGame && !this.onlineRequired && !this.offlineWalk) {
+      const result = readSoloSave();
+      if (result.status === 'invalid') throw new Error('Одиночное сохранение не удалось прочитать. Оно не изменено; не сбрасывайте его, если хотите попробовать восстановить.');
+      if (result.status === 'unavailable') throw new Error('Хранилище браузера недоступно. Разрешите доступ к данным сайта и повторите запуск.');
+      if (result.status === 'ok') loaded = result.state;
+    }
     const P = this.cb.onProgress;
     P(0.02, 'Подготовка рендера');
     this.renderer = this.createRenderer();
@@ -394,11 +410,13 @@ export class Game {
     window.addEventListener('resize', onResize); this.resizeObs = () => window.removeEventListener('resize', onResize);
     this.resize();
     await new Promise((r) => setTimeout(r, 0));
+    if (this.disposed) return;
     P(0.06, 'Генерация города 18×18');
     this.L = generateLayout();
     if (this.offlineWalk) removeWalkAnimals(this.L);
     this.speedCameras = generateSpeedCameras(this.L.roadSegments);
     await new Promise((r) => setTimeout(r, 0));
+    if (this.disposed) return;
     P(0.1, 'Коллизии');
     const onlineOnly = new Set(auctionBoxes(this.L.buildings, this.L.colliders));
     this.col = new Collision(this.L.colliders.filter(b => !onlineOnly.has(b))); this.activeCol = this.col;
@@ -407,12 +425,12 @@ export class Game {
     // слабые телефоны сразу начинают с пониженного разрешения и без лишних эффектов
     if (this.mobile && ((navigator as Navigator & { hardwareConcurrency?: number }).hardwareConcurrency ?? 4) <= 4) this.qualityLevel = 1;
     this.W = await buildWorldMeshes(this.L, P);
+    if (this.disposed) { this.disposeGeometries(this.W.root); return; }
     setAuctionMode(this.online, this.W.auctionGroup, this.col, auctionBoxes(this.L.buildings, this.L.colliders));
     this.rides = new ParkRides(this.L.parkRides);
     this.scene.add(this.rides.group);
-    this.ads = new AdsSystem(this.L.billboards, this.W.billboards);
+    this.ads = new AdsSystem(this.L.billboards, this.W.billboards, this.offlineWalk ? 'walk' : this.onlineRequired ? 'online' : 'solo');
     this.ads.onExpire = () => this.toast('⏳ Аренда щита закончилась — место снова свободно');
-    if (this.disposed) return;
     this.scene.add(this.W.root);
     if (!this.offlineWalk) {
       const catBench=spawnCatBench(this.L.playerSpawn);
@@ -428,8 +446,7 @@ export class Game {
     }
     P(0.95, 'Жители и транспорт');
     this.setupScene();
-    // состояние
-    const loaded = opts.newGame || this.onlineRequired || this.offlineWalk ? null : loadState();
+    // Отсутствующий слот создаётся заново, повреждённый не затирается.
     this.state = this.offlineWalk ? createWalkState(this.L.playerSpawn) : loaded ?? newState(opts.gender, this.L.playerSpawn);
     this.player = new Character(this.state.look);
     this.scene.add(this.player.root);
@@ -485,6 +502,10 @@ export class Game {
         this.pushLocal({ name: 'Система', text: 'Справка «Как играть?»: F1 на ПК или меню ☰ → «Как играть?» на телефоне. Там управление, машины, деньги и дом.', color: '#93c5fd', kind: 'cmd' });
       }
     } catch { /* localStorage может быть недоступен */ }
+    this.initializing = false;
+    this.readyForDisposeSave = true;
+    window.addEventListener('pagehide', this.saveWhenBackgrounded);
+    document.addEventListener('visibilitychange', this.saveWhenHidden);
     this.cb.onReady();
   }
   private setupScene() {
@@ -959,8 +980,11 @@ export class Game {
   }
   private update(dt: number) {
     // Freeze timers, movement, jobs and autosaves while reconciling; rendering continues.
-    if (this.economyLabPaused || this.bankSync || this.onlineExitPending) return;
-    if (this.onlineRequired && !this.intro && (!this.online || !this.net?.sessionReady)) { this.emitHud(dt); return; }
+    if (this.initializing || this.economyLabPaused || this.bankSync || this.onlineExitPending) return;
+    // This also covers a world that entered online from solo: while the
+    // authenticated session is unavailable its simulation must not advance.
+    if (!this.intro && ((this.online && !this.net?.sessionReady) || (this.onlineRequired && !this.online))) { this.emitHud(dt); return; }
+    this.maybeOpenOnlineEditor();
     const s = this.state;
     this.ensureOwnedMask();
     if (!this.panel) s.playTime += dt;
@@ -2586,6 +2610,25 @@ export class Game {
     }
     this.sound.coin(); this.save();
   }
+  /** The payment and pending order are saved together, in the active world's
+   * snapshot. A mode switch or reload cannot deliver into another account. */
+  private queueDelivery(order: PendingDelivery, price: number): boolean {
+    if (this.disposed || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
+      || (this.onlineRequired && !this.online) || (this.online && !this.net?.sessionReady)) {
+      this.toast('Заказ недоступен до завершения сохранения или подключения'); return false;
+    }
+    if (!this.pay(price)) return false;
+    const oldSvc = this.state.svc;
+    this.state.svc = { ...oldSvc, deliveries: [...(oldSvc?.deliveries ?? []), order] };
+    let saved = false;
+    try { saved = this.save(); } catch { /* storage or snapshot error */ }
+    if (!this.online && !saved) {
+      this.state.money += price;
+      if (oldSvc === undefined) delete this.state.svc; else this.state.svc = oldSvc;
+      this.toast('Заказ отменён: не удалось сохранить игру. Деньги не списаны'); return false;
+    }
+    return true;
+  }
   /** доставка еды: курьер привозит заказ к вам через минуту */
   orderFood(id: 'pizza' | 'burger' | 'shawarma') {
     const MENU: Record<string, { price: number; wait: number; name: string }> = {
@@ -2594,13 +2637,14 @@ export class Game {
       shawarma: { price: 12, wait: 30, name: 'Шаурма' },
     };
     const m = MENU[id]; if (!m) return;
-    if (this.delivery) { this.toast('Заказ уже в пути — дождитесь курьера'); return; }
-    if (this.state.inventory[id] && false) return;
-    if (!this.pay(m.price)) return;
-    this.delivery = { left: m.wait, item: id };
+    if (this.state.svc?.deliveries?.some(d => d.kind === 'food')) { this.toast('Заказ уже в пути — дождитесь курьера'); return; }
+    if (!this.queueDelivery({kind:'food', due:Date.now() + m.wait * 1000, items:[id, id]}, m.price)) return;
     this.toast(`🛵 Заказ принят: ${m.name} — курьер будет через ~${m.wait} с`);
   }
-  deliveryLeft() { return this.delivery ? Math.ceil(this.delivery.left) : 0; }
+  deliveryLeft() {
+    const order = this.state.svc?.deliveries?.find(d => d.kind === 'food');
+    return order ? Math.max(0, Math.ceil((order.due - Date.now()) / 1000)) : 0;
+  }
   /** платная парковка */
   payParking(min: 15 | 60 | 180) {
     const price = min === 15 ? 30 : min === 60 ? 90 : 200;
@@ -2765,19 +2809,38 @@ export class Game {
     void id;
     return true;
   }
-  /** таймеры услуг: доставка, рыбалка, парковка, грязь */
-  private updateServices(dt: number) {
-    // доставка еды
-    if (this.delivery) {
-      this.delivery.left -= dt;
-      if (this.delivery.left <= 0) {
-        const id = this.delivery.item;
-        this.state.inventory[id] = (this.state.inventory[id] ?? 0) + 2;
-        this.delivery = null;
-        this.toast(`🛵 Курьер привёз: ${ITEMS[id]?.name ?? id} ×2 — в инвентаре`);
-        this.sound.coin(); this.save();
+  private processDeliveries() {
+    // Grant and removal are one snapshot write. If localStorage fails, keep
+    // the order and inventory intact and retry instead of losing the purchase.
+    if (this.disposed || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
+      || (this.onlineRequired && !this.online) || (this.online && !this.net?.sessionReady)) return;
+    const svc = this.state.svc, now = Date.now();
+    if (now >= (this.deliveryRetryAt || 0) && svc?.deliveries?.length) {
+      const arrived = svc.deliveries.filter(order => order.due <= now);
+      if (arrived.length) {
+        const before = this.state.inventory, pending = svc.deliveries;
+        const inventory = { ...before };
+        for (const order of arrived) for (const id of order.items) inventory[id] = (inventory[id] ?? 0) + 1;
+        this.state.inventory = inventory;
+        svc.deliveries = pending.filter(order => order.due > now);
+        let saved = false;
+        try { saved = this.save(); } catch { /* storage or snapshot error */ }
+        if (!this.online && !saved) {
+          this.state.inventory = before; svc.deliveries = pending; this.deliveryRetryAt = now + 5000;
+        } else {
+          this.deliveryRetryAt = 0;
+          for (const order of arrived) {
+            if (order.kind === 'food') this.toast(`🛵 Курьер привёз: ${ITEMS[order.items[0]]?.name ?? order.items[0]} ×${order.items.length} — в инвентаре`);
+            else this.toast(`📦 Курьер доставил заказ из «${order.place ?? 'магазина'}»`);
+          }
+          this.sound.coin();
+        }
       }
     }
+  }
+  /** таймеры услуг: доставка, рыбалка, парковка, грязь */
+  private updateServices(dt: number) {
+    this.processDeliveries();
     // рыбалка: поклёвка
     if (this.fishT >= 0) {
       const hasRod = (this.state.inventory.rod ?? 0) > 0 || (this.state.inventory.rod_pro ?? 0) > 0;
@@ -3134,6 +3197,7 @@ export class Game {
       const w=this.playerWorldPos(); this.net.sendMove(w.x,w.z,w.a);
       this.net.petHamster(); return;
     }
+    if (!this.canWriteSoloProgress()) return;
     const now = Date.now();
     let result: ReturnType<typeof petHamsterSolo>;
     try { result = petHamsterSolo(this.state, localStorage, now); } catch { result = {ok:false}; }
@@ -4179,6 +4243,9 @@ export class Game {
   private finishBankSync() {
     if (!this.bankSync) return;
     this.bankSync=false; this.bankCashInterrupted=false; this.bankBaseMoney=null;
+    // A pending operation can settle after the world was disposed. Do not
+    // replay its callbacks or save its abandoned in-memory snapshot.
+    if (this.disposed) { this.bankDeferred.length=0; return; }
     if (this.input) { this.input.enabled=!this.panel && !this.economyLabPaused && !this.onlineExitPending; this.input.releaseAll(); }
     const deferred=this.bankDeferred.splice(0);
     for (const fn of deferred) { try { fn(); } catch (e) { console.error('[bank] deferred event',e); } }
@@ -4734,7 +4801,8 @@ export class Game {
       q.done = true; this.save();
       this.openPanel({ type: 'info', title: '🧔 Дядя Вася', text: 'Значит, договорились. Держи $5000 — это за молчание и за скорость. Мэрия теперь у нас в руках, а ты — свой человек в городе. Заходи, у меня всегда найдётся работа.' });
       this.toast('🏆 Сюжет пройден: +$5000'); this.sound.coin();
-      setTimeout(() => this.removeQuestPeds(), 8000);
+      const world = this.state;
+      setTimeout(() => { if (!this.disposed && this.state === world) this.removeQuestPeds(); }, 8000);
     }
   }
   questTarget(): { x: number; z: number } | null {
@@ -4859,6 +4927,7 @@ export class Game {
     }
   }
   setVehicleSideText(uid: string, raw: string): boolean {
+    if (!this.online && !this.canWriteSoloProgress()) return false;
     if(this.online && (!this.net?.ready || this.economyLabPaused)){this.toast('Подключитесь к серверу и дождитесь сохранения');return false;}
     const owned=this.state.vehicles.find(o=>o.uid===uid);
     const v=this.vehicles.find(car=>car.owned===owned && car.owned?.uid===uid);
@@ -4891,7 +4960,7 @@ export class Game {
   transferSoloTrunk(uid: string, id: string, amount: number, direction: 'put' | 'take'): boolean {
     const car = this.nearbyTrunkVehicle();
     const anim = car && this.testTrunks.get(car);
-    if (this.online || this.economyLabPaused || this.panel?.type !== 'trunk' || this.panel.uid !== uid || !car || car.owned?.uid !== uid || this.listingOfUid(uid) || !anim?.opening || anim.elapsed < TRUNK_OPEN_SECONDS[anim.kind] || !car.model.body.getObjectByName('experimental-trunk-pivot')) {
+    if (!this.canWriteSoloProgress() || this.panel?.type !== 'trunk' || this.panel.uid !== uid || !car || car.owned?.uid !== uid || this.listingOfUid(uid) || !anim?.opening || anim.elapsed < TRUNK_OPEN_SECONDS[anim.kind] || !car.model.body.getObjectByName('experimental-trunk-pivot')) {
       this.toast('Багажник недоступен'); return false;
     }
     // Оружие, маска и патроны пока исключены: у них есть состояние экипировки.
@@ -5338,9 +5407,11 @@ export class Game {
     const it = this.interior; if (!it || this.interiorKind !== 'mine') return;
     const bnd = it.bounds; const cx = (bnd.x0 + bnd.x1) / 2;
     if (down === !!this.state.mineDepth) { this.toast(down ? 'Вы уже внизу' : 'Вы уже наверху'); return; }
+    const world = this.state;
     this.sound.door(); this.toast(down ? '🛗 Клеть пошла вниз…' : '🛗 Подъём на поверхность…');
     setTimeout(() => {
-      if (this.interiorKind !== 'mine') return;
+      if (this.disposed || this.state !== world || this.interior !== it || this.interiorKind !== 'mine'
+        || this.bankSync || this.economyLabPaused || this.onlineExitPending || (this.online && !this.net?.sessionReady)) return;
       this.px = cx; this.pz = down ? bnd.z0 + 9.5 : bnd.z1 - 2.6; this.pa = down ? Math.PI : 0; this.camYaw = this.pa;
       this.state.mineDepth = down; this.save();
       this.toast(down ? 'Горизонт −120 м. Рубите уголь у жил с голубыми искрами ⛏️' : 'Вы на поверхности. Свежий воздух!');
@@ -5409,12 +5480,12 @@ export class Game {
   }
   casinoRoulette(bet: number, choice: RouletteBet) {
     if(this.interiorKind!=='casino') return {ok:false as const,error:'location'};
-    if(this.online) return {ok:false as const,error:'online'};
+    if(!this.canWriteSoloProgress()) return {ok:false as const,error:'online'};
     try {return spinRouletteSolo(this.state,bet,choice,localStorage,()=>randomRouletteNumber(crypto));}
     catch {return {ok:false as const,error:'storage'};}
   }
   casinoBuyItem(id: keyof typeof CASINO_ITEMS): boolean {
-    if (this.interiorKind!=='casino' || this.online || !Object.prototype.hasOwnProperty.call(CASINO_ITEMS,id)) {this.toast('Покупка пока доступна только в одиночном казино');return false;}
+    if (this.interiorKind!=='casino' || !this.canWriteSoloProgress() || !Object.prototype.hasOwnProperty.call(CASINO_ITEMS,id)) {this.toast('Покупка пока доступна только в одиночном казино');return false;}
     const price=CASINO_ITEMS[id], count=this.state.inventory[id]??0;
     if(!Number.isSafeInteger(this.state.money)||this.state.money<price||!Number.isSafeInteger(count)||count<0||count>=2147483647){this.toast('Недостаточно денег или инвентарь заполнен');return false;}
     const inventory={...this.state.inventory,[id]:count+1},money=this.state.money-price;
@@ -5466,12 +5537,12 @@ export class Game {
   hasApp(id: string) { return (this.state.apps ?? []).includes(id); }
   installApp(id: string) { const a = (this.state.apps ??= []); if (!a.includes(id)) a.push(id); this.save(); }
   removeApp(id: string) { this.state.apps = (this.state.apps ?? []).filter((x) => x !== id); this.save(); }
-  orderDelivery(place: string, items: string[]) {
-    const cost = items.reduce((a, id) => a + (ITEMS[id]?.price ?? 0), 0) + 5;
-    if (!items.length) return;
-    if (!this.pay(cost)) return;
+  orderDelivery(place: string, items: string[]): boolean {
+    if (!items.length || items.some(id => !Object.prototype.hasOwnProperty.call(ITEMS, id))) return false;
+    const cost = items.reduce((a, id) => a + ITEMS[id].price, 0) + 5;
+    if (!this.queueDelivery({kind:'store', due:Date.now() + 20_000, items:[...items], place}, cost)) return false;
     this.toast(`🛵 Заказ из «${place}» принят ($${cost}). Курьер будет через 20 секунд`);
-    setTimeout(() => { for (const id of items) this.state.inventory[id] = (this.state.inventory[id] ?? 0) + 1; this.toast(`📦 Курьер доставил заказ из «${place}»`); this.sound.coin(); }, 20000);
+    return true;
   }
   buyLimited(id: string) {
     const i = LIMITED.findIndex((x) => x.id === id); const d = LIMITED[i]; if (!d) return;
@@ -5493,7 +5564,12 @@ export class Game {
       vasya: ['Здорово! Как жизнь в городе?', 'Работу ищешь? На поля «Нивы» загляни.', 'Если что — я у мэрии.', 'Не связывайся с бандитами у пляжа!'],
     };
     const opts = R[id]; if (!opts) return;
-    setTimeout(() => this.receiveDm(id, opts[Math.floor(Math.random() * opts.length)]), 1500 + Math.random() * 2000);
+    const world = this.state;
+    setTimeout(() => {
+      if (!this.disposed && this.state === world && !this.bankSync && !this.economyLabPaused && !this.onlineExitPending && (!this.online || this.net?.sessionReady)) {
+        this.receiveDm(id, opts[Math.floor(Math.random() * opts.length)]);
+      }
+    }, 1500 + Math.random() * 2000);
     void text;
   }
   /** покупка номера телефона: +09XXXXXXXX (девять случайных цифр после префикса) */
@@ -5705,12 +5781,23 @@ export class Game {
   }
   // ================= РЕДАКТОР ВНЕШНОСТИ =================
   openEditor(fresh: boolean) { if (this.inVeh) this.exitVehicle(true); this.editorYaw = 0; this.openPanel({ type: 'editor', fresh }); }
+  private maybeOpenOnlineEditor() {
+    const pending = this.pendingOnlineEditor;
+    if (!pending) return;
+    if (this.disposed || !this.online || this.state !== pending || pending.customized) { this.pendingOnlineEditor = null; return; }
+    if (this.intro || this.panel || this.bankSync || this.economyLabPaused || this.onlineExitPending || !this.net?.sessionReady) return;
+    this.pendingOnlineEditor = null;
+    this.openEditor(true);
+  }
   finishEditor(l: Look) {
     changeWornLook(this.state, l); this.state.customized = true; this.player.setLook(this.state.look); this.save(); this.closePanel(); this.netN = 0;
     this.toast('Персонаж сохранён');
   }
   // ================= ОНЛАЙН =================
-  toggleOnline() { if (this.online) this.leaveOnline(); else this.openPanel({ type: 'onlineJoin' }); }
+  toggleOnline() {
+    if (this.online) void this.leaveOnline().catch(() => this.toast('Не удалось завершить онлайн-сохранение. Попробуйте ещё раз.'));
+    else this.openPanel({ type: 'onlineJoin' });
+  }
   interiorKey() { const l = this.state.location; return this.interior && l ? `${l.b}:${l.unit ?? ''}:${l.sub ?? ''}` : ''; }
   onlineInfo() {
     let nick = '';
@@ -5775,9 +5862,12 @@ export class Game {
       if (this.hamster) this.hamster.group.visible = false;
     }
     this.online = nextOnline;
+    this.ads?.setMode(nextOnline ? 'online' : 'solo');
     setAuctionMode(this.online, this.W.auctionGroup, this.col, auctionBoxes(this.L.buildings, this.L.colliders));
     this.cameraSeen.clear();
+    this.pendingOnlineEditor = null;
     this.state = next;
+    this.deliveryRetryAt = 0;
     this.flashlightOn=false;
     this.weapon = 'fists'; this.player.setItem('none'); this.combat.reset(); this.combat.clearFx();
     this.player.setLook(next.look);
@@ -5819,7 +5909,7 @@ export class Game {
     this.net.onChange = null;
     this.net.onNews = (nm, txt) => this.toast(`📰 СМИ · ${nm}: ${txt}`);
     // объявления на щитах общие: сервер держит их и рассылает всем
-    this.net.onAds = (ads) => this.ads?.applyRemote(ads);
+    this.net.onAds = (ads) => { if (this.online) this.ads?.applyRemote(ads); };
     this.net.onAdResult = (r) => {
       if (this.deferBankCallback(() => this.net?.onAdResult?.(r))) return;
       if (r.drop) {
@@ -5856,7 +5946,7 @@ export class Game {
     };
     // {type:'login_success', player:{...}} — деньги и координаты приходят с сервера
     this.net.onLogin = (p, first, remoteState) => {
-      if (!first) return;
+      if (this.disposed || !first) return;
       let st: GameState | null = null;
       if (remoteState !== null && remoteState !== undefined) {
         try { if (usableOnlineSnapshot(remoteState)) st = migrate(remoteState as Partial<GameState>); } catch { /* damaged save: never overwrite it */ }
@@ -5864,6 +5954,18 @@ export class Game {
       } else st = newState(p.gender === 'f' ? 'f' : 'm', this.L.playerSpawn);
       st.nick = p.name || clean;
       if (typeof p.money === 'number' && Number.isFinite(p.money)) { st.money = p.money; st.serverMoney = p.money; }
+      // The solo world can still change while login is in flight. Persist it
+      // immediately before switching, including when bank recovery will freeze
+      // subsequent saves. If storage fails, stay in the current solo world.
+      if (!this.onlineRequired) {
+        let saved = false;
+        try { saved = this.save(); } catch { /* storage or snapshot error */ }
+        if (!saved) {
+          this.net?.close(); this.net = null;
+          this.toast('Не удалось сохранить одиночный прогресс. Вход онлайн отменён; проверьте хранилище браузера.');
+          return;
+        }
+      }
       if (this.net?.bankRecovering) {
         this.bankSync=true; this.bankBaseMoney=st.money;
         if (this.input) { this.input.enabled=false; this.input.releaseAll(); }
@@ -5871,16 +5973,11 @@ export class Game {
       this.peds.onlineMode = false; this.removeQuestPeds();
       this.swapState(st, true);
       this.net!.money = st.money;
-      // Удаляем одиночные слоты только после успешного входа и установки
-      // серверного состояния; онлайн-слоты и аккаунты не затрагиваем.
-      // После временной прогулки автоматическое подключение не удаляет
-      // существующие локальные слоты: игрок не начинал новую одиночную игру.
-      if (this.onlineRequired && !this.preserveLocalSaves) {
-        try { const r=wipeOfflineSaves(localStorage); if(!r.ok)this.toast('Не удалось удалить все одиночные сохранения на устройстве'); }
-        catch { this.toast('Хранилище браузера недоступно: одиночные сохранения не удалены'); }
-      }
+      // Онлайн и одиночные слоты независимы; вход никогда не удаляет их.
       this.save();
-      if (!st.customized) setTimeout(() => { if (this.online && !this.intro) this.openEditor(true); }, 300);
+      // A bank journal can keep the world frozen longer than any timeout.
+      // The game loop opens the editor once this exact online world is ready.
+      this.pendingOnlineEditor = st.customized ? null : st;
       this.toast(`🌐 Онлайн: ${st.nick}. Прогресс сохраняется на сервере`);
     };
     this.net.onSaveError = text => { this.sound.error(); this.cb.onNetError?.(text); };
@@ -5977,6 +6074,7 @@ export class Game {
     this.sound.coin();
   }
   async leaveOnline() {
+    if (this.disposed) return;
     if (this.economyLabPaused || this.bankSync) { this.toast('Дождитесь восстановления состояния'); return; }
     if (!this.online || this.onlineExitPending) return;
     const net = this.net;
@@ -5992,14 +6090,23 @@ export class Game {
         this.toast('Сохраняем прогресс на сервере…');
         const until = Date.now() + 5000;
         while (!net.accountSaved && this.net === net && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 100));
+        if (this.disposed) return;
         if (!net.accountSaved) { this.toast('Нет подтверждения сохранения. Проверьте соединение и попробуйте снова'); return; }
       }
-      if (!this.online || this.net !== net || !net.sessionReady) return;
+      if (this.disposed || !this.online || this.net !== net || !net.sessionReady) return;
       if (this.onlineRequired) { this.cb.onOnlineExit?.(); return; }
     } finally {
       this.onlineExitPending=false;
-      if(this.input){this.input.enabled=!this.panel;this.input.releaseAll();}
+      if(!this.disposed && this.input){this.input.enabled=!this.panel;this.input.releaseAll();}
     }
+    // A missing slot can be intentional (the player may have reset it), but
+    // never replace an unreadable or inaccessible one with a fresh world.
+    const local = readSoloSave();
+    if (local.status === 'invalid' || local.status === 'unavailable') {
+      this.toast('Не удалось загрузить одиночное сохранение. Оно не изменено; проверьте хранилище браузера.');
+      return;
+    }
+    const solo = local.status === 'ok' ? local.state : newState(this.state.look.gender, this.L.playerSpawn);
     this.admFreeze = false;
     if (this.rideRemote) this.exitRemoteRide(true);
     this.voice.stop(); this.remoteRadios.clear(); this.net?.close(); this.net = null; this.onlineInitialMoney = null; this.pendingBuy = null; this.socialInvite = null; this.socialSent = null;
@@ -6009,7 +6116,6 @@ export class Game {
     for (const owner of [...this.parkedInscribed.keys()]) this.updateParkedInscribed(owner, []);
     this.offlineParkedOwners.clear();
     this.remotes.clear(); this.peds.clearPuppets(); this.removeCarPuppets(); this.peds.onlineMode = false; this.trade = null; this.tradeInvite = null;
-    const solo = loadState(false) ?? newState(this.state.look.gender, this.L.playerSpawn);
     this.swapState(solo, false);
     this.setupQuest();
     this.toast('Вы вернулись в одиночную игру. Онлайн-прогресс сохранён');
@@ -6024,7 +6130,10 @@ export class Game {
   /** сервер отвалился: продолжаем играть офлайн, ничего не теряя */
   fallbackOffline() {
     if (this.economyLabPaused || this.bankSync) { this.toast('Дождитесь восстановления состояния'); return; }
-    if (this.online) { void this.leaveOnline(); this.input.enabled = true; this.input.releaseAll(); return; }
+    if (this.online) {
+      void this.leaveOnline().catch(() => this.toast('Не удалось завершить онлайн-сохранение. Попробуйте ещё раз.'));
+      return;
+    }
     this.net?.close(); this.net = null;
     this.input.enabled = true; this.input.releaseAll();
     this.toast('🎮 Сервер недоступен — продолжаем в одиночной игре');
@@ -6728,7 +6837,13 @@ export class Game {
     if (u >= 1) this.endIntro();
   }
   skipIntro() { if (this.intro) this.endIntro(); }
-  private endIntro() { this.intro = null; this.camYaw = this.pa; this.cb.onIntroEnd(); this.sound.ensure(); if (!this.onlineRequired && !this.state.customized && !this.state.location) setTimeout(() => { if (!this.panel) this.openEditor(true); }, 200); }
+  private endIntro() {
+    this.intro = null; this.camYaw = this.pa; this.cb.onIntroEnd(); this.sound.ensure();
+    const world = this.state;
+    if (!this.onlineRequired && !world.customized && !world.location) setTimeout(() => {
+      if (!this.disposed && !this.online && this.state === world && !this.panel) this.openEditor(true);
+    }, 200);
+  }
   // ================= HUD =================
   private emitHud(dt: number) {
     this.hudT += dt; if (this.hudT < 0.12) return;
@@ -6815,13 +6930,25 @@ export class Game {
     return 'Пригород';
   }
   // ================= СОХРАНЕНИЕ =================
+  /** Helpers with their own atomic localStorage writes must obey the same
+   * isolation as save(), including the world waiting for online login. */
+  private canWriteSoloProgress(): boolean {
+    return !this.disposed && !this.initializing && !this.online && !this.onlineRequired && !this.offlineWalk && !this.economyLabPaused && !this.bankSync;
+  }
   save(): boolean {
-    if (this.offlineWalk || this.economyLabPaused || this.bankSync || !this.state || (this.onlineRequired && !this.online)) return false;
+    return !this.disposed && this.persistState();
+  }
+  private persistState(): boolean {
+    if (this.initializing || this.offlineWalk || this.economyLabPaused || this.bankSync || !this.state || (this.onlineRequired && !this.online)) return false;
     const s = this.state;
     if (!this.interior) { const p = this.playerWorldPos(); s.pos = { x: p.x, z: p.z, a: p.a }; }
     for (const v of this.vehicles) if (v.owned) { v.owned.pos = { x: v.x, z: v.z, a: v.heading, ...(Number.isFinite(v.y) && v.y>=-100 && v.y<=1000 ? {y:v.y} : {}) }; v.owned.condition = v.condition; v.owned.fuel = v.fuel; v.owned.mileage = Math.round(v.mileage); v.owned.missing = v.model.missingParts(); }
     const saved = saveState(s, this.online, s.nick);
     if (this.online) this.net?.saveAccount(s);
+    else if (!saved && Date.now() - (this.localSaveWarningAt || 0) >= 30_000) {
+      this.localSaveWarningAt = Date.now();
+      this.toast('Не удалось сохранить одиночную игру. Проверьте доступ и место в хранилище браузера.');
+    }
     return saved; // localStorage only; this is not an online-server acknowledgement.
   }
   private economyJournalLab(): EconomyJournal | null {
@@ -6941,25 +7068,34 @@ export class Game {
     if (a.kit !== b.kit && b.kit) c += TUNE_CATALOG.find(item => item.patch.kit === b.kit)?.price ?? 0;
     return c;
   }
+  private disposeGeometries(root: THREE.Object3D) {
+    // Instanced rooftop labels can share one geometry across several chunks.
+    const disposedGeometry = new Set<THREE.BufferGeometry>();
+    root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.geometry && !Object.values(T).includes(m.geometry as never) && !disposedGeometry.has(m.geometry)) {
+        disposedGeometry.add(m.geometry); m.geometry.dispose();
+      }
+    });
+  }
   dispose() {
+    if (this.disposed) return;
     this.disposed = true;
+    this.pendingOnlineEditor = null;
+    window.removeEventListener('pagehide', this.saveWhenBackgrounded);
+    document.removeEventListener('visibilitychange', this.saveWhenHidden);
     this.voice.stop();
     cancelAnimationFrame(this.raf);
     this.net?.close(); this.net = null;
     for(const visual of this.campVisuals.values())disposeCamp(visual.group);this.campVisuals.clear();
     for(const light of this.remoteFlashlights.values()){light.removeFromParent();light.target.removeFromParent();light.dispose();}this.remoteFlashlights.clear();
     if(this.flashlightLight){this.flashlightLight.removeFromParent();this.flashlightLight.target.removeFromParent();this.flashlightLight.dispose();this.flashlightLight=null;}
-    try { this.save(); } catch { /* */ }
+    // Failed/aborted initialization never writes. Online state is saved only
+    // through the live queue, not as an unacknowledged final local snapshot.
+    if (this.readyForDisposeSave && !this.online) try { this.persistState(); } catch { /* */ }
     this.input?.dispose(); this.sound.dispose(); this.radio.dispose(); this.remoteRadios.clear(); setSoundCloudMobile(false); this.resizeObs?.();
     this.interior?.dispose();
-    // Instanced rooftop labels can share one geometry across several chunks.
-    const disposedGeometry = new Set<THREE.BufferGeometry>();
-    this.scene.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (m.isMesh && m.geometry && !Object.values(T).includes(m.geometry as never) && !disposedGeometry.has(m.geometry)) {
-        disposedGeometry.add(m.geometry); m.geometry.dispose();
-      }
-    });
+    this.disposeGeometries(this.scene);
     disposeTextures();
     this.renderer?.dispose(); this.renderer?.forceContextLoss?.();
     this.renderer?.domElement.remove();

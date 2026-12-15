@@ -18,10 +18,11 @@ export function ServerDownModal({ text, onMenu, onRetry, onWalk, onSolo, retryLa
       <div className="lg-modal-body">
         <p>{text?.trim() || SERVER_DOWN_TEXT}</p>
         {onWalk && <p className="text-xs opacity-70 mt-2">Можно покататься без NPC на временной машине. Прогулка не сохраняется; связь проверяется каждые 10 секунд.</p>}
+        {onSolo && <p className="text-xs opacity-70 mt-2">В одиночной игре есть жители и обычный прогресс. Сохранение хранится в этом браузере отдельно от онлайна.</p>}
         {warning && <p className="text-xs mt-2">{warning}</p>}
         {onRetry && <button className="lg-btn lg-btn-main w-full mt-2" onClick={onRetry}>{retryLabel || '🔄 Переподключиться'}</button>}
         {onWalk && <button className="lg-btn w-full mt-2" onClick={onWalk}>🚗 Прогуляться офлайн</button>}
-        {onSolo && <button className="lg-btn w-full mt-2" onClick={onSolo}>🎮 Продолжить офлайн</button>}
+        {onSolo && <button className="lg-btn w-full mt-2" onClick={onSolo}>🎮 Одиночная игра</button>}
         <button className="lg-btn w-full mt-2" onClick={onMenu}>← В меню</button>
       </div>
     </div>

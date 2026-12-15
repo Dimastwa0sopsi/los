@@ -36,6 +36,7 @@ const store = new Store();
 store.setItem(SAVE_KEY, '{"solo":"do not replace"}');
 store.setItem('losgorod_save_acc_old', 'other solo slot');
 store.setItem('losgorod_save_online_tester', 'online cache');
+store.setItem('losgorod_ads', JSON.stringify({ city1: { text: 'соло-щит', tag: 'biz', who: 'Соло', until: 1 } }));
 (globalThis as any).localStorage = store;
 (globalThis as any).sessionStorage = new Store();
 class HeadlessGame extends Game {

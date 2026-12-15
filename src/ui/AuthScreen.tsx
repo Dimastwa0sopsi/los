@@ -1,11 +1,9 @@
-// Стартовая заставка: статичный фон города и ОДНА кнопка — «▶ Играть».
-//
-// Никаких подсказок, шагов «выберите режим», логинов и полей с адресом сервера.
-// Проверку соединения и выбор офлайн-прогулки показывает App.
+// Стартовое меню: онлайн и полноценная одиночная игра — отдельные режимы.
+// Временная офлайн-прогулка остаётся доступна при отсутствии сервера.
 import menuBg from '../assets/menu.jpg';
 import { type JoinLaunch } from './OnlineJoin';
 import { currentAccount, updateAccount } from '../game/accounts';
-import { APP_BUILD, APP_VERSION, versionShort } from '../version';
+import { APP_BUILD, versionShort } from '../version';
 
 const NICK_KEY = 'losgorod_nick';
 const GENDER_KEY = 'losgorod_gender';
@@ -23,7 +21,7 @@ function pickNick(): string {
 }
 
 export function AuthScreen({ onLaunch, busy = false }: { onLaunch: (l: JoinLaunch) => void; busy?: boolean }) {
-  const play = () => {
+  const play = (mode: JoinLaunch['mode']) => {
     if (busy) return;
     const acc = currentAccount();
     let gender: 'm' | 'f' = 'm';
@@ -34,7 +32,7 @@ export function AuthScreen({ onLaunch, busy = false }: { onLaunch: (l: JoinLaunc
     }
     const nick = pickNick();
     try { localStorage.setItem(GENDER_KEY, gender); } catch { /* приватный режим */ }
-    onLaunch({ mode: 'online', nick, gender });
+    onLaunch({ mode, nick, gender });
   };
 
   return (
@@ -49,9 +47,16 @@ export function AuthScreen({ onLaunch, busy = false }: { onLaunch: (l: JoinLaunc
 
       <div className="auth-side">
         <div className="auth-panel auth-panel-min">
-          <button className="lg-btn lg-btn-main auth-play" onClick={play} disabled={busy}>
-            {busy ? '⏳' : '▶ Играть'}
-          </button>
+          <div className="auth-mode-list">
+            <button className="lg-btn lg-btn-main auth-play" onClick={() => play('online')} disabled={busy}>
+              {busy ? '⏳ Проверяем сервер…' : '▶ Играть онлайн'}
+            </button>
+            <button className="lg-btn auth-solo" onClick={() => play('solo')} disabled={busy}>
+              🎮 Одиночная игра
+            </button>
+            <p className="auth-mode-note">Без сервера · прогресс сохраняется в этом браузере</p>
+            <p className="auth-mode-note">Офлайн-прогулка доступна, когда сервер недоступен</p>
+          </div>
         </div>
       </div>
 

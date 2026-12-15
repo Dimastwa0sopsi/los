@@ -56,7 +56,7 @@ export class AdsSystem {
   private placeholder: THREE.CanvasTexture | null = null;
   onExpire: ((id: string) => void) | null = null;
 
-  constructor(defs: BillboardDef[], faces: { id: string; mesh: THREE.Mesh }[]) {
+  constructor(defs: BillboardDef[], faces: { id: string; mesh: THREE.Mesh }[], private mode: 'solo' | 'online' | 'walk' = 'solo') {
     this.defs = defs;
     for (const f of faces) {
       this.faces.set(f.id, f.mesh);
@@ -64,8 +64,18 @@ export class AdsSystem {
       m.side = THREE.FrontSide;
       f.mesh.userData.billboard = f.id;
     }
-    this.load();
+    if (this.mode === 'solo') this.load();
     for (const d of defs) this.paint(d.id);
+  }
+
+  /** Online boards are server-owned; a temporary walk must not touch the
+   * separate local board, including when an announcement expires. */
+  setMode(mode: 'solo' | 'online' | 'walk') {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    this.ads.clear();
+    if (mode === 'solo') this.load();
+    for (const d of this.defs) this.paint(d.id);
   }
 
   def(id: string) { return this.defs.find((d) => d.id === id) ?? null; }
@@ -96,11 +106,11 @@ export class AdsSystem {
   }
   clear(id: string) { if (this.ads.delete(id)) { this.paint(id); this.save(); } }
   /**
-   * Сервер прислал общий список объявлений — он главный: щиты видят все игроки.
-   * Локальные записи заменяются, чтобы не висели «свои» объявления после
-   * окончания аренды или снятия с другого устройства.
+   * Серверный список заменяет только онлайн-щит в памяти. Одиночные
+   * объявления на устройстве остаются отдельными.
    */
   applyRemote(remote: Record<string, { text: string; tag: string; who: string; until: number }>) {
+    if (this.mode !== 'online') return;
     const now = Date.now();
     this.ads.clear();
     for (const [id, a] of Object.entries(remote ?? {})) {
@@ -130,6 +140,7 @@ export class AdsSystem {
     } catch { /* приватный режим — просто без рекламы */ }
   }
   private save() {
+    if (this.mode !== 'solo') return;
     try {
       const obj: Record<string, Ad> = {};
       for (const [id, a] of this.ads) obj[id] = a;

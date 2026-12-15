@@ -17,11 +17,11 @@ import { SettingsPanel } from './MenuScreens';
 import { RadioPanel } from './Radio';
 import menuBg from '../assets/menu.jpg';
 
-export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', autoCredentials, skipIntro = false, onExit, onSettings, onRetry, onResetRetry, onWalk, onServerBack }: {
+export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', autoCredentials, skipIntro = false, onExit, onSettings, onRetry, onResetRetry, onWalk, onSolo, onServerBack }: {
   settings: Settings; newGame: boolean; gender: 'm' | 'f'; nick?: string; mode?: 'solo' | 'online' | 'walk';
   autoCredentials?: JoinLaunch['credentials']; skipIntro?: boolean;
   onExit: () => void; onSettings: (s: Settings) => void; onRetry: () => void; onResetRetry: () => void;
-  onWalk: (launch?: JoinLaunch) => void; onServerBack: (launch?: JoinLaunch) => void;
+  onWalk: (launch?: JoinLaunch) => void; onSolo: () => void; onServerBack: (launch?: JoinLaunch) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [game, setGame] = useState<Game | null>(null);
@@ -91,7 +91,13 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
     });
     inst = g;
     setGame(g);
-    g.init({ newGame, gender, onlineRequired: mode === 'online', offlineWalk: mode === 'walk', preserveLocalSaves: mode === 'online' && skipIntro }).catch((e: unknown) => { console.error(e); if (alive) { setError(e instanceof Error ? e.message : String(e)); setPhase('error'); } });
+    g.init({ newGame, gender, onlineRequired: mode === 'online', offlineWalk: mode === 'walk' }).catch((e: unknown) => {
+      console.error(e);
+      // A failed first frame may already have scheduled RAF. Stop it now,
+      // without persisting a partially initialized world.
+      try { g.dispose(); } catch { /* preserve the original startup error */ }
+      if (alive) { setError(e instanceof Error ? e.message : String(e)); setPhase('error'); }
+    });
     const wd = setInterval(() => { if (phaseRef.current === 'loading' && Date.now() - lastProg.current > 30000) { setError('Загрузка мира остановилась (нет прогресса 30 секунд). Попробуйте снизить качество графики.'); setPhase('error'); } }, 2000);
     return () => { alive = false; clearInterval(wd); g.dispose(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -125,6 +131,22 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
     return () => { watcher.stop(); if (monitor.current === watcher) monitor.current = null; };
   }, [mode, phase]);
   const close = () => game?.closePanel();
+  const exitToMenu = async () => {
+    if (!game) { onExit(); return; }
+    if (game.online) {
+      // leaveOnline waits for the server to acknowledge the final snapshot.
+      try { await game.leaveOnline(); }
+      catch { game.toast('Не удалось завершить онлайн-сохранение. Попробуйте ещё раз.'); return; }
+      if (mode === 'solo' && !game.online) onExit();
+      return;
+    }
+    if (mode === 'solo') {
+      let saved = false;
+      try { saved = game.save(); } catch { /* storage or snapshot error */ }
+      if (!saved) { game.toast('Не удалось сохранить одиночный прогресс. Проверьте хранилище браузера.'); return; }
+    }
+    onExit();
+  };
   const openWalkLogin = () => {
     walkLoginRef.current = true; setWalkLogin(true);
     game?.stopOfflineWalkCar();
@@ -177,7 +199,7 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
         onClear={() => { walkJoin.current = undefined; setWalkConfigured(false); closeWalkLogin(); }}
         onCancel={() => closeWalkLogin()} />}
       <div className="lg-toasts">{toasts.map((t) => <div key={t.id} className="lg-toast">{t.text}</div>)}</div>
-      {game && panel && panel.type === 'settings' && <SettingsPanel value={settings} onChange={onSettings} onClose={close} inGame onHelp={() => game.openPanel({ type: 'help' })} />}
+      {game && panel && panel.type === 'settings' && <SettingsPanel value={settings} onChange={onSettings} onClose={close} inGame onExit={() => { void exitToMenu(); }} onHelp={() => game.openPanel({ type: 'help' })} />}
       {game && panel && panel.type === 'map' && <BigMap g={game} mode={panel.mode} close={close} />}
       {game && panel && panel.type === 'onlineJoin' && (
         <OnlineJoin variant="panel" g={game} initial={{ nick: game.state.nick ?? nick, gender: game.state.look.gender }}
@@ -185,7 +207,10 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
           onMenu={() => { if (mode === 'online' && !game.online) onExit(); else close(); }}
           onLaunch={(l) => {
             close();
-            if (l.mode === 'solo') { if (game.online) game.leaveOnline(); return; }
+            if (l.mode === 'solo') {
+              if (game.online) void game.leaveOnline().catch(() => game.toast('Не удалось завершить онлайн-сохранение. Попробуйте ещё раз.'));
+              return;
+            }
             lastJoin.current = l;
             game.enterOnline(l.nick, l.gender, false, false, l.credentials);
           }} />
@@ -203,7 +228,12 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
         <ServerDownModal
           text={netErr || undefined}
           warning={game?.online ? 'После потери связи сохраняется только подтверждённый сервером прогресс.' : undefined}
-          onMenu={() => { setNetErr(null); if (mode === 'online') onExit(); else game?.fallbackOffline(); }}
+          onMenu={() => {
+            if (game?.online && !window.confirm('Неподтверждённый онлайн-прогресс может потеряться. Выйти в меню?')) return;
+            setNetErr(null);
+            if (mode === 'solo' && game && !game.online) { game.fallbackOffline(); void exitToMenu(); }
+            else onExit();
+          }}
           retryLabel={game?.net?.saveConflict ? '🔄 Перезагрузить для восстановления' : netErr && !game?.online ? '🔑 Изменить данные входа' : undefined}
           onRetry={game?.net ? () => {
             if (game.net?.saveConflict) { window.location.reload(); return; }
@@ -220,7 +250,11 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
               ? { mode: 'login' as const, password: last.credentials.password } : undefined;
             onWalk({ mode: 'online', nick: last?.nick ?? nick, gender: last?.gender ?? gender, credentials });
           } : undefined}
-          onSolo={mode === 'solo' ? () => { setNetErr(null); game?.fallbackOffline(); } : undefined}
+          onSolo={() => {
+            if (game?.online && !window.confirm('Неподтверждённый онлайн-прогресс может потеряться. Перейти в одиночную игру?')) return;
+            if (mode === 'solo' && game && !game.online) { setNetErr(null); game.fallbackOffline(); }
+            else onSolo();
+          }}
         />
       )}
     </div>
