@@ -8,6 +8,10 @@ assert(result && result.fields.join(',')==='futureField,inventory,money,pos','ch
 assert(result.unknown.join(',')==='futureField','unknown is never trusted');
 assert(!JSON.stringify(result).includes('private'),'values must not be returned');
 assert(SAVE_FIELD_AREAS.look==='economy' && SAVE_FIELD_AREAS.pos==='simulation','appearance and position are not declared safe');
+const delivery={...initial,svc:{deliveries:[{kind:'store',due:123,items:['water']}]}};
+const deliveryChange=inspectSaveChanges(initial,delivery);
+assert(deliveryChange?.fields.join(',')==='svc' && deliveryChange.unknown.length===0 && SAVE_FIELD_AREAS.svc==='economy',
+  'nested deliveries are captured under the existing economy-classified svc field');
 assert(inspectSaveChanges(initial,initial)?.fields.length===0,'unchanged');
 assert(inspectSaveChanges(null,initial)===null,'invalid root');
 const cyclic:Record<string,unknown>={};cyclic.self=cyclic;

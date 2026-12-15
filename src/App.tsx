@@ -3,7 +3,6 @@ import { GameView } from './ui/GameView';
 import { ServerDownModal, type JoinLaunch } from './ui/OnlineJoin';
 import { AuthScreen } from './ui/AuthScreen';
 import { loadSettings, saveSettings, type Settings } from './game/config';
-import { hasSave, resetSave } from './game/state';
 import { probeGameServer } from './game/serverAvailability';
 
 type Screen = 'start' | 'game';
@@ -23,16 +22,16 @@ export default function App() {
   const startGame = (l: JoinLaunch, mode: Run['mode'], skipIntro = false) => {
     attempt.current?.abort(); attempt.current = null; pending.current = null;
     setConnection('idle');
-    const exists = hasSave();
     if (mode !== 'walk') try { localStorage.setItem(NICK_KEY, l.nick); } catch { /* приватный режим */ }
     setRun(r => ({
       key: r.key + 1,
-      newGame: mode === 'walk' || (mode === 'solo' && !exists),
+      // Движок сам отличает пустой одиночный слот от повреждённого.
+      newGame: mode === 'walk',
       gender: l.gender,
       mode,
       nick: l.nick || `Игрок${Math.floor(100 + Math.random() * 899)}`,
       // Только в памяти вкладки, никогда не в localStorage и не в URL.
-      credentials: l.credentials,
+      credentials: mode === 'solo' ? undefined : l.credentials,
       skipIntro,
     }));
     setScreen('game');
@@ -71,15 +70,22 @@ export default function App() {
         text={connection === 'maintenance' ? 'На сервере техработы. Сейчас войти невозможно.' : undefined}
         onMenu={cancelCheck}
         onRetry={() => { if (pending.current) checkAndLaunch(pending.current); }}
-        onWalk={() => { if (pending.current) startGame(pending.current, 'walk'); }} />}
+        onWalk={() => { if (pending.current) startGame(pending.current, 'walk'); }}
+        onSolo={() => { if (pending.current) startGame(pending.current, 'solo'); }} />}
       {screen === 'game' && (
         <GameView key={run.key} settings={settings} newGame={run.newGame} gender={run.gender}
           nick={run.nick} mode={run.mode} autoCredentials={run.credentials} skipIntro={run.skipIntro}
           onExit={toMenu} onSettings={changeSettings}
           onWalk={(l) => startGame(l ?? { mode: 'online', nick: run.nick, gender: run.gender }, 'walk')}
+          onSolo={() => startGame({ mode: 'solo', nick: run.nick, gender: run.gender }, 'solo')}
           onServerBack={(l) => startGame(l ?? { mode: 'online', nick: run.nick, gender: run.gender }, 'online', true)}
           onRetry={() => setRun(r => ({ ...r, key: r.key + 1 }))}
-          onResetRetry={() => { resetSave(); setRun(r => ({ ...r, key: r.key + 1, newGame: true, mode: 'solo', credentials: undefined })); }} />
+          onResetRetry={() => {
+            if (!window.confirm('Начать одиночную игру заново? При сохранении прежний одиночный прогресс на этом устройстве будет перезаписан.')) return;
+            // Не удаляем старый слот заранее: если загрузка снова не удастся,
+            // он останется нетронутым до первого успешного сохранения новой игры.
+            setRun(r => ({ ...r, key: r.key + 1, newGame: true, mode: 'solo', credentials: undefined }));
+          }} />
       )}
     </div>
   );

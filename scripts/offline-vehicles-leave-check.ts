@@ -2,6 +2,9 @@ import './domstub';
 import {strict as assert} from 'node:assert';
 import {Game} from '../src/game/game';
 import {Vehicle} from '../src/game/vehicles';
+import {SAVE_KEY} from '../src/game/config';
+import {MemoryStorage} from './memory-storage';
+const storage=new MemoryStorage();(globalThis as any).localStorage=storage;
 async function main(){
  const g=Object.create(Game.prototype) as any;
  let closed=0,swapped=0;
@@ -16,7 +19,10 @@ async function main(){
  g.updateParkedInscribed(3,[],[],[['other','lada','#aabbcc',12,0,15,0,'']],[]);
  const own=new Vehicle('lada','owned');g.addVehicle(own);
  net.sessionReady=false;await g.leaveOnline();assert.equal(g.vehicles.length,3,'без подтверждения нельзя завершать выход');assert.equal(closed,0);
- net.sessionReady=true;net.accountSaved=true;await g.leaveOnline();
+ net.sessionReady=true;net.accountSaved=true;
+ storage.setItem(SAVE_KEY,'{damaged');await g.leaveOnline();
+ assert.equal(storage.getItem(SAVE_KEY),'{damaged');assert.equal(closed,0);assert.equal(g.vehicles.length,3,'повреждённый соло-слот не перезаписываем');
+ storage.removeItem(SAVE_KEY);await g.leaveOnline();
  assert.equal(closed,1);assert.equal(swapped,1);assert.deepEqual(g.vehicles,[own]);
  assert.equal(g.parkedInscribed.size,0);assert.equal(g.offlineParkedOwners.size,0);assert.equal(g.net,null);
  own.dispose();

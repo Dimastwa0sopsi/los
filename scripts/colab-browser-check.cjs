@@ -67,7 +67,8 @@ if (!chrome) throw Error('Chromium is required: set CHROME_BIN');
     };
     await page.goto(origin+'/play?srv=wss%3A%2F%2Fproduction.invalid',{waitUntil:'domcontentloaded'});
     await page.getByText('ТЕСТОВАЯ ВЕРСИЯ',{exact:false}).waitFor();
-    await page.getByRole('button',{name:'▶ Играть'}).click();
+    // Older archived test packages still have the original single play button.
+    await page.getByRole('button',{name:/^▶ Играть(?: онлайн)?$/}).click();
     // Slow software WebGL may take a while to build the real game world. The
     // intro can also finish naturally before this selector becomes visible.
     const skip = page.getByRole('button',{name:'Пропустить ⏭'});

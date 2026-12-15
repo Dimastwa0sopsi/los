@@ -3,7 +3,7 @@ import type { Documents } from './documents';
 import type { CustodyState } from './policeCustodyLab';
 import { SOSNOVKA_DZ, inOldSosnovka } from './sosnovka';
 import { SAVE_KEY, SAVE_KEY_ONLINE, SAVE_VERSION, START_MONEY, RNG } from './config';
-import { type Look, type Tuning, defaultLook, defaultTuning, VEHICLES, SELLER_NAMES } from './data';
+import { type Look, type Tuning, defaultLook, defaultTuning, ITEMS, VEHICLES, SELLER_NAMES } from './data';
 
 export interface OwnedVehicle {
   uid: string; type: string; color: string; tuning: Tuning; condition: number; mileage: number; year: number; fuel: number;
@@ -20,9 +20,18 @@ export interface OwnedVehicle {
 }
 /** услуги города: залоги в ломбарде, садок, платная парковка, штрафстоянка */
 export interface PawnTicket { id: string; item: string; n: number; pay: number; buy: number; t: number }
+export interface PendingDelivery { kind: 'food' | 'store'; due: number; items: string[]; place?: string }
 export interface SvcState {
   pawn?: PawnTicket[]; fish?: number; parkUntil?: number; parkFee?: number; impound?: { uid: string; t: number } | null;
   slotSpins?: number; slotWin?: number;
+  /** Paid orders belong to this snapshot, even across a mode switch or reload. */
+  deliveries?: PendingDelivery[];
+}
+export function validPendingDeliveries(value: unknown): value is PendingDelivery[] {
+  return Array.isArray(value) && value.every(d => d && typeof d === 'object' && !Array.isArray(d)
+    && (d.kind === 'food' || d.kind === 'store') && Number.isSafeInteger(d.due) && d.due >= 0
+    && Array.isArray(d.items) && d.items.length > 0 && d.items.every((item: unknown) => typeof item === 'string' && Object.prototype.hasOwnProperty.call(ITEMS, item))
+    && (d.place === undefined || typeof d.place === 'string'));
 }
 export interface Location { b: number; unit?: number; sub?: number }
 export interface KioskOwn { id: number; last: number; acc: number; closed?: boolean }
@@ -109,11 +118,62 @@ export function hasSave(online = false, nick?: string | null): boolean {
     return !owner || owner === (nick ?? '').trim().toLowerCase();
   } catch { return false; }
 }
+/** Distinguish an empty slot from a damaged or inaccessible one: starting a
+ * new world over the latter would destroy progress when it is next saved. */
+export function readSoloSave():
+  | { status: 'ok'; state: GameState }
+  | { status: 'empty' | 'invalid' | 'unavailable' } {
+  let raw: string | null;
+  try { raw = localStorage.getItem(SAVE_KEY); }
+  catch { return { status: 'unavailable' }; }
+  if (raw === null) return { status: 'empty' };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!usableSoloSnapshot(parsed)) return { status: 'invalid' };
+    const state = migrate(parsed as Partial<GameState>);
+    return state ? { status: 'ok', state } : { status: 'invalid' };
+  } catch { return { status: 'invalid' }; }
+}
+
+/** Preflight the fields migration would otherwise replace or discard. Older
+ * snapshots may omit fields that migrate() supplies, but an incompatible newer
+ * version, broken values or an unknown vehicle must remain untouched. */
+function usableSoloSnapshot(value: unknown): value is Partial<GameState> {
+  const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  const number = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const quantities = (v: unknown) => object(v) && Object.values(v).every(n => number(n) && n >= 0);
+  const strings = (v: unknown) => Array.isArray(v) && v.every(item => typeof item === 'string');
+  const position = (v: unknown) => object(v) && ['x', 'z', 'a'].every(k => number(v[k])) && (v.y === undefined || number(v.y));
+  if (!object(value)) return false;
+  const s = value;
+  if (!number(s.money) || s.money < 0) return false;
+  if (s.version !== undefined && (!Number.isSafeInteger(s.version) || (s.version as number) < 0 || (s.version as number) > SAVE_VERSION)) return false;
+  for (const key of ['health', 'food', 'water', 'energy'] as const) if (s[key] !== undefined && !number(s[key])) return false;
+  if (s.look !== undefined && (!object(s.look) || (s.look.gender !== undefined && s.look.gender !== 'm' && s.look.gender !== 'f'))) return false;
+  for (const key of ['inventory', 'ammoBy', 'magBy'] as const) if (s[key] !== undefined && !quantities(s[key])) return false;
+  if (s.fridges !== undefined && (!object(s.fridges) || !Object.values(s.fridges).every(quantities))) return false;
+  if (s.pos !== undefined && !position(s.pos)) return false;
+  if (s.location !== undefined && s.location !== null && (!object(s.location) || !Number.isSafeInteger(s.location.b) || (s.location.b as number) < 0)) return false;
+  for (const key of ['properties', 'promos', 'apps', 'limited', 'wardrobe'] as const) if (s[key] !== undefined && !strings(s[key])) return false;
+  if (s.garages !== undefined && (!Array.isArray(s.garages) || s.garages.some(id => !Number.isSafeInteger(id) || id < 0))) return false;
+  if (s.kiosks !== undefined && (!Array.isArray(s.kiosks) || s.kiosks.some(k => !object(k) || !Number.isSafeInteger(k.id) || (k.id as number) < 0 || !number(k.last) || !number(k.acc)))) return false;
+  if (s.localBank !== undefined && (!Number.isSafeInteger(s.localBank) || (s.localBank as number) < 0 || (s.localBank as number) > 2147483647)) return false;
+  if (s.quest !== undefined && (!object(s.quest) || !Number.isSafeInteger(s.quest.step) || (s.quest.step as number) < 0)) return false;
+  if (s.svc !== undefined && (!object(s.svc) || (s.svc.deliveries !== undefined && !validPendingDeliveries(s.svc.deliveries)))) return false;
+  if (s.vehicles !== undefined && (!Array.isArray(s.vehicles) || s.vehicles.some(v =>
+    !object(v) || typeof v.type !== 'string' || !Object.prototype.hasOwnProperty.call(VEHICLES, v.type)
+    || (v.uid !== undefined && typeof v.uid !== 'string') || (v.pos !== undefined && v.pos !== null && !position(v.pos))
+    || (v.tuning !== undefined && !object(v.tuning)) || (v.missing !== undefined && !strings(v.missing))
+    || (v.trunk !== undefined && !quantities(v.trunk))
+    || ['condition', 'mileage', 'year', 'fuel', 'paid'].some(key => v[key] !== undefined && !number(v[key]))))) return false;
+  return true;
+}
+
 export function loadState(online = false, nick?: string | null): GameState | null {
   try {
     if (!online) {
-      const raw = localStorage.getItem(SAVE_KEY);
-      return raw ? migrate(JSON.parse(raw) as Partial<GameState> & { version?: number }) : null;
+      const result = readSoloSave();
+      return result.status === 'ok' ? result.state : null;
     }
     const key = onlineSaveKey(nick);
     let raw = localStorage.getItem(key);

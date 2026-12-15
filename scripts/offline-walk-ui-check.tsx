@@ -111,7 +111,7 @@ async function main() {
     assert(!JSON.stringify([...storage.data]).includes('example-password-123'));
     await tick(); await hello(false);
     assert.equal(worlds.length, 2); assert(worlds[0].disposed);
-    const online = worlds[1]; assert(online.opts.onlineRequired && online.opts.preserveLocalSaves && !online.opts.offlineWalk);
+    const online = worlds[1]; assert(online.opts.onlineRequired && !online.opts.offlineWalk);
     assert.equal(entries.length, 1); assert.equal(entries[0].nick, 'walktester');
     assert.equal(entries[0].credentials.password, 'example-password-123');
     assert.equal(storage.getItem('losgorod_save'), 'solo-slot');
@@ -139,7 +139,8 @@ async function main() {
     const before = entries.length; await tick(); await hello(false);
     assert.equal(entries.length, before, 'без пароля автоматический вход не выполняется');
     assert(view.root.findAllByType('input').some(x => x.props.type === 'password'), 'без пароля открывается форма входа');
-    assert(worlds.at(-1)?.opts.preserveLocalSaves);
+    assert(worlds.at(-1)?.opts.onlineRequired && !worlds.at(-1)?.opts.offlineWalk);
+    assert.equal(storage.getItem('losgorod_save'), 'solo-slot');
     assert(Socket.all.every(s => s.sent.length === 0), 'проверки связи не отправляют учётные данные');
     await act(async () => view.unmount()); assert.equal(timers.size, 0);
     assert(Socket.all.every(s => s.closed), 'уход со экрана закрывает все проверочные сокеты');
