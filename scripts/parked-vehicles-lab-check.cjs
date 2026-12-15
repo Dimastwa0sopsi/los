@@ -29,6 +29,14 @@ const {loadVehicleVisualCatalogue,parseVehicleVisualCatalogue}=require('../serve
   assert.throws(()=>createParkedVehiclesLab(db,{}),/trusted vehicle catalogue/);
   for(const limit of [0,33,-1,1.5,NaN])assert.throws(()=>createParkedVehiclesLab(db,catalog,{limit}),/invalid parked vehicle limit/);
   assert.equal(createParkedVehiclesLab(db,catalog,{limit:32}).project('Alice').vehicles.length,13,'кэш увеличен, дубликат при этом не показывается');
+  const indoor={...car('scoot','s_ess'),scooterIndoor:{location:{b:3,unit:1},x:1,z:2,a:0,y:0}};
+  const stored={...changed,vehicles:[indoor]};assert(accounts.save('Alice',stored,6).ok);
+  assert.deepEqual(lab.project('Alice').vehicles,[],'the outdoor fallback of an indoor scooter is never projected');
+  db.close();db=new Database(file);accounts=createAccountStore(db);lab=createParkedVehiclesLab(db,catalog);
+  assert.deepEqual(lab.project('Alice').vehicles,[],'indoor hiding survives server restart');
+  const outdoor={...indoor};delete outdoor.scooterIndoor;
+  assert(accounts.save('Alice',{...stored,vehicles:[outdoor]},7).ok);
+  assert.equal(lab.project('Alice').vehicles[0].id,'scoot','the scooter reappears after being brought outside');
   console.log('✓ стенд постоянного транспорта: чтение аккаунтов, рестарт, изоляция, фильтрация и отсутствие изменений прогресса');
  }finally{db?.close();fs.rmSync(dir,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

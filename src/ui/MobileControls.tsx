@@ -413,9 +413,10 @@ export function MobileControls({ g, hud }: { g: Game; hud: HudState }) {
 
       {/* центр низ: большое контекстное действие E (+ R/L по ситуации) */}
       {!g.offlineWalk && !!hud.prompt && <div className="mui-ctx">
-        {hud.promptKeys.includes('R') && <Btn g={g} name="work" ico="work" sub="R" hold={false} cls="mini" />}
+        {!v && (hud.promptKeys.includes('F') || hud.carryingScooter) && <Btn g={g} name="enter" ico="exit" sub="F" hold={false} cls="mini" label={hud.carryingScooter ? 'Поставить самокат' : 'Сесть в транспорт'} />}
+        {hud.promptKeys.includes('R') && <Btn g={g} name="work" ico="work" sub="R" hold={false} cls="mini" label="Дополнительное действие R" />}
         <div className="mui-main-wrap">
-          <Btn g={g} name="interact" ico="interact" sub="действие" hold={false} cls="ctx-big" label="Действие" />
+          <Btn key={hud.promptHold ? "courier-hold" : "tap"} g={g} name="interact" ico="interact" sub={hud.promptHold ? "держать" : "действие"} hold={!!hud.promptHold} cls="ctx-big" label={hud.promptHold ? "Удерживать для вручения заказа" : "Действие"} />
           {g.settings.hints !== 'off' && <span className="mui-ctx-label">{actLabel}</span>}
         </div>
         {hud.promptKeys.includes('L') && <Btn g={g} name="rob" ico="rob" sub="L" hold={false} cls="mini red" />}

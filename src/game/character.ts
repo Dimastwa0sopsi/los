@@ -127,6 +127,8 @@ export class Character {
   look: Look; blob!: THREE.Mesh;
   private visual = new THREE.Group();
   private wetFlags = 0;
+  private courierBagColor: string | null = null;
+  private courierBag: THREE.Group | null = null;
   constructor(look: Look) {
     this.look = look;
     this.root.add(this.visual);
@@ -137,6 +139,19 @@ export class Character {
     this.build();
   }
   setLook(look: Look) { this.look = look; this.build(); }
+  /** The insulated courier bag follows the torso, including riding and walking. */
+  setCourierBag(color: string | null) {
+    if (color !== null && !/^#[0-9a-f]{6}$/i.test(color)) color = null;
+    if (color === this.courierBagColor && (!color || this.courierBag?.parent === this.torso)) return;
+    this.courierBag?.removeFromParent(); this.courierBag = null; this.courierBagColor = color;
+    if (!color) return;
+    const bag = new THREE.Group(); bag.name = 'courier-bag'; bag.userData.courierBag = true;
+    bx(bag, color, 0.48, 0.54, 0.30, 0, 0.27, -0.25);
+    bx(bag, '#1f2937', 0.49, 0.055, 0.31, 0, 0.56, -0.25);
+    bx(bag, '#f8fafc', 0.30, 0.055, 0.012, 0, 0.31, -0.405);
+    for (const side of [-1, 1]) bx(bag, '#1f2937', 0.04, 0.38, 0.03, side * 0.16, 0.32, -0.12, -0.18);
+    this.torso.add(bag); this.courierBag = bag;
+  }
   setWet(flags: number) {
     flags = Number.isInteger(flags) ? flags & 3 : 0;
     if (flags === this.wetFlags) return;
@@ -285,6 +300,8 @@ export class Character {
     for (const g of [this.hips, this.torso, this.head, this.shL, this.shR, this.elL, this.elR, this.hipL, this.hipR, this.knL, this.knR]) mergeChildren(g, [this.carryBox]);
     this.applyWet();
     if (this.item !== 'none') this.setItem(this.item);
+    // build() replaces the torso, so reattach the optional bag afterwards.
+    if (this.courierBagColor) this.setCourierBag(this.courierBagColor);
   }
   private buildHair() {
     const h = this.head, c = this.look.hairColor;

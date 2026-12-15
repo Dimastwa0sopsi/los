@@ -193,7 +193,8 @@ def make_server(state_alive=True):
     ]
     action_ids = ['money_give', 'tp_player', 'ban', 'mute', 'warn', 'kick', 'player_heal',
                   'player_kill', 'player_feed', 'player_starve', 'unban', 'unmute', 'warns_clear',
-                  'player_freeze', 'player_unfreeze', 'player_respawn', 'player_info', 'car_repair', 'tp_spawn']
+                  'player_freeze', 'player_unfreeze', 'player_respawn', 'player_info', 'car_repair', 'tp_spawn',
+                  'announce', 'maintenance_on', 'maintenance_off', 'backup']
     actions = [{'id': aid, 'g': 'player', 't': aid, 'need': True} for aid in action_ids]
 
     def urlopen(req, data=None, timeout=None):
@@ -403,6 +404,54 @@ g['minutes'].value = -1
 before = len(g['_calls'])
 button(3, '🤐 Мут').click()
 t('неверный срок не отправляется', not action_bodies(before))
+
+# Global controls never depend on the selected player. Every attempt consumes
+# a separate confirmation and requires an advertised server capability.
+sels['admin']['select'].value = ''
+g['announcement'].value = 'Сервер скоро на техработах'
+before = len(g['_calls'])
+button(3, '📢 Отправить всем').click()
+t('объявление без отдельного подтверждения не отправляется', not action_bodies(before))
+for raw in ('', '  ', 'x' * 201, 'строка\nстрока', '😀' * 101):
+    g['announcement'].value = raw
+    g['server_confirm'].value = True
+    before = len(g['_calls'])
+    button(3, '📢 Отправить всем').click()
+    t('неверное объявление не отправляется и галочка снимается', not action_bodies(before) and not g['server_confirm'].value)
+g['announcement'].value = 'Проверка связи'
+g['server_confirm'].value = True
+g['announcement'].value = 'Изменённый текст'
+t('изменение текста снимает подтверждение', not g['server_confirm'].value)
+g['server_confirm'].value = True
+before = len(g['_calls'])
+button(3, '📢 Отправить всем').click()
+t('объявление без выбранного игрока уходит один раз', action_bodies(before) == [{'action': 'announce', 'text': 'Изменённый текст'}] and not g['server_confirm'].value and g['announcement'].value == '')
+for aid, label in [('maintenance_on', '🚧 Закрыть вход'), ('maintenance_off', '🔓 Открыть вход'), ('backup', '🗄️ Копия базы')]:
+    g['server_confirm'].value = True
+    before = len(g['_calls'])
+    button(3, label).click()
+    t(label + ' отправляет только подтверждённую команду всему серверу', action_bodies(before) == [{'action': aid}] and not g['server_confirm'].value)
+    button(3, label).click()
+    t(label + ' не повторяется без новой галочки', action_bodies(before) == [{'action': aid}])
+g['CATALOG']['ids'].remove('backup')
+g['server_confirm'].value = True
+before = len(g['_calls'])
+button(3, '🗄️ Копия базы').click()
+t('глобальная команда не отправляется без поддержки в каталоге', not action_bodies(before) and not g['server_confirm'].value)
+g['CATALOG']['ids'].add('backup')
+
+# Simulate a command that reached the server but whose response was lost.
+request = g['_request']
+def lost_post(url, body=None, timeout=15, admin=False):
+    code, data = request(url, body, timeout, admin)
+    return (0, '') if body is not None and url.endswith('/admin/action') else (code, data)
+g['_request'] = lost_post
+g['server_confirm'].value = True
+before = len(g['_calls'])
+button(3, '🚧 Закрыть вход').click()
+t('потерянный ответ не вызывает повтор и не объявляется неуспехом', action_bodies(before) == [{'action': 'maintenance_on'}] and 'могла выполниться' in g['msg'].value)
+g['_request'] = request
+sels['admin']['select'].value = 'Петя'
 
 # Simulate the same nickname being deleted and recreated with a different row id.
 g['_players'][1]['id'] = 99

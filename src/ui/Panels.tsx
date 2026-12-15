@@ -4,8 +4,8 @@ import type { Game, Panel } from '../game/game';
 import { Modal } from './MenuScreens';
 import { Tablet } from './Tablet';
 import { InventoryGrid } from './InventoryGrid';
-import { PcPanel, OfficeHr, Livestock } from './Work';
-import { BAR_DRINKS, DRESSES, ITEMS, VEHICLES, VEHICLE_BODY_NAMES, KIOSK_TYPES, PAINT_COLORS, NEON_COLORS, LIGHT_COLORS, HAIR_STYLES, HAIR_COLORS, TOPS, BOTTOMS, CLOTH_COLORS, SKINS, EYE_COLORS, BROWS, NOSES, LIP_SHAPES, LIP_COLORS, type Tuning, type Look, TUNE_PRICES, TUNE_CATALOG, TUNE_CATS, HYDRO_PRICE, type TuneCat } from '../game/data';
+import { PcPanel, OfficeHr, CourierHr, Livestock } from './Work';
+import { BAR_DRINKS, DRESSES, ITEMS, VEHICLES, VEHICLE_BODY_NAMES, KIOSK_TYPES, KIOSK_HOURLY_INCOME, PAINT_COLORS, NEON_COLORS, LIGHT_COLORS, HAIR_STYLES, HAIR_COLORS, TOPS, BOTTOMS, CLOTH_COLORS, SKINS, EYE_COLORS, BROWS, NOSES, LIP_SHAPES, LIP_COLORS, type Tuning, type Look, TUNE_PRICES, TUNE_CATALOG, TUNE_CATS, HYDRO_PRICE, type TuneCat } from '../game/data';
 import { CarPreview } from './CarPreview';
 import { LookPreview } from './LookPreview';
 import { repairCost, sellPrice, demand, carValue, type MarketOffer } from '../game/state';
@@ -20,6 +20,7 @@ import { DOCUMENT_PRICES } from '../game/documents';
 import {CAT_GUIDE_TOPICS} from '../game/spawnCatGuide';
 import { BankPanel } from './BankPanel';
 import { NoticePanel } from './NoticePanel';
+import { KIOSK_STOCK_CAPACITY, KIOSK_SUPPLY_UNIT_COST, readSoloKioskLogistics } from '../game/kioskStockSolo';
 
 const $ = (n: number) => '$' + Math.round(n).toLocaleString('ru');
 
@@ -88,6 +89,41 @@ function CatGuide({close}:{close:()=>void}) {
   </Modal>;
 }
 
+function KioskPanel({g,id,close}:{g:Game;id:number;close:()=>void}) {
+  const [,tick] = useState(0), [qty,setQty] = useState('100');
+  const act = (fn:()=>void) => () => { fn(); tick(x=>x+1); };
+  const s=g.getState(), k=g.L.kiosks[id], kt=KIOSK_TYPES[k.type];
+  const own=s.kiosks.find(o=>o.id===k.id), owner=g.kioskOwner(k.id);
+  const soloOwn=!!own && !g.online, logistics=soloOwn ? readSoloKioskLogistics(own.soloLogistics) : null;
+  const amount=Number(qty), free=logistics ? KIOSK_STOCK_CAPACITY-logistics.stock : 0;
+  const qtyOK=Number.isSafeInteger(amount) && amount>=1 && amount<=free;
+  return <Modal title={`Ларёк «${kt.name}»`} onClose={close}>
+    <div className="lg-list">{kt.items.map(itemId=>{
+      const item=ITEMS[itemId], price=item.price+(soloOwn ? KIOSK_SUPPLY_UNIT_COST : 0);
+      return <div key={itemId} className="lg-row"><span className="lg-ico">{item.icon}</span><b className="flex-1">{item.name}</b>
+        <button className="lg-btn sm" disabled={soloOwn && (!logistics || !logistics.stock || !!own?.closed)} onClick={act(()=>{g.buyKioskItem(k.id,itemId);})}>{$(price)}</button></div>;
+    })}</div>
+    <div className="lg-card mt-3">
+      <b>Бизнес</b><p>Владелец: {owner.label}</p>
+      {own ? <><p>Ларёк ваш. Доход: {$(KIOSK_HOURLY_INCOME)} в час. Накоплено: <b>{$(own.acc)}</b></p>
+        <button className="lg-btn" onClick={act(()=>g.collectKiosks(k.id))}>Забрать доход</button>
+        {soloOwn ? logistics ? <div className="mt-2">
+          <p><b>Склад: {logistics.stock} / {KIOSK_STOCK_CAPACITY}</b> · закупка {$(KIOSK_SUPPLY_UNIT_COST)} за товар</p>
+          {logistics.pending ? <><p>Ожидает доставки: {logistics.pending.qty} шт. Заберите заказ у диспетчера дальнобойщиков.</p>
+            <button className="ui-btn sm" onClick={act(()=>{g.cancelSoloKioskSupply(k.id);})}>Отменить закупку и вернуть деньги</button></> :
+            <><label>Количество для закупки <input className="lg-input" aria-label="Количество для закупки" type="number" min={1} max={free} value={qty} onChange={e=>setQty(e.target.value)} onKeyDown={e=>e.stopPropagation()} /></label>{' '}
+              <button className="ui-btn sm main" disabled={!qtyOK} onClick={act(()=>{g.orderSoloKioskSupply(k.id,amount);})}>Заказать {qtyOK ? `${amount} шт. · ${$(amount*KIOSK_SUPPLY_UNIT_COST)}` : ''}</button></>}
+          <p className="text-xs opacity-70 mt-2">В соло товары привозит ваш рейс дальнобойщика. Покупка в своём ларьке уменьшает склад и переводит ваши деньги в кассу: закупка $10 плюс базовая цена товара. Покупок NPC и внешней выручки пока нет.</p>
+        </div> : <p>Данные склада повреждены; закупка отключена.</p> : <p className="text-xs opacity-70 mt-2">Общий онлайн-склад и выручка от других игроков ещё не подключены.</p>}
+      </> : owner.kind === 'state' ? <><p>Стоимость: <b>{$(kt.price)}</b> · доход {$(KIOSK_HOURLY_INCOME)}/час (окупаемость ≈ {Math.round(kt.price / KIOSK_HOURLY_INCOME)} ч)</p>
+        <p>{g.online ? 'Онлайн-покупка временно недоступна до внедрения безопасных сделок.' : `Чтобы купить этот ларёк, нажмите кнопку или введите /buybiz ${k.id + 1}.`}</p>
+        {!g.online && <button className="lg-btn lg-btn-main" onClick={act(()=>g.buyKiosk(k.id))}>Купить ларёк</button>}</> :
+        <><p>Покупка недоступна: {owner.kind === 'player' ? 'ларёк принадлежит игроку' : 'владение не подтверждено сервером'}.</p>
+          {g.online && <p className="text-xs opacity-70">Выручка от онлайн-продаж владельцу пока не начисляется.</p>}</>}
+    </div>
+  </Modal>;
+}
+
 export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: () => void }) {
   const [, force] = useState(0);
   const r = () => force((x) => x + 1);
@@ -108,16 +144,7 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
         {panel.kind === 'gunshop' && <button className="ui-btn danger mt-2" onClick={wrap(() => g.sellProduce('drug'))}>🍁 Сбыть «дурман» из-под прилавка (риск розыска)</button>}
         <p className="text-xs opacity-70 mt-2">У кассы нажмите E и выберите действие. Для ограбления прицельтесь в кассира.</p>
       </Modal>);
-    case 'kiosk': {
-      const k = g.L.kiosks[panel.id]; const kt = KIOSK_TYPES[k.type]; const own = s.kiosks.find((o) => o.id === k.id); const owner = g.kioskOwner(k.id);
-      return (<Modal title={`Ларёк «${kt.name}»`} onClose={close}>
-        <div className="lg-list">{kt.items.map((id) => { const it = ITEMS[id]; return <div key={id} className="lg-row"><span className="lg-ico">{it.icon}</span><b className="flex-1">{it.name}</b><button className="lg-btn sm" onClick={wrap(() => g.buy(id))}>{$(it.price)}</button></div>; })}</div>
-        <div className="lg-card mt-3">
-          <b>Бизнес</b><p>Владелец: {owner.label}</p>
-          {own ? <><p>Ларёк ваш. Доход: {$(kt.income)} каждую минуту. Накоплено: <b>{$(own.acc)}</b></p><button className="lg-btn" onClick={wrap(() => g.collectKiosks(k.id))}>Забрать доход</button></>
-            : owner.kind === 'state' ? <><p>Стоимость: <b>{$(kt.price)}</b> · доход {$(kt.income)}/мин (окупаемость ≈ {Math.round(kt.price / kt.income)} мин)</p><p>{g.online ? 'Онлайн-покупка временно недоступна до внедрения безопасных сделок.' : `Чтобы купить именно этот ларёк, введите /buybiz ${k.id + 1} (не дальше 120 м).`}</p></> : <p>Покупка недоступна: {owner.kind === 'player' ? 'ларёк принадлежит игроку' : 'владение не подтверждено сервером'}.</p>}
-        </div></Modal>);
-    }
+    case 'kiosk': return <KioskPanel g={g} id={panel.id} close={close} />;
     case 'property': {
       const b = g.L.buildings[panel.b]; const price = g.unitPrice(b, panel.unit);
       const desc = b.kind === 'apartment' ? (b.cls === 'lux' ? 'Люкс: спальня, гардероб, гостиная с угловым диваном и ТВ-панелью, кухня с островом, ванная' : b.cls === 'mid' ? 'Средний класс: спальня и кухня-гостиная, санузел' : 'Эконом: студия с кухонным уголком') : b.kind === 'vhouse' ? 'Деревенский дом: сени, комната с печью, участок с забором, огород и баня' : 'Частный дом: сени, комната, кухня, участок';
@@ -129,6 +156,7 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
     case 'dealer': return <Dealer g={g} close={close} scooter={panel.scooter} />;
     case 'pc': return <PcPanel g={g} mode={panel.mode} close={close} />;
     case 'officehr': return <OfficeHr g={g} close={close} />;
+    case 'courierhr': return <CourierHr g={g} close={close} />;
     case 'livestock': return <Livestock g={g} close={close} />;
     case 'market': return <Market g={g} close={close} sellUid={panel.sellUid} />;
     case 'tuning': return <TuningPanel g={g} uid={panel.uid} close={close} />;
@@ -205,6 +233,8 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
     case 'trucker': return (
       <Modal title="🚚 Диспетчерская · Дальнобойщик" onClose={close} wide>
         <p className="mb-2 opacity-80">Выберите заказ: фура появится на площадке терминала. Довезите груз до точки и остановитесь — оплата сразу, повреждения снижают её до 50%. Возврат фуры — бонус $120. Заказы обновляются каждые 5 минут.</p>
+        {!g.online && <p className="mb-2 text-sm opacity-80">Оплаченные поставки для ваших ларьков появляются здесь. Если рейс отменён или игра закрыта, заказ остаётся доступен повторно.</p>}
+        <p className="mb-2 text-sm opacity-80">Для управления фурой нужна водительская лицензия из мэрии.</p>
         {!g.getState().trucker ? <div className="ui-card"><b>Вы ещё не работаете в «Восток-Транс»</b><p className="text-sm opacity-80">Устройство: медкомиссия $200. После этого доступны заказы.</p><button className="ui-btn main mt-2" onClick={() => { g.hireTrucker(); force((x) => x + 1); }}>Устроиться дальнобойщиком</button></div> : g.job?.type === 'truck' ? <div className="ui-card">У вас уже есть рейс. <button className="ui-btn sm danger ml-2" onClick={() => { g.quitJob(); close(); }}>Отменить рейс</button></div> :
         <div className="lg-list">{g.truckOrders().map((o, i) => <div className="lg-row wrap" key={i}><span className="lg-ico">📦</span><div className="flex-1 min-w-[180px]"><b>{o.cargo} → {o.name}</b><small>{(o.dist / 1000).toFixed(1)} км по дорогам</small></div><b className="text-green-400 mr-2">{$(o.pay)}</b><button className="ui-btn sm main" onClick={() => g.takeTruckOrder(o)}>Взять</button></div>)}</div>}
       </Modal>);
@@ -789,7 +819,7 @@ function SvcPanel({ g, kind, close }: { g: Game; kind: import('../game/game').Sv
     if (kind === 'charge') return (<>
       <p className="lg-money-line">Машина: <b>{carName}</b>{car && <> · заряд <b>{Math.round(car.fuel)}%</b>{car.spec.ev ? ' · электромобиль' : ''}</>}</p>
       <button className="lg-btn lg-btn-main" onClick={act(() => g.chargeCar())}>⚡ Зарядить до 100%</button>
-      <p className="text-xs opacity-70 mt-2">Станция заряжает только электромобили (Электра S, Лунь EV7, Тайфун X9). Цена ≈ $1,2 за процент.</p>
+      <p className="text-xs opacity-70 mt-2">Электромобили и самокаты · цена ≈ $1,2 за процент.</p>
     </>);
     // запчасти
     return (<>

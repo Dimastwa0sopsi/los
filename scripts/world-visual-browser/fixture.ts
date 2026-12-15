@@ -180,6 +180,36 @@ const viewCharacters = () => {
     camera(...v.from,...v.to);
     return {kind,from:v.from,to:v.to};
   },
+  beachTurnSurfaceProbe() {
+    // Probe the centre of one curved yellow marking, not just its source data:
+    // all intersections show the actual generated meshes above the road.
+    const x=-125-Math.SQRT1_2*(7-5*14/256), z=473+Math.SQRT1_2*(7-5*14/256);
+    game.W.root.updateMatrixWorld(true);
+    const ray=new THREE.Raycaster(new THREE.Vector3(x,20,z),new THREE.Vector3(0,-1,0));
+    const hits=ray.intersectObject(game.W.root,true), marker=hits.find(hit=>hit.object.userData.matKey==='roadmark:#f5c518')?.object;
+    const projected=new THREE.Vector3(x,.04,z).project(game.camera);
+    const visiblePixels=marker ? visibleDelta(()=>{marker.visible=false;},()=>{marker.visible=true;}) : 0;
+    const toPoint=new THREE.Vector3(x,.04,z).sub(game.camera.position).normalize();
+    const sight=new THREE.Raycaster(game.camera.position,toPoint).intersectObject(game.W.root,true).slice(0,6);
+    return {screen:{x:(projected.x+1)*innerWidth/2,y:(1-projected.y)*innerHeight/2},visiblePixels,
+      normal:marker ? Array.from((marker as THREE.Mesh).geometry.getAttribute('normal').array).slice(0,3) : null,
+      sight:sight.map(hit=>({key:hit.object.userData.matKey ?? '', y:hit.point.y})),
+      hits:hits.slice(0,12).map(hit=>({key:hit.object.userData.matKey ?? '', y:hit.point.y, visible:hit.object.visible, parentVisible:hit.object.parent?.visible}))};
+  },
+  beachTurnDriveView(index:number) {
+    // Fixed camera positions along a drive into the turn. This renders the
+    // actual meshes at phone viewport sizes, not vehicle physics or a device.
+    const views=[
+      {from:[-105,4,483],to:[-125,.1,480]},
+      {from:[-116,4,484],to:[-130,.1,475]},
+      {from:[-128,4,483],to:[-132,.1,468]},
+      {from:[-135,4,477],to:[-132,.1,455]},
+    ] as const;
+    const v=views[index]; if(!v) throw Error('unknown turn viewpoint');
+    game.state.gameTime=12*60; setPosition(v.from[0],v.from[2]); g.updateEnvironment();
+    game.player.root.visible=false; camera(...v.from,...v.to);
+    return (window as any).worldFixture.beachTurnSurfaceProbe();
+  },
   beachSportsStart(netIndex:0|1, side:-1|1, offset:number) {
     const nets=game.L.props.filter(p=>p.t==='volleyball').sort((a,b)=>a.z-b.z), net=nets[netIndex];
     if(nets.length!==2 || !net || ![-1,1].includes(side)) throw Error('sports test setup');

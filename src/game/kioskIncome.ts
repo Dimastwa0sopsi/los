@@ -1,4 +1,5 @@
 import type { KioskOwn } from './state';
+import { KIOSK_HOURLY_INCOME, KIOSK_LEGACY_MAX_PERIODS, KIOSK_LEGACY_PERIOD, KIOSK_PERIOD } from './data';
 
 export const KIOSK_BALANCE_LIMIT = 2_147_483_647;
 
@@ -18,6 +19,34 @@ export function advanceKioskIncome(k: KioskOwn, income: number, periodMs: number
   const earned = Math.min(remaining, Math.min(periods, maxPeriods) * income);
   k.acc += earned;
   k.last += periods * periodMs;
+  return true;
+}
+
+/** Settle legacy per-minute income once, then accrue the fixed hourly amount.
+ * The old cash balance is preserved, including amounts above today's limit.
+ * At the limit uncredited periods stay in `last` and can be collected later;
+ * a stopped or backwards clock cannot create a duplicate payment. */
+export function advanceHourlyKioskIncome(k: KioskOwn, legacyIncome: number, now: number): boolean {
+  if (k.incomeVersion !== undefined && k.incomeVersion !== 2) return false;
+  if (k.incomeVersion === undefined) {
+    const oldLast = k.last;
+    if (!advanceKioskIncome(k, legacyIncome, KIOSK_LEGACY_PERIOD * 1000, KIOSK_LEGACY_MAX_PERIODS, now)) return false;
+    // Any remaining fraction belongs to the old minute-based schedule. Start
+    // the new schedule now; never count the same interval at both rates. A
+    // backwards clock must not move even a closed legacy kiosk's time back.
+    k.last = Math.max(oldLast, k.last, now);
+    k.incomeVersion = 2;
+    return true;
+  }
+  if (!Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(k.last) || k.last < 0 ||
+      !Number.isSafeInteger(k.acc) || k.acc < 0) return false;
+  if (k.closed) { k.last = Math.max(k.last, now); return true; }
+  if (now <= k.last) return true;
+  const periodMs = KIOSK_PERIOD * 1000;
+  const periods = Math.floor((now - k.last) / periodMs);
+  const credit = Math.min(periods, Math.max(0, Math.floor((KIOSK_BALANCE_LIMIT - k.acc) / KIOSK_HOURLY_INCOME)));
+  k.acc += credit * KIOSK_HOURLY_INCOME;
+  k.last += credit * periodMs;
   return true;
 }
 

@@ -1,7 +1,7 @@
 // Векторная отрисовка мини-карты и большой карты (чёткая при любом масштабе)
 import { CELL, ROAD_W } from './config';
 import { availableInMode } from './auctionMode';
-import type { WorldLayout, Building, REdge, BusRoute } from './worldgen';
+import type { WorldLayout, Building, REdge } from './worldgen';
 
 // запасной вариант для старых браузеров без roundRect
 if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D.prototype.roundRect) {
@@ -43,7 +43,7 @@ export function toWorld(v: MapView, sx: number, sy: number) {
   return { x: v.cx + (dx * c - dy * s) / v.scale, z: v.cz + (dx * s + dy * c) / v.scale };
 }
 
-export function drawMap(g: CanvasRenderingContext2D, idx: MapIndex, v: MapView, W: number, H: number, opts: { route?: { x: number; z: number }[] | null; labels?: boolean; buildings?: boolean; online?: boolean; bus?: { routes: BusRoute[]; active?: number | null } }) {
+export function drawMap(g: CanvasRenderingContext2D, idx: MapIndex, v: MapView, W: number, H: number, opts: { route?: { x: number; z: number }[] | null; labels?: boolean; buildings?: boolean; online?: boolean }) {
   const L = idx.L;
   const R = Math.hypot(W, H) / v.scale; // радиус видимой области в метрах
   const x0 = v.cx - R, x1 = v.cx + R, z0 = v.cz - R, z1 = v.cz + R;
@@ -98,26 +98,6 @@ export function drawMap(g: CanvasRenderingContext2D, idx: MapIndex, v: MapView, 
       g.strokeStyle = 'rgba(8,12,16,.45)'; g.lineWidth = 1 / v.scale; g.strokeRect(bd.x - bd.w / 2, bd.z - bd.d / 2, bd.w, bd.d);
     }
   }
-  // автобусные маршруты: цветные линии по улицам + остановки
-  if (opts.bus) {
-    for (const r of opts.bus.routes) {
-      const act = opts.bus.active === r.line;
-      g.lineCap = 'round'; g.lineJoin = 'round';
-      g.strokeStyle = 'rgba(8,12,20,.75)'; g.lineWidth = (act ? 9 : 6) * px;
-      g.beginPath(); g.moveTo(r.path[0].x, r.path[0].z);
-      for (let i = 1; i < r.path.length; i++) g.lineTo(r.path[i].x, r.path[i].z);
-      g.closePath(); g.stroke();
-      g.strokeStyle = r.color; g.lineWidth = (act ? 6 : 3.6) * px;
-      g.beginPath(); g.moveTo(r.path[0].x, r.path[0].z);
-      for (let i = 1; i < r.path.length; i++) g.lineTo(r.path[i].x, r.path[i].z);
-      g.closePath(); g.stroke();
-      for (const st of r.stops) {
-        g.fillStyle = '#0b1220'; g.beginPath(); g.arc(st.x, st.z, 4.6 * px, 0, 7); g.fill();
-        g.fillStyle = r.color; g.beginPath(); g.arc(st.x, st.z, 3.4 * px, 0, 7); g.fill();
-        g.strokeStyle = 'rgba(255,255,255,.9)'; g.lineWidth = 1.2 * px; g.stroke();
-      }
-    }
-  }
   // маршрут GPS
   if (opts.route && opts.route.length > 1) {
     for (const [col, w] of [['#ffffff', 7], [PAL.route, 4.5]] as const) {
@@ -133,7 +113,6 @@ export function drawMap(g: CanvasRenderingContext2D, idx: MapIndex, v: MapView, 
     const lab = (t: string, x: number, z: number) => { const q = toScreen(v, x, z); g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(t, q.x, q.y); g.fillStyle = '#fff'; g.fillText(t, q.x, q.y); };
     for (const vl of L.villages) lab(vl.name, vl.cx, vl.cz - 34);
     if (L.newCity) lab(L.newCity.name.toUpperCase(), (L.newCity.x0 + L.newCity.x1) / 2, (L.newCity.z0 + L.newCity.z1) / 2);
-    lab('🚌 Автопарк', L.busDepot.x, L.busDepot.z + 14);
     lab('ПРОМЗОНА', (I.x0 + I.x1) / 2, I.z0 - 12); lab('ПЛЯЖ', B.x1 - 20, B.z0 - 10); lab('ЛОС-ГОРОД', 540, -22); lab('Река', L.river.center(150), 150); lab('Поля «Нива»', (L.farm.x0 + L.farm.x1) / 2, L.farm.z0 - 12);
   }
 }

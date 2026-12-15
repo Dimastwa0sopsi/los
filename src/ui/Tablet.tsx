@@ -1,7 +1,9 @@
+import { COURIER_COMPANIES, COURIER_CAPACITY, COURIER_SCOOTER_RATE } from '../game/courier';
 import { limitedWorn } from '../game/limitedLook';
+import { runCommand } from '../game/commands';
 import { useEffect, useRef, useState } from 'react';
 import type { Game } from '../game/game';
-import { VEHICLES, KIOSK_TYPES, ITEMS, AMMO_NAMES, LIMITED, limitedAvailable, SCOOTER_RATE } from '../game/data';
+import { VEHICLES, KIOSK_TYPES, KIOSK_HOURLY_INCOME, ITEMS, AMMO_NAMES, LIMITED, limitedAvailable, SCOOTER_RATE } from '../game/data';
 import { carValue } from '../game/state';
 import { loadPhotos, deletePhoto, QUEST_STEPS } from '../game/game';
 import { MapCanvas } from './Hud';
@@ -13,8 +15,8 @@ import { MicrophonePermission } from './MicrophonePermission';
 import { BankPanel } from './BankPanel';
 
 const $ = (n: number) => '$' + Math.round(n).toLocaleString('ru');
-type Scr = 'rules' | 'store' | 'tg' | 'gallery' | 'vzhuh' | 'food' | 'coffee' | 'pizza' | 'pharm' | 'limited' | 'quest' | 'home' | 'map' | 'taxi' | 'homes' | 'cars' | 'bazaar' | 'jobs' | 'biz' | 'bank' | 'inv' | 'players' | 'support' | 'promo' | 'settings' | 'profile' | 'estate' | 'all' | 'tasks' | 'ach' | 'danger';
-const TITLES: Record<Scr, string> = { rules: '📜 Правила игры', store: 'LosSt — магазин приложений', tg: 'Телеграм', gallery: 'Галерея', vzhuh: 'Вжух Самокаты', food: 'Вкусно Доставка', coffee: 'Кофейня «Зерно»', pizza: 'Пиццерия «Сыр»', pharm: 'Аптека 24', limited: 'LIMITED Drop', quest: 'Сюжет', home: '', map: 'Карта и GPS', taxi: 'Такси', homes: 'Недвижимость', cars: 'Мой транспорт', bazaar: 'Автобазар', jobs: 'Работа', biz: 'Бизнес', bank: 'Банк', inv: 'Инвентарь', players: 'Игроки онлайн', support: 'Поддержка', promo: 'Промокод', settings: 'Настройки', profile: 'Профиль', estate: 'Имущество', all: 'Все сервисы', tasks: 'Задания дня', ach: 'Достижения', danger: '⚠️ Опасная зона' };
+type Scr = 'courier' | 'rules' | 'store' | 'tg' | 'gallery' | 'vzhuh' | 'food' | 'coffee' | 'pizza' | 'pharm' | 'limited' | 'quest' | 'home' | 'map' | 'taxi' | 'homes' | 'cars' | 'bazaar' | 'jobs' | 'biz' | 'bank' | 'inv' | 'players' | 'support' | 'promo' | 'settings' | 'profile' | 'estate' | 'all' | 'tasks' | 'ach' | 'danger';
+const TITLES: Record<Scr, string> = { courier: '📦 Курьер Доставка', rules: '📜 Правила игры', store: 'LosSt — магазин приложений', tg: 'Телеграм', gallery: 'Галерея', vzhuh: 'Вжух Самокаты', food: 'Вкусно Доставка', coffee: 'Кофейня «Зерно»', pizza: 'Пиццерия «Сыр»', pharm: 'Аптека 24', limited: 'LIMITED Drop', quest: 'Сюжет', home: '', map: 'Карта и GPS', taxi: 'Такси', homes: 'Недвижимость', cars: 'Мой транспорт', bazaar: 'Автобазар', jobs: 'Работа', biz: 'Бизнес', bank: 'Банк', inv: 'Инвентарь', players: 'Игроки онлайн', support: 'Поддержка', promo: 'Промокод', settings: 'Настройки', profile: 'Профиль', estate: 'Имущество', all: 'Все сервисы', tasks: 'Задания дня', ach: 'Достижения', danger: '⚠️ Опасная зона' };
 interface P { g: Game; go: (s: Scr) => void; close: () => void }
 
 export function Tablet({ g, close, initial, embedded = false }: { g: Game; close: () => void; initial?: string; embedded?: boolean }) {
@@ -54,6 +56,7 @@ export function Tablet({ g, close, initial, embedded = false }: { g: Game; close
           {scr === 'tg' && <Telegram g={g} go={go} close={close} />}
           {scr === 'gallery' && <Gallery g={g} go={go} close={close} />}
           {scr === 'vzhuh' && <Vzhuh g={g} go={go} close={close} />}
+          {scr === 'courier' && <CourierApp g={g} go={go} close={close} />}
           {scr === 'limited' && <Limited g={g} go={go} close={close} />}
           {(scr === 'food' || scr === 'coffee' || scr === 'pizza' || scr === 'pharm') && <Delivery g={g} app={scr} />}
           {scr === 'players' && <Players g={g} go={go} close={close} />}
@@ -280,7 +283,6 @@ function SettingsApp({ g, close }: { g: Game; close: () => void }) {
       {tab === 'game' && <div className="lg-settings">
         <label>Плотность трафика</label><Range k="traffic" min={0} max={1} step={0.05} fmt={(v) => Math.round(v * 100) + '%'} />
         <label>Количество пешеходов</label><Range k="peds" min={0} max={1} step={0.05} fmt={(v) => Math.round(v * 100) + '%'} />
-        <p className="tb-note">Часть настроек применится при следующем запуске мира.</p>
       </div>}
       <div className="flex gap-2 mt-3">
         <button className="ui-btn ghost" onClick={() => { const d = defaultSettings(); setS(d); g.setSettings(d); }}>Сбросить</button>
@@ -422,13 +424,11 @@ function Jobs({ g, go, close }: P) {
   return (
     <div className="tb-list">
       {g.job && <div className="tb-card">💼 <div className="grow"><b>Активная работа</b></div><button className="ui-btn sm danger" onClick={() => g.quitJob()}>Завершить</button></div>}
-      <button className="tb-card" onClick={() => { g.startCourier(); close(); }}>📦 <div><b>Курьер</b><small>доставка посылок · $40–150</small></div></button>
+      <button className="tb-card" onClick={() => { if (g.getState().courier && g.hasApp('courier')) go('courier'); else { g.startCourier(); close(); } }}>📦 <div><b>Курьер</b><small>{g.getState().courier ? 'заказы в приложении «Курьер Доставка»' : 'собеседование в бизнес-центре · форма и сумка'}</small></div></button>
       <button className="tb-card" onClick={() => { const b = g.L.buildings.find((x) => x.kind === 'office'); if (b) { g.destination = { x: b.door.x, z: b.door.z }; g.toast('Маршрут к бизнес-центру «ЛосТех» проложен'); close(); } }}>💻 <div><b>Офис «ЛосТех»</b><small>работа за компьютером: $45 за задачу + зарплата · {g.getState().officeJob ? 'вы приняты' : 'устройство в отделе кадров'}</small></div></button>
       <button className="tb-card" onClick={() => { g.destination = { ...g.L.depot.office }; g.toast('Маршрут к логистическому терминалу проложен'); close(); }}>🚚 <div><b>Дальнобойщик</b><small>грузы по городу и деревням · $300–1500 за рейс</small></div></button>
       <button className="tb-card" onClick={() => { g.destination = { ...g.L.industrial.office }; g.toast('Маршрут к проходной завода проложен'); close(); }}>🏭 <div><b>Завод</b><small>грузчик: $120 за рейс + бонус</small></div></button>
       <button className="tb-card" onClick={() => { g.destination = { x: g.L.farm.combineSpawn.x, z: g.L.farm.combineSpawn.z }; g.toast('Маршрут к комбайну проложен'); close(); }}>🌾 <div><b>Комбайн</b><small>$5 за участок поля</small></div></button>
-      <div className="tb-card col">🚌 <div><b>Водитель автобуса</b><small>пассажиры платят на остановках · премия за круг · автобус ждёт в автопарке</small></div>
-        <div className="btns">{g.L.busRoutes.map((r) => <button key={r.line} className="ui-btn sm" onClick={() => { g.startBusJob(r.line); close(); }}>Маршрут {r.line}: {r.name}</button>)}</div></div>
       <div className="tb-card">🛒 <div><b>Смена в магазине</b><small>R у кассы любого магазина</small></div></div>
       <div className="tb-card">🚕 <div><b>Таксист</b><small>купите такси в автосалоне — игроки-пассажиры платят за поездку</small></div></div>
     </div>
@@ -439,7 +439,7 @@ function Biz({ g }: P) {
   const s = g.getState();
   return (
     <div className="tb-list">
-      {s.kiosks.map((k) => { const kt = KIOSK_TYPES[g.L.kiosks[k.id].type]; return <div className="tb-card" key={k.id}>🏪 <div className="grow"><b>{kt.name}</b><small>{$(kt.income)} в минуту</small></div><b className="price">{$(k.acc)}</b></div>; })}
+      {s.kiosks.map((k) => { const kt = KIOSK_TYPES[g.L.kiosks[k.id].type]; return <div className="tb-card" key={k.id}>🏪 <div className="grow"><b>{kt.name}</b><small>{$(KIOSK_HOURLY_INCOME)} в час</small></div><b className="price">{$(k.acc)}</b></div>; })}
       {!s.kiosks.length && <p className="tb-empty">Бизнесов нет. Ларьки стоят в парках и на набережной.</p>}
       {s.kiosks.length > 0 && <button className="ui-btn main" onClick={() => g.collectKiosks()}>Забрать весь доход</button>}
     </div>
@@ -527,6 +527,7 @@ function Promo({ g }: P) {
 
 // ================= LosSt =================
 const APPS = [
+  { id: 'courier', short: 'Курьер', name: 'Курьер Доставка', icon: '📦', color: '#eab308', desc: 'Заказы для Яндоставки, Ракеты и Волны', size: '26 МБ' },
   { id: 'tg', short: 'Телеграм', name: 'Телеграм', icon: '✈️', color: '#229ED9', desc: 'Переписка с игроками и контактами', size: '48 МБ' },
   { id: 'vzhuh', short: 'Вжух', name: 'Вжух Самокаты', icon: '🛴', color: '#16a34a', desc: `Аренда электросамокатов · $${SCOOTER_RATE}/мин, станции на карте`, size: '22 МБ' },
   { id: 'food', short: 'Вкусно', name: 'Вкусно Доставка', icon: '🍔', color: '#f97316', desc: 'Бургеры и пицца с доставкой за 20 секунд', size: '31 МБ' },
@@ -637,14 +638,34 @@ function Vzhuh({ g, close }: P) {
   const mine = g.getState().vehicles.filter((o) => VEHICLES[o.type].body === 'scooter');
   return (
     <div className="tb-list">
-      <div className="tb-card big">🛴 <div><b>Тариф: ${SCOOTER_RATE} в минуту</b><small>Подойдите к самокату и нажмите F · X — трюк · E — завершить аренду</small></div></div>
+      <div className="tb-card big">🛴 <div><b>Тариф: ${g.getState().courier?.wearing ? COURIER_SCOOTER_RATE : SCOOTER_RATE} в минуту</b><small>В форме курьера $3/мин; обычный тариф $9/мин. F — арендовать · X — трюк · F — завершить</small></div></div>
       <h4 className="tb-h">Ближайшие станции</h4>
       {docks.slice(0, 6).map(({ d, dist, free }, i) => <div className="tb-card" key={i}>📍 <div className="grow"><b>Станция · {Math.round(dist)} м</b><small>свободно: {free}</small></div><button className="ui-btn sm" onClick={() => { g.destination = { x: d.x, z: d.z }; g.toast('Маршрут к станции проложен'); close(); }}>Маршрут</button></div>)}
       <h4 className="tb-h">Свой самокат</h4>
       {mine.map((o) => <div className="tb-card" key={o.uid}>🛴 <div className="grow"><b>{VEHICLES[o.type].name}</b><small>до {Math.round(VEHICLES[o.type].maxSpeed * 3.6)} км/ч</small></div><button className="ui-btn sm" onClick={() => { g.deliverCar(o.uid); close(); }}>Доставить</button></div>)}
-      <button className="ui-btn" onClick={() => { const b = g.L.buildings.filter((x) => x.kind === 'scootershop').sort((a, c) => Math.hypot(a.x - w.x, a.z - w.z) - Math.hypot(c.x - w.x, c.z - w.z))[0]; if (b) { g.destination = { x: b.door.x, z: b.door.z }; g.toast('Маршрут к «Вжух Store» проложен'); close(); } }}>🏬 Купить свой — «Вжух Store» (20 моделей)</button>
+      <button className="ui-btn" onClick={() => { const b = g.L.buildings.filter((x) => x.kind === 'scootershop').sort((a, c) => Math.hypot(a.x - w.x, a.z - w.z) - Math.hypot(c.x - w.x, c.z - w.z))[0]; if (b) { g.destination = { x: b.door.x, z: b.door.z }; g.toast('Маршрут к «Вжух Store» проложен'); close(); } }}>🏬 Купить свой — «Вжух Store» (24 модели)</button>
     </div>
   );
+}
+function CourierApp({ g, go, close }: P) {
+  const p=g.getState().courier;
+  if (!g.hasApp('courier')) return <div className="tb-pad"><p>Сначала скачайте приложение в LosSt.</p><button className="ui-btn main" onClick={()=>go('store')}>В магазин приложений</button></div>;
+  if (!p) return <div className="tb-pad"><h3>Работайте курьером</h3><p>Три компании: Яндоставка, Ракета Экспресс и Волна Доставка. Пройдите мини-собеседование в бизнес-центре, чтобы получить форму и сумку.</p><button className="ui-btn main" onClick={()=>{g.startCourier();close();}}>📍 К курьерской службе</button></div>;
+  const company=COURIER_COMPANIES[p.company];
+  return <div className="tb-list">
+    <div className="tb-card big"><span className="courier-swatch" style={{background:company.color}} /><div className="grow"><b>{company.name}</b><small>{p.wearing ? 'На смене · форма и сумка надеты' : 'Не на смене · наденьте форму'} · доставлено {p.completed}</small></div></div>
+    <p className="tb-note">В форме самокат стоит $3/мин. Заказы можно выполнять пешком или на своём транспорте.</p>
+    <button className="ui-btn" onClick={()=>g.toggleCourierUniform()}>{p.wearing ? 'Снять форму и сумку' : 'Надеть форму и сумку'}</button>
+    <button className="ui-btn main" disabled={!p.wearing || p.orders.length>=COURIER_CAPACITY} onClick={()=>g.takeCourierOrder()}>Получить заказ · {p.orders.length}/{COURIER_CAPACITY}</button>
+    <h4 className="tb-h">Заказы и маршрут</h4>
+    {!p.orders.length && <p className="tb-empty">Нет активных заказов. Нажмите «Получить заказ».</p>}
+    {p.orders.map(o=>{const from=g.L.buildings[o.from],to=g.L.buildings[o.to]; return <div className="tb-card col" key={o.id}>
+      <div><b>{o.stage==='pickup' ? '🛍 Забрать у продавца' : `🏠 Доставить в квартиру ${o.unit+1}`}</b> <span className="tb-money">${o.pay}</span><small>{from?.name ?? 'Магазин'} → {to?.name ?? 'Дом'} · подъезд, кв. {o.unit+1}</small></div>
+      <div className="btns"><button className="ui-btn sm" onClick={()=>{g.selectCourierOrder(o.id);close();}}>{p.selected===o.id ? '📍 Показать маршрут' : '📍 Выбрать маршрут'}</button><button className="ui-btn sm danger" onClick={()=>g.cancelCourierOrder(o.id)}>Отменить</button></div>
+    </div>;})}
+    <p className="tb-note">Заберите заказ у продавца внутри магазина. У нужной двери в подъезде удерживайте E или кнопку действия.</p>
+    {!p.orders.length && <button className="ui-btn sm danger" onClick={()=>g.quitCourier()}>Уволиться</button>}
+  </div>;
 }
 function Delivery({ g, app }: { g: Game; app: string }) {
   const m = MENUS[app]; const [cart, setCart] = useState<string[]>([]);
@@ -703,8 +724,8 @@ function Estate({ g, go }: P) {
         )) : <p className="tb-empty">Транспорта нет — автосалоны на шоссе и в городе.</p>)}
         {tab === 'biz' && (s.kiosks.length ? s.kiosks.map((k, i) => {
           const kt = KIOSK_TYPES[g.L.kiosks[k.id].type];
-          return <div className="tb-card" key={k.id}>🏪<div className="grow"><b>{kt.name}</b><small>{$(kt.income)}/мин · в кассе {$(k.acc)} · {k.closed ? 'закрыт' : 'открыт'}</small></div>
-            <button className="ui-btn sm" onClick={() => { k.closed = !k.closed; k.last = Date.now(); g.saveGame(); g.toast(k.closed ? 'Бизнес закрыт' : 'Бизнес открыт'); }}>{k.closed ? 'Открыть' : 'Закрыть'}</button>
+          return <div className="tb-card" key={k.id}>🏪<div className="grow"><b>{kt.name}</b><small>{$(KIOSK_HOURLY_INCOME)}/час · в кассе {$(k.acc)} · {k.closed ? 'закрыт' : 'открыт'}</small></div>
+            <button className="ui-btn sm" onClick={() => runCommand(g, `/${k.closed ? 'bizopen' : 'bizclose'} ${i + 1}`)}>{k.closed ? 'Открыть' : 'Закрыть'}</button>
             <small>Передача игроку пока недоступна</small></div>;
         }) : <p className="tb-empty">Бизнеса нет. Ларьки — у парков и на набережной.</p>)}
         {tab === 'garage' && (s.garages.length ? s.garages.map((id) => {

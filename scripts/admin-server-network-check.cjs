@@ -168,6 +168,34 @@ function client(port) {
     const journal = await (await fetch(base + '/admin/log', { headers })).json();
     assert(journal.log.some(row => row.text.includes('AdminA')) && log.includes('[login] AdminA') && log.includes('[admin]'));
     console.log('✓ лечение/еда/голод/убийство: настоящие команды; мут, варн, кик, бан и серверный журнал');
+
+    // The panel's new server-wide controls use existing APIs, do not need a
+    // selected player, and are checked against real sockets and a WAL database.
+    const announcedFrom = rejoined.messages.length;
+    assert((await admin('announce', undefined, {text:'Проверка объявления'})).ok);
+    assert((await rejoined.wait(m => m.type === 'chat' && m.text?.includes('Проверка объявления'), announcedFrom)).name === 'СИСТЕМА');
+    assert((await admin('maintenance_on')).ok);
+    assert.equal((await state()).server.maintenance, true);
+    assert((await state()).online.includes('AdminC'), 'existing player must remain connected');
+    const blocked = client(port); clients.push(blocked); await blocked.wait(m => m.type === 'hello');
+    blocked.send({type:'login',mode:'login',name:'AdminB',password:'local-secure-password'});
+    assert.equal((await blocked.wait(m => m.type === 'error' && m.code === 'maintenance')).code, 'maintenance');
+    assert((await admin('maintenance_off')).ok);
+    assert.equal((await state()).server.maintenance, false);
+    blocked.send({type:'login',mode:'login',name:'AdminB',password:'local-secure-password'});
+    assert.equal((await blocked.wait(m => m.type === 'login_success')).player.name, 'AdminB');
+    assert(fs.existsSync(db + '-wal'), 'the live disposable database should use WAL');
+    const beforeBackups = fs.readdirSync(dir).filter(name => name.startsWith('game.db.bak-'));
+    assert((await admin('backup')).ok);
+    const newBackups = fs.readdirSync(dir).filter(name => name.startsWith('game.db.bak-') && !beforeBackups.includes(name));
+    assert.equal(newBackups.length, 1);
+    const copy = new Database(path.join(dir, newBackups[0]), {readonly:true});
+    try {
+      assert.deepEqual(copy.pragma('integrity_check'), [{integrity_check:'ok'}]);
+      assert.equal(copy.prepare('SELECT money FROM players WHERE name=?').get('AdminC').money, 100020000);
+      assert(copy.prepare('SELECT COUNT(*) n FROM chat_log WHERE text LIKE ?').get('%Проверка объявления%').n > 0);
+    } finally { copy.close(); }
+    console.log('✓ без выбора игрока: объявление, новые входы при техработах и проверенный WAL-снимок временной базы');
   } finally {
     for (const c of clients) c.ws.terminate();
     if (proc.exitCode === null && proc.signalCode === null) {

@@ -73,8 +73,25 @@ async function main() {
     const first = world(false);
     await connect(first, 'register');
     assert.equal(first.state.money, 20000);
+    // A local mirror write or a live socket is not proof that the account
+    // queue accepted a transaction. Test both an explicit refusal and throw.
+    const queue = first.net.saveAccount, wallet = first.state.money;
+    for (const refuse of [() => false, () => { throw Error('queue unavailable'); }]) {
+      first.net.saveAccount = refuse;
+      assert.equal(first.orderDelivery('Магазин', ['water']), false);
+      assert.equal(first.state.money, wallet);
+      assert.equal(first.state.svc?.deliveries?.length ?? 0, 0);
+      first.state.svc = { deliveries: [{kind:'store',due:0,items:['water'],place:'Магазин'}] };
+      const oldWater = first.state.inventory.water;
+      first.deliveryRetryAt = 0; first.processDeliveries();
+      assert.equal(first.state.inventory.water, oldWater);
+      assert.equal(first.state.svc.deliveries.length, 1, 'unqueued arrival remains pending');
+      delete first.state.svc;
+    }
+    first.net.saveAccount = queue; first.deliveryRetryAt = 0;
     const firstRevision = first.net.accountRevision;
     first.orderFood('pizza');
+    await until('first paid order acknowledged', () => !!first.net.accountSaved);
     assert(first.orderDelivery('Магазин', ['water', 'sandwich']));
     assert.equal(first.state.money, 19963);
     assert.equal(first.state.svc.deliveries.length, 2);

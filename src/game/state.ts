@@ -1,5 +1,7 @@
 // Состояние игры, экономика, сохранение с версионированием и миграцией
 import type { Documents } from './documents';
+import { validCourierProfile } from './courier';
+import { readSoloKioskLogistics, type SoloKioskLogistics } from './kioskStockSolo';
 import type { CustodyState } from './policeCustodyLab';
 import { SOSNOVKA_DZ, inOldSosnovka } from './sosnovka';
 import { SAVE_KEY, SAVE_KEY_ONLINE, SAVE_VERSION, START_MONEY, RNG } from './config';
@@ -17,10 +19,21 @@ export interface OwnedVehicle {
   trunk?: Record<string,number>;
   /** Текст на боках автобуса или грузовика. */
   sideText?: string;
+  /** Самокат, оставленный в конкретном помещении. pos остаётся уличным
+   * запасным положением для старых клиентов и эвакуатора. */
+  scooterIndoor?: { location: Location; x: number; z: number; a: number; y: number };
 }
 /** услуги города: залоги в ломбарде, садок, платная парковка, штрафстоянка */
 export interface PawnTicket { id: string; item: string; n: number; pay: number; buy: number; t: number }
-export interface PendingDelivery { kind: 'food' | 'store'; due: number; items: string[]; place?: string }
+export interface PendingDelivery {
+  kind: 'food' | 'store'; due: number; items: string[]; place?: string;
+  /** Optional player delivery, owned by the authenticated account and ledger.
+   * Old paid, timed orders omit this and retain their original behaviour. */
+  online?: { id: string; from: number };
+}
+export function validPlayerDeliveryId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(id);
+}
 export interface SvcState {
   pawn?: PawnTicket[]; fish?: number; parkUntil?: number; parkFee?: number; impound?: { uid: string; t: number } | null;
   slotSpins?: number; slotWin?: number;
@@ -31,10 +44,26 @@ export function validPendingDeliveries(value: unknown): value is PendingDelivery
   return Array.isArray(value) && value.every(d => d && typeof d === 'object' && !Array.isArray(d)
     && (d.kind === 'food' || d.kind === 'store') && Number.isSafeInteger(d.due) && d.due >= 0
     && Array.isArray(d.items) && d.items.length > 0 && d.items.every((item: unknown) => typeof item === 'string' && Object.prototype.hasOwnProperty.call(ITEMS, item))
-    && (d.place === undefined || typeof d.place === 'string'));
+    && (d.place === undefined || typeof d.place === 'string')
+    && (d.online === undefined || (!!d.online && typeof d.online === 'object' && !Array.isArray(d.online)
+      && validPlayerDeliveryId(d.online.id) && Number.isSafeInteger(d.online.from) && d.online.from >= 0 && d.online.from <= 100000
+      && d.kind === 'store' && d.due === Number.MAX_SAFE_INTEGER && typeof d.place === 'string' && d.place.length <= 80 && d.items.length <= 20)));
 }
 export interface Location { b: number; unit?: number; sub?: number }
-export interface KioskOwn { id: number; last: number; acc: number; closed?: boolean }
+export function validScooterIndoor(value: unknown): value is NonNullable<OwnedVehicle['scooterIndoor']> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const p = value as Record<string, unknown>, l = p.location;
+  if (!l || typeof l !== 'object' || Array.isArray(l)) return false;
+  const loc = l as Record<string, unknown>;
+  return ['x', 'z', 'a', 'y'].every(k => typeof p[k] === 'number' && Number.isFinite(p[k]) && Math.abs(p[k] as number) < 20000)
+    && Number.isSafeInteger(loc.b) && (loc.b as number) >= 0
+    && ['unit', 'sub'].every(k => loc[k] === undefined || (Number.isSafeInteger(loc[k]) && (loc[k] as number) >= 0));
+}
+export interface KioskOwn {
+  id: number; last: number; acc: number; closed?: boolean; incomeVersion?: 2;
+  /** Склад и оплаченная поставка только одиночного сохранения. */
+  soloLogistics?: SoloKioskLogistics;
+}
 export interface StoredPlate { number: string; front: boolean; back: boolean }
 export interface CameraFine { id: string; amount: number; reason: 'speed' | 'no_plate'; speed: number; limit: number; time: number }
 export interface GameState {
@@ -81,6 +110,8 @@ export interface GameState {
   /** Обычная одежда сохнет пять реальных минут; комплект в кабинке хранится отдельно. */
   wetClothes?: import('./beachClothes').WetClothes;
   beachOutfit?: import('./beachClothes').BeachOutfit;
+  /** Courier employment and orders belong to this save slot. */
+  courier?: import('./courier').CourierProfile;
   /** Позиции перенесены при смещении Сосновки (один раз). */
   sosnovkaShifted?: boolean;
 }
@@ -156,15 +187,17 @@ function usableSoloSnapshot(value: unknown): value is Partial<GameState> {
   if (s.location !== undefined && s.location !== null && (!object(s.location) || !Number.isSafeInteger(s.location.b) || (s.location.b as number) < 0)) return false;
   for (const key of ['properties', 'promos', 'apps', 'limited', 'wardrobe'] as const) if (s[key] !== undefined && !strings(s[key])) return false;
   if (s.garages !== undefined && (!Array.isArray(s.garages) || s.garages.some(id => !Number.isSafeInteger(id) || id < 0))) return false;
-  if (s.kiosks !== undefined && (!Array.isArray(s.kiosks) || s.kiosks.some(k => !object(k) || !Number.isSafeInteger(k.id) || (k.id as number) < 0 || !number(k.last) || !number(k.acc)))) return false;
+  if (s.kiosks !== undefined && (!Array.isArray(s.kiosks) || s.kiosks.some(k => !object(k) || !Number.isSafeInteger(k.id) || (k.id as number) < 0 || !number(k.last) || !number(k.acc) || !readSoloKioskLogistics(k.soloLogistics)))) return false;
   if (s.localBank !== undefined && (!Number.isSafeInteger(s.localBank) || (s.localBank as number) < 0 || (s.localBank as number) > 2147483647)) return false;
   if (s.quest !== undefined && (!object(s.quest) || !Number.isSafeInteger(s.quest.step) || (s.quest.step as number) < 0)) return false;
   if (s.svc !== undefined && (!object(s.svc) || (s.svc.deliveries !== undefined && !validPendingDeliveries(s.svc.deliveries)))) return false;
+  if (s.courier !== undefined && !validCourierProfile(s.courier)) return false;
   if (s.vehicles !== undefined && (!Array.isArray(s.vehicles) || s.vehicles.some(v =>
     !object(v) || typeof v.type !== 'string' || !Object.prototype.hasOwnProperty.call(VEHICLES, v.type)
     || (v.uid !== undefined && typeof v.uid !== 'string') || (v.pos !== undefined && v.pos !== null && !position(v.pos))
     || (v.tuning !== undefined && !object(v.tuning)) || (v.missing !== undefined && !strings(v.missing))
     || (v.trunk !== undefined && !quantities(v.trunk))
+    || (v.scooterIndoor !== undefined && (VEHICLES[v.type].body !== 'scooter' || !validScooterIndoor(v.scooterIndoor)))
     || ['condition', 'mileage', 'year', 'fuel', 'paid'].some(key => v[key] !== undefined && !number(v[key]))))) return false;
   return true;
 }
@@ -226,6 +259,7 @@ export function migrate(s: Partial<GameState>): GameState | null {
   if (!(out.inventory.mask > 0)) out.look.mask = false;
   for (const k of ['money', 'health', 'food', 'water', 'energy'] as const) if (typeof out[k] !== 'number' || !isFinite(out[k])) out[k] = base[k];
   out.vehicles = (out.vehicles ?? []).filter((v) => VEHICLES[v.type]);
+  for (const v of out.vehicles) if (v.scooterIndoor !== undefined && (VEHICLES[v.type].body !== 'scooter' || !validScooterIndoor(v.scooterIndoor))) delete v.scooterIndoor;
   return out;
 }
 export function saveState(s: GameState, online = false, nick?: string | null): boolean {

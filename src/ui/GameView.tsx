@@ -183,12 +183,12 @@ export function GameView({ settings, newGame, gender, nick = '', mode = 'solo', 
       )}
       {phase === 'intro' && <button className="lg-skip" onClick={() => game?.skipIntro()}>Пропустить ⏭</button>}
       {phase === 'play' && mode === 'online' && !panel && !hud?.online && netErr === null && <div className="lg-modal-back"><div className="lg-modal"><div className="lg-modal-body"><p>Подключение к серверу…</p><button className="lg-btn" onClick={onExit}>← В меню</button></div></div></div>}
-      {game && hud && phase === 'play' && !hud.editor && !hud.camera && <Hud g={game} hud={hud} mobile={mobile} offlineWalk={mode === 'walk'} />}
-      {game && hud && phase === 'play' && hud.camera && !panel && <CameraOverlay g={game} mode={hud.camera.mode} />}
-      {hud && hud.flash > 0 && <div className="cam-flash" />}
-      {game && hud && phase === 'play' && mobile && !panel && !walkLogin && !hud.camera && <MobileControls g={game} hud={hud} />}
-      {game && hud && phase === 'play' && mobile && !panel && hud.camera && <MobileCameraLook g={game} />}
-      {game && hud && phase === 'play' && !hud.editor && mode !== 'walk' && <ChatBox g={game} mobile={mobile} online={!!hud.online} />}
+      {game && hud && phase === 'play' && !hud.cutscene && !hud.editor && !hud.camera && <Hud g={game} hud={hud} mobile={mobile} offlineWalk={mode === 'walk'} />}
+      {game && hud && phase === 'play' && !hud.cutscene && hud.camera && !panel && <CameraOverlay g={game} mode={hud.camera.mode} />}
+      {hud && !hud.cutscene && hud.flash > 0 && <div className="cam-flash" />}
+      {game && hud && phase === 'play' && !hud.cutscene && mobile && !panel && !walkLogin && !hud.camera && <MobileControls g={game} hud={hud} />}
+      {game && hud && phase === 'play' && !hud.cutscene && mobile && !panel && hud.camera && <MobileCameraLook g={game} />}
+      {game && hud && phase === 'play' && !hud.editor && mode !== 'walk' && <div hidden={!!hud.cutscene}><ChatBox g={game} mobile={mobile} online={!!hud.online} /></div>}
       {mode === 'walk' && phase === 'play' && !panel && !walkLogin && <OfflineWalkBar status={walkStatus} checking={walkChecking} configured={walkConfigured}
         onCheck={() => { monitor.current?.check(); }}
         onMenu={() => { monitor.current?.stop(); onExit(); }}

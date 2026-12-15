@@ -31,7 +31,7 @@ export interface Building {
 }
 export type PropType = 'tree' | 'pine' | 'bush' | 'lamp' | 'bench' | 'hydrant' | 'trash' | 'swing' | 'slide' | 'sandbox' | 'carousel' |
   'fence' | 'bed' | 'banya' | 'porch' | 'gate' | 'umbrella' | 'towel' | 'lounger' | 'container' | 'tank' | 'crane' | 'dock' | 'booth' |
-  'barrier' | 'pump' | 'canopy' | 'vsign' | 'kiosk' | 'fountain' | 'pipe' | 'busstop' | 'driveway' | 'pallet' | 'chimney' | 'lifeguard' | 'scooterdock' | 'cow' | 'chicken' | 'hay' | 'trough' |
+  'barrier' | 'pump' | 'canopy' | 'vsign' | 'kiosk' | 'fountain' | 'pipe' | 'driveway' | 'pallet' | 'chimney' | 'lifeguard' | 'scooterdock' | 'cow' | 'chicken' | 'hay' | 'trough' |
   'toilet' | 'shower' | 'palm' | 'volleyball' | 'crop' | 'bridge' | 'bridge_rail' | 'pillar' | 'silo' | 'well' | 'trailer' | 'flag' |
   'walllamp' | 'guntruck' | 'pool' | 'greenhouse' | 'path' | 'poolstep' |
   // пляж и деревня
@@ -52,10 +52,6 @@ export interface Prop {
 export interface Kiosk { id: number; x: number; z: number; a: number; type: number }
 export interface Village { name: string; sx: number; sz: number; ex: number; ez: number; signX: number; signZ: number; cx: number; cz: number }
 export interface StaticVehicle { type: string; x: number; z: number; a: number; color?: string; tag?: string }
-/** остановка автобуса: линия, номер, название и точка на тротуаре */
-export interface BusStop { line: number; name: string; x: number; z: number; a: number }
-/** автобусный маршрут: путь по дорогам + остановки в порядке следования */
-export interface BusRoute { line: number; name: string; color: string; path: { x: number; z: number }[]; stops: BusStop[]; pay: number }
 export interface Garage { id: number; x: number; z: number; w: number; d: number; price: number; gateZ: number }
 
 export interface WorldLayout {
@@ -75,7 +71,6 @@ export interface WorldLayout {
   depot: { x0: number; x1: number; z0: number; z1: number; office: { x: number; z: number }; bays: { x: number; z: number; a: number }[] };
   truckDests: { name: string; x: number; z: number }[];
   scooterDocks: { x: number; z: number; a: number }[];
-  busStops: BusStop[]; busRoutes: BusRoute[]; busDepot: { x: number; z: number; a: number };
   livestock: { office: { x: number; z: number }; feed: { x: number; z: number }; troughs: { x: number; z: number }[]; coop: { x: number; z: number }; crate: { x: number; z: number } };
   parked: StaticVehicle[]; bazaarSlots: { id: number; x: number; z: number; a: number; market: number }[]; vendors: { x: number; z: number; a: number; car: number }[];
   river: { center: (z: number) => number; half: number; depth: (x: number, z: number) => number };
@@ -126,8 +121,6 @@ export function generateLayout(): WorldLayout {
   const bigParks: WorldLayout['bigParks'] = [];
   const billboards: WorldLayout['billboards'] = [];
   const blocks: WorldLayout['blocks'] = [];
-  const busStops: BusStop[] = [];
-  const busRoutes: BusRoute[] = [];
 
   // ---------- Парк «Ракета»: 2×2 квартала одним куском ----------
   // Внутренние перекрёстные улицы из сетки вырезаются: парк должен быть целым,
@@ -806,8 +799,6 @@ export function generateLayout(): WorldLayout {
   // Four segments as before keep later node IDs stable; the turn is a real
   // graph junction rather than just an asphalt decal.
   const beachRoad = addRoad(cid(0, 8), [[-132, 8 * CELL], [-132, 444]], 'avenue', 14, 50);
-  const beachRoadX = (ids: number[]) => nodes[ids[ids.length - 1]].x;
-  void beachRoadX;
   // Промзона — шоссе
   // главное шоссе: 3 полосы в каждую сторону (6 × 3.5 м + обочины)
   const hw = roadSeg(cid(N, 9), [[1360, 9 * CELL]], 'highway', 26);
@@ -1202,105 +1193,10 @@ export function generateLayout(): WorldLayout {
     // песок и проход к воде остаются свободными.
   }
 
-  // Рабочий автобус переехал через дорогу: старую площадку занимает АЗС.
-  const busDepot = { x: -78, z: 445, a: Math.PI };
-  addProp({ t: 'vsign', x: -91, z: 450, r: 0, c: 'Автобус · отправление' }, { w: 0.4, d: 0.4, h: 2.6 });
-  // Навес и колонки новой АЗС; въезд со стороны восточного края площадки.
+  // Навес и колонки АЗС; въезд со стороны восточного края площадки.
   addProp({ t: 'canopy', x: -63, z: 501, w: 18, d: 9 });
   for (const x of [-68, -58]) addProp({ t: 'pump', x, z: 501 }, { w: 0.8, d: 0.6, h: 1.6 });
   addProp({ t: 'vsign', x: -83, z: 496, r: 0, c: 'АЗС · магазин' }, { w: 0.4, d: 0.4, h: 2.6 });
-  {
-    /** путь по городской сетке: углы кварталов [i, j], сначала по X, потом по Z */
-    const gridPath = (corners: [number, number][]) => {
-      const out: { x: number; z: number }[] = [];
-      for (let k = 0; k < corners.length; k++) {
-        let i = corners[k][0], j = corners[k][1];
-        const ni = corners[(k + 1) % corners.length][0], nj = corners[(k + 1) % corners.length][1];
-        const dx = Math.sign(ni - i), dz = Math.sign(nj - j);
-        while (i !== ni) { i += dx; out.push({ x: i * CELL, z: j * CELL }); }
-        while (j !== nj) { j += dz; out.push({ x: i * CELL, z: j * CELL }); }
-      }
-      return out;
-    };
-    // расстояние до края проезжей части (по всем сегментам дорог)
-    const clearRoad = (x: number, z: number) => {
-      let best = 1e9;
-      for (const e of edges) {
-        const A = nodes[e.a], B = nodes[e.b];
-        best = Math.min(best, segDist(x, z, A.x, A.z, B.x, B.z).d - e.w / 2);
-      }
-      return best;
-    };
-    // расстояние до ближайшего здания: навес не должен стоять в стене
-    const clearBld = (x: number, z: number) => {
-      let best = 1e9;
-      for (const bd of buildings) {
-        const dx = Math.max(0, Math.abs(x - bd.x) - bd.w / 2), dz = Math.max(0, Math.abs(z - bd.z) - bd.d / 2);
-        best = Math.min(best, Math.hypot(dx, dz));
-      }
-      return best;
-    };
-    const HALF = 2.1; // половина навеса 3.6×1.5 с запасом
-    const addLine = (lineNum: number, title: string, col: string, route: { x: number; z: number }[], names: string[]) => {
-      const stops: BusStop[] = [];
-      const n = names.length;
-      for (let k = 0; k < n; k++) {
-        const base = Math.min(route.length - 2, Math.max(1, Math.round(((k + 0.5) / n) * (route.length - 1))));
-        let sx = route[base].x, sz = route[base].z, sa = 0, found = false, bestRoad = -1e9;
-        // идём вдоль маршрута в поисках свободного тротуара (перекрёстки пропускаем)
-        for (const di of [0, 2, -2, 4, -4, 6, -6, 9, -9, 12, -12]) {
-          const idx = Math.min(route.length - 2, Math.max(1, base + di));
-          const p = route[idx], a1 = route[idx - 1], b1 = route[idx + 1];
-          const dx = b1.x - a1.x, dz = b1.z - a1.z, L = Math.hypot(dx, dz) || 1;
-          const ux = dx / L, uz = dz / L, off = ROAD_W / 2 + 2.8;
-          for (const [so, along] of [[1, 0], [-1, 0], [1, 5], [-1, 5], [1.7, 0], [-1.7, 0], [1, 10], [-1, 10], [2.4, 0], [-2.4, 0]] as const) {
-            const tx = p.x - uz * off * so + ux * along, tz = p.z + ux * off * so + uz * along;
-            const rc = clearRoad(tx, tz) - HALF;
-            if (rc > 0.8 && clearBld(tx, tz) > 1.3) { sx = tx; sz = tz; sa = Math.atan2(ux, uz); found = true; break; }
-            if (rc > bestRoad) { bestRoad = rc; sx = tx; sz = tz; sa = Math.atan2(ux, uz); }
-          }
-          if (found) break;
-        }
-        const st: BusStop = { line: lineNum, name: names[k], x: sx, z: sz, a: sa };
-        stops.push(st); busStops.push(st);
-        addProp({ t: 'busstop', x: sx, z: sz, r: sa, c: col, v: lineNum }, { w: 3.6, d: 1.5, h: 2.6 });
-        // лавка и указатель — рядом, только если не на проезжей части
-        const okAt = (x: number, z: number) => clearRoad(x, z) > 1.2 && clearBld(x, z) > 1.0;
-        const fx = Math.sin(sa), fz = Math.cos(sa);              // вдоль дороги
-        const sxd = Math.cos(sa), szd = -Math.sin(sa);           // поперёк
-        const spots: [number, number][] = [
-          [sx + fx * 4.4, sz + fz * 4.4], [sx - fx * 4.4, sz - fz * 4.4],
-          [sx + sxd * 4.4, sz + szd * 4.4], [sx - sxd * 4.4, sz - szd * 4.4],
-        ];
-        const bSpot = spots.find(([x, z]) => okAt(x, z));
-        if (bSpot) addProp({ t: 'bench', x: bSpot[0], z: bSpot[1], r: sa }, { w: 0.6, d: 1.8, h: 0.5 });
-        const vSpot = spots.map(([x, z]) => [sx + (x - sx) * 0.62, sz + (z - sz) * 0.62] as [number, number]).find(([x, z]) => okAt(x, z));
-        if (vSpot) addProp({ t: 'vsign', x: vSpot[0], z: vSpot[1], r: sa, c: `Автобус ${lineNum}` }, { w: 0.3, d: 0.3, h: 2.8 });
-      }
-      busRoutes.push({ line: lineNum, name: title, color: col, path: route, stops, pay: 8 + lineNum * 2 });
-    };
-
-    // 1 — кольцо по центру
-    addLine(1, 'Центральное кольцо', '#f59e0b', gridPath([[3, 3], [14, 3], [14, 14], [3, 14]]),
-      ['Площадь у мэрии', 'Бизнес-квартал', 'Восточный рынок', 'Торговый центр', 'Стадион', 'Приморская аллея', 'Поликлиника', 'Центральный парк']);
-    // 2 — от автопарка через город к пляжу
-    const p2 = gridPath([[0, 8], [10, 8], [10, 15], [3, 15], [3, 8]]);
-    const beachCorner = { x: beachRoadX(beachRoad), z: 8 * CELL };
-    p2.unshift(beachCorner);
-    addLine(2, 'Пляжный маршрут', '#0ea5e9', p2,
-      ['Автопарк', 'Набережная', 'Пляж «Поплавок»', 'Сельский рынок', 'Южная школа', 'Автовокзал', 'Западный сквер']);
-    // Extend the displayed closed route down the parking entrance and back.
-    // Do this after stop placement so the established stops don't jump around.
-    const beachEnd = nodes[beachRoad[beachRoad.length - 1]];
-    p2.unshift({ x: beachEnd.x, z: beachEnd.z });
-    p2.push(beachCorner);
-    // 3 — город ↔ Кленовка (туда и обратно по одной улице)
-    const p3: { x: number; z: number }[] = [];
-    for (let z = 18 * CELL; z <= 1810; z += 55) p3.push({ x: 600, z });
-    for (let z = 1810; z >= 18 * CELL; z -= 55) p3.push({ x: 600, z });
-    addLine(3, 'Деревенский маршрут', '#16a34a', p3,
-      ['Южные ворота', 'Поворот на ферму', 'Кленовка · центр', 'Кленовка · администрация', 'Просёлок у поля', 'Кленовка · ферма']);
-  }
 
   // Соседний город за рекой и мост убраны: игра идёт в одном Лос-Городе и его области.
   const newCity: WorldLayout['newCity'] = null;
@@ -2238,7 +2134,7 @@ export function generateLayout(): WorldLayout {
   void beachRoad; void wh; void clamp;
   return {
     nodes, edges, adj, buildings, props, colliders, kiosks, villages, blocks, parks, bigParks, parkRides, billboards, pools, staticVehicles, garages, parked: [...parked, ...parkedLot], scooterDocks, livestock, bazaarSlots, vendors, lots, parkades, depot, truckDests,
-    river: { center: riverCenter, half: riverHalf, depth: riverDepth }, waterY, beach, busStops, busRoutes, busDepot,
+    river: { center: riverCenter, half: riverHalf, depth: riverDepth }, waterY, beach,
     industrial: { ...ind, pickup: { x: wh.door.x, z: wh.door.z }, trucks, office: { x: cp.door.x, z: cp.door.z } },
     farm, playerSpawn: spawn, dealerLot, marketLot, helipad,
     bridges, newCity,

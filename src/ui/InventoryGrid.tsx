@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Game } from '../game/game';
+import { COURIER_COMPANIES, COURIER_CAPACITY } from '../game/courier';
 import { ITEMS, WEAPONS, AMMO_NAMES, TOPS, BOTTOMS, CLOTH_COLORS, DRESSES } from '../game/data';
 
 const COLS = 9;
@@ -32,6 +33,7 @@ const order = (id: string) => { const it = ITEMS[id]; return it.weapon ? 0 : it.
 export function InventoryGrid({ g }: { g: Game }) {
   const [sel, setSel] = useState<string | null>(null);
   const [selF, setSelF] = useState<string | null>(null);
+  const [bagOpen, setBagOpen] = useState(false);
   const [, f] = useState(0); const r = () => f((x) => x + 1);
   const s = g.getState(); const fridge = g.homeFridge();
   const items: [string, number][] = [...invEntries(s.inventory), ...(s.plateInventory ?? []).map((p): [string, number] => [PLATE_PREFIX + p.number, 1])];
@@ -50,6 +52,17 @@ export function InventoryGrid({ g }: { g: Game }) {
     <div className="mc-inv">
       <div className="mc-title">Инвентарь <small>двойной клик — использовать</small></div>
       <Grid items={items} sel={sel} onPick={(id) => { setSel(id === sel ? null : id); setSelF(null); }} onDouble={(id) => use(id)} />
+      {s.courier && <section className="courier-inventory" aria-label="Курьерская сумка">
+        <div className="courier-bag-row"><button className={`mc-slot ${bagOpen ? 'sel' : ''}`} onClick={()=>setBagOpen(!bagOpen)} aria-expanded={bagOpen} aria-label="Открыть курьерскую сумку">
+          <span className="ic">🎒</span><em>{s.courier.orders.length}/{COURIER_CAPACITY}</em>
+        </button><div><b>Сумка · {COURIER_COMPANIES[s.courier.company].name}</b><small>{s.courier.wearing ? 'Надета' : 'Снята'} · пять мест для заказов</small></div></div>
+        {bagOpen && <div className="courier-slots" aria-label="Пять слотов курьерской сумки">{Array.from({length:COURIER_CAPACITY},(_,i)=>{
+          const order=s.courier!.orders[i];
+          const name=order ? `${order.stage==='pickup' ? 'Забрать у продавца' : 'Посылка'} · кв. ${order.unit+1} · $${order.pay}` : 'Пустой слот';
+          return <button key={i} className={`mc-slot ${order && s.courier!.selected===order.id ? 'sel' : ''}`} title={name} aria-label={`${i+1}. ${name}`} onClick={()=>{if(order){g.selectCourierOrder(order.id);r();}}}>{order && <><span className="ic">{order.stage==='pickup' ? '🛍️' : '📦'}</span><em>{i+1}</em></>}</button>;
+        })}</div>}
+        {bagOpen && <small>Выберите заказ в сумке, чтобы проложить маршрут.</small>}
+      </section>}
       <div className="mc-ammo">{Object.entries(s.ammoBy ?? {}).filter(([, n]) => n > 0).map(([k, n]) => <span key={k}>📦 {AMMO_NAMES[k]}: {n}</span>)}</div>
       {it && sel && (
         <div className="mc-info">

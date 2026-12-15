@@ -60,6 +60,7 @@ function cleanVehicleStateMessage(raw){
  }
  // Cosmetic bits only; never forward malformed or out-of-range wet states.
  if(Object.prototype.hasOwnProperty.call(state,'wet') && (!Number.isInteger(state.wet) || state.wet<0 || state.wet>3))delete state.wet;
+ if(Object.prototype.hasOwnProperty.call(state,'cb') && !['yandostavka','raketa','volnah'].includes(state.cb))delete state.cb;
  if(state.fl!==1)delete state.fl;
  return '§LG'+JSON.stringify(state);
 }
