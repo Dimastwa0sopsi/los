@@ -54,7 +54,7 @@ const label=(n:any):string=>typeof n==='string'||typeof n==='number'?String(n):A
  // The tablet hides the app for non-admins even if their displayed nickname is Kitty.
  net.gameAdmin=false;gs.nick='Kitty_Kittys';
  await act(async()=>{view=TestRenderer.create(<Tablet g={g} close={()=>{}}/>);});assert(!label(view.toJSON()).includes('Админка'));await act(async()=>view.unmount());
- net.gameAdmin=true;await act(async()=>{view=TestRenderer.create(<Tablet g={g} close={()=>{}}/>);});assert(label(view.toJSON()).includes('Админка'));
- await act(async()=>{await button('Админка').props.onClick();});assert(label(view.toJSON()).includes('Администрирование'));await act(async()=>view.unmount());
- console.log('✓ admin UI: capability-gated tablet, waypoint, watch, treatment, validation and lost-response recovery');
+ net.gameAdmin=true;await act(async()=>{view=TestRenderer.create(<Tablet g={g} close={()=>{}}/>);});assert(!label(view.toJSON()).includes('Админка'));
+ await act(async()=>view.unmount());
+ console.log('✓ admin panel absent from tablet; validation and lost-response recovery checked');
 })().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1);});

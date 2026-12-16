@@ -196,6 +196,42 @@ with tempfile.TemporaryDirectory(prefix='los-colab-two-links-') as folder, patch
             assert scope['_los_prod_admin']['api']('/admin/state')['ok'] and len(shown) == 3
             print('✓ redisplay and retry never restart the server')
 
+            # Upgrade only the UI of this already-running server. The download
+            # is a pinned, hashed copy; neither token nor database leaves it.
+            live_source = (ROOT / 'server/colab_admin_live.py').read_text(encoding='utf-8')
+            old_panel = scope['_los_prod_admin']
+            original_build = urllib.request.build_opener
+            downloads = []
+            class UIResponse(io.BytesIO):
+                pass
+            class UIProxy:
+                def __init__(self, real): self.real = real
+                def open(self, request, *args, **kwargs):
+                    url = request.full_url if hasattr(request, 'full_url') else str(request)
+                    prefix = 'https://raw.githubusercontent.com/Dimastwa0sopsi/los/8780f0e5420717e4259487d8183c5f40252b2410/server/'
+                    if url.startswith(prefix):
+                        name = url[len(prefix):]
+                        assert name in ('colab_admin.py', 'admin_lib.py')
+                        assert not request.get_header('X-admin-token')
+                        downloads.append(name)
+                        return UIResponse(subprocess.check_output(['git', 'show', '8780f0e5420717e4259487d8183c5f40252b2410:server/' + name], cwd=ROOT))
+                    return self.real.open(request, *args, **kwargs)
+            with patch.object(urllib.request, 'build_opener', side_effect=lambda *a, **kw: UIProxy(original_build(*a, **kw))):
+                exec(compile(live_source, 'live-panel-cell', 'exec'), scope)
+                live_panel = scope['_los_prod_admin']
+                assert downloads == ['colab_admin.py', 'admin_lib.py']
+                assert runtime.server.pid == pid and runtime.server.poll() is None
+                assert live_panel['api']('/admin/state')['ok']
+                for _title, index in live_panel['NAV_ORDER']:
+                    live_panel['show_section'](index)
+                    assert live_panel['section_view'].children[0] is live_panel['tabs'].children[index]
+                assert not live_panel['log_view'].value
+                scope['_los_prod_runtime'] = None
+                assert live_panel['_request'](runtime.local_url + '/admin/state', admin=True)[0] == 0
+                scope['_los_prod_runtime'] = runtime
+            scope['_los_prod_admin'] = old_panel
+            print('✓ updated UI opens without restarting Node; stale panel requests fail closed')
+
             # A server already running the published panel can receive the new
             # server-wide UI from cell 2, without changing its checkout or PID.
             # Use the real pinned panel, not the evolving working-tree panel.
