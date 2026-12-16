@@ -308,6 +308,7 @@ except Exception as e:
 PL, tabs, sels = g['PL'], g['tabs'], g['SELECTORS']
 t('панель показана после включения виджетов', g['_events'] == ['enable', 'display'] and g['_shown'][0][0] is g['admin_panel'])
 t('четыре раздела в нужном порядке', len(tabs.children) == 4 and [tabs.titles[i] for i in range(4)] == ['ИГРОКИ', 'ПРЕДМЕТЫ', 'ЛОГИ', 'АДМИН'])
+t('все разделы показаны прямо в выводе, а не внутри Tab', all(g['admin_panel'].children[2 + i * 2] is tabs.children[i] for i in range(4)))
 t('у каждого раздела отдельный список игроков', list(sels) == ['players', 'items', 'log', 'admin'] and len({id(s['select']) for s in sels.values()}) == 4)
 t('при запуске никто не выбран автоматически', not PL.selected and all(s['select'].value == '' for s in sels.values()))
 t('состояние сервера прочитано', len(PL.players) == 3 and 'v0.6.0' in g['status'].value)

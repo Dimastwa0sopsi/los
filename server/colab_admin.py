@@ -798,6 +798,13 @@ header = W.VBox([
           plain('⏹ Отключиться', disconnect)]),
     conn_view, status, msg, result,
 ])
-admin_panel = W.VBox([header, tabs])
+# Render the four sections directly in the notebook output. Some Colab
+# frontends show the header but fail to display the Tab's contents. Keep the
+# existing section widgets (and shared selection/callbacks) rather than
+# creating a second admin connection or a second set of controls.
+sections = []
+for index, (_key, title, _sub, _groups) in enumerate(TABS):
+    sections.extend([head('━━ ' + title + ' ━━'), tabs.children[index]])
+admin_panel = W.VBox([header, *sections])
 display(admin_panel)
-say('🖥', 'Панель открыта. Если виджеты не видны, включите менеджер виджетов Colab и запустите ячейку админки заново.')
+say('🖥', 'Панель открыта прямо под ячейкой. Прокрутите вниз до нужного раздела.')
