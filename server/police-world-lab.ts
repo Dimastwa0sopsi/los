@@ -9,7 +9,8 @@ import {clearPoliceSurfaceLab} from '../src/game/policeSurfaceLab';
 import {RIVER_CENTER_X,RIVER_AMPLITUDE,RIVER_PERIOD,RIVER_HALF_WIDTH} from '../src/game/worldgen';
 import {POLICE_WORLD_ALGORITHM as V1_ALGORITHM} from './police-world-v1-lab';
 import {POLICE_WORLD_ALGORITHM as V2_ALGORITHM} from './police-world-v2-lab';
-import {loadPoliceWorldSnapshotLab as loadV3, POLICE_WORLD_ALGORITHM as V3_ALGORITHM} from './police-world-v3-lab';
+import {POLICE_WORLD_ALGORITHM as V3_ALGORITHM} from './police-world-v3-lab';
+import {loadPoliceWorldSnapshotLab as loadV4, POLICE_WORLD_ALGORITHM as V4_ALGORITHM} from './police-world-v4-lab';
 
 /** Node-only isolated server-world experiment. No client can supply geometry,
  * vehicle dimensions or version. Not used by the live server. A fingerprint
@@ -18,7 +19,7 @@ import {loadPoliceWorldSnapshotLab as loadV3, POLICE_WORLD_ALGORITHM as V3_ALGOR
  * terrain, interiors, elevation changes or physical steering yet. */
 // Change this identifier whenever any pinned routing/collision algorithm changes.
 // The source-integrity test catches changes made without updating the manifest.
-export const POLICE_WORLD_ALGORITHM='police-routing-v4';
+export const POLICE_WORLD_ALGORITHM='police-routing-v5';
 const versionOf=(raw:string)=>'lab3-'+createHash('sha256').update(raw).digest('hex').slice(0,40);
 /** Generate a server-owned static snapshot. No client-supplied world data. */
 export function createPoliceWorldLab(){
@@ -36,9 +37,9 @@ export function createPoliceWorldLab(){
 export function loadPoliceWorldSnapshotLab(raw:string,expectedVersion:string){
  if(typeof raw!=='string'||raw.length>8_000_000||typeof expectedVersion!=='string'||!/^lab3-[a-f0-9]{40}$/.test(expectedVersion)||versionOf(raw)!==expectedVersion)throw Error('invalid snapshot');
  let d:any;try{d=JSON.parse(raw);}catch{throw Error('invalid snapshot');}
- // Old snapshots keep their original routing implementation and colliders,
- // including the former bus stops. V3 delegates older versions in turn.
- if(d?.algorithm===V1_ALGORITHM||d?.algorithm===V2_ALGORITHM||d?.algorithm===V3_ALGORITHM)return loadV3(raw,expectedVersion);
+ // Old snapshots keep their original routing implementations and colliders;
+ // v4 delegates earlier versions in turn. New beach layout uses v5 only.
+ if(d?.algorithm===V1_ALGORITHM||d?.algorithm===V2_ALGORITHM||d?.algorithm===V3_ALGORITHM||d?.algorithm===V4_ALGORITHM)return loadV4(raw,expectedVersion);
  const bounded=(n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=100000;
  const arr=(v:unknown,max:number)=>Array.isArray(v)&&v.length<=max;
  if(!d||d.schema!==3||d.algorithm!==POLICE_WORLD_ALGORITHM||JSON.stringify(d)!==raw||!arr(d.nodes,20000)||!arr(d.edges,30000)||!arr(d.adj,20000)||d.adj.length!==d.nodes.length||!arr(d.colliders,50000)||!arr(d.stations,5000)||!d.surface||d.surface.guard!=='envelope-v1'||JSON.stringify(d.surface.river)!==JSON.stringify([RIVER_CENTER_X,RIVER_AMPLITUDE,RIVER_PERIOD,RIVER_HALF_WIDTH])||!arr(d.surface.pools,5000)||!arr(d.surface.bridges,5000))throw Error('invalid snapshot');

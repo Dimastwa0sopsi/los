@@ -15,7 +15,7 @@ try {
   let editors = 0, questRemovals = 0;
   const g = Object.create(Game.prototype) as any;
   Object.assign(g, { disposed: false, online: false, onlineRequired: false, offlineWalk: false, economyLabPaused: false,
-    bankSync: false, onlineExitPending: false, state: solo, interior: null, vehicles: [], net: null, panel: null,
+    bankSync: false, onlineExitPending: false, state: solo, interior: null, vehicles: [], scooterCharges: new Map(), net: null, panel: null,
     px: 0, pz: 0, pa: 0, playerWorldPos: () => ({ x: 0, z: 0, a: 0 }),
     sound: { coin() {}, error() {}, tick() {}, door() {}, ensure() {} }, toast() {}, cb: { onIntroEnd() {} },
     openPanel() {}, openEditor() { editors++; }, removeQuestPeds() { questRemovals++; } });

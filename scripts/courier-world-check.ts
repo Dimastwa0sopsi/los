@@ -61,11 +61,13 @@ const ground=cells(hall,hall.spawn,0),lift=hall.doorSpots.lift0,upper=hall.doorS
 assert(lift && upper);
 const liftPoint=probe(ground,0,p=>p.text.includes('Лифт на второй этаж'));assert(liftPoint,'elevator reachable from hall entrance');
 game.findPrompt().act();assert.equal(game.py,3,'the real elevator action reaches the second floor');
-const upstairs=cells(hall,upper,3);
-for(let unit=0;unit<4;unit++){
+const upstairs=cells(hall,upper,3), third=hall.doorSpots.lift2;
+assert(third && third.y===6,'third-floor lift spot exists');
+const thirdFloor=cells(hall,third,6);
+for(let unit=0;unit<6;unit++){
   const order={id:'test',from:0,to:home.id,unit,pay:100,stage:'drop' as const};
   s.courier!.orders=[order];s.courier!.selected=order.id;
-  const floor=unit<2?0:3,point=probe(floor?upstairs:ground,floor,p=>p.hold && p.text.includes(`квартира ${unit+1}`));
+  const floor=unit<2?0:unit<4?3:6,point=probe(floor===0?ground:floor===3?upstairs:thirdFloor,floor,p=>p.hold && p.text.includes(`квартира ${unit+1}`));
   assert(point,`apartment ${unit+1} has a reachable, correctly prioritised delivery prompt`);
 }
 hall.dispose();
@@ -76,4 +78,4 @@ for(let i=0;i<200;i++){
   assert(o.unit>=0&&o.unit<4 && o.pay>0&&o.pay<=10000);
 }
 console.log(`✓ ${relevant.length} route buildings keep stable IDs; office and all four shop cashiers have reachable prompts`);
-console.log('✓ all four apartment doors are reachable on their actual floors, including the working elevator');
+console.log('✓ all six apartment doors are reachable on their actual floors, including the working elevator');

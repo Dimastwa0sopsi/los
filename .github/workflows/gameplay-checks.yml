@@ -89,6 +89,8 @@ jobs:
       - run: npm run check:apartment-door
       - run: npm run check:cityhall
       - run: npm run check:beach
+      - run: npm run check:city-foodboxes
+      - run: npm run check:beach-parking
       - run: npm run check:beach-turn-browser
       - run: npm run check:beach-sports-browser
       - run: npm run check:beach-dynamic
@@ -97,6 +99,8 @@ jobs:
       - run: npm run check:beach-multiplayer-browser
       - run: npm run check:world
       - run: npm run check:mesh
+      - run: npm run check:comfort-town
+      - run: npm run check:residential-browser
       - run: npm run check:roof-signs
       - run: npm run check:police-server-world-lab
       - run: npm run check:police-world-archive-lab
@@ -124,7 +128,40 @@ jobs:
       - run: npm run check:scooter-update
       - run: npm run check:scooter-battery
       - run: npm run check:beach-clothes
+      - run: npm run check:visual-detail
       - run: npm run check:vehicle-side-text-server
+
+  swimwear-render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:character-appearance
+      - run: npm run check:character-visual-browser
+      - run: npm run check:character-world-browser
+      - run: npm run check:swimwear-browser
+      - run: npm run check:scene-polish-browser
+
+  identity-and-game-admin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # test the actual released 0.6.50 client and server
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:nickname
+      - run: npm run check:nickname-compat
+      - run: npm run check:game-admin
 
   colab-node20:
     runs-on: ubuntu-latest

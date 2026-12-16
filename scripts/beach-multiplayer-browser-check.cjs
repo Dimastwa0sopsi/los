@@ -9,6 +9,7 @@ const {createServer:netServer}=require('node:net');
 const {tmpdir}=require('node:os');
 const path=require('node:path');
 const {chromium}=require('playwright-core');
+const Database=require('better-sqlite3');
 const chrome=[process.env.CHROME_BIN,'/usr/bin/chromium','/usr/bin/chromium-browser','/usr/bin/google-chrome','/tmp/chromium'].find(p=>p&&fs.existsSync(p));
 if(!chrome)throw Error('Chromium is required: set CHROME_BIN');
 const unusedPort=()=>new Promise((resolve,reject)=>{const s=netServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const port=s.address().port;s.close(()=>resolve(port));});});
@@ -55,11 +56,49 @@ const unusedPort=()=>new Promise((resolve,reject)=>{const s=netServer();s.once('
       page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
       await page.goto(origin+`/scripts/world-visual-browser/?fixtureSeed=${i===0?101:202}`,{waitUntil:'domcontentloaded'});
       await page.waitForFunction(()=>!!window.worldFixture,null,{timeout:120000});
-      await page.evaluate(([url,nick])=>window.worldFixture.beachConnect(url,nick),[socket,i===0?'BrowserBeachA':'BrowserBeachB']);
+      await page.evaluate(([url,nick,gender])=>window.worldFixture.beachConnect(url,nick,gender),[socket,i===0?'BrowserBeachA':'BrowserBeachB',i===0?'f':'m']);
       await page.waitForFunction(()=>window.worldFixture.beachOnlineStatus().ready,{timeout:30000});
     }
     const [a,b]=pages;
-    await Promise.all(pages.map(p=>p.waitForFunction(()=>window.worldFixture.beachOnlineStatus().players===1,{timeout:15000})));
+    await Promise.all(pages.map(p=>p.waitForFunction(()=>window.worldFixture.beachOnlineStatus().players===1,null,{timeout:15000})));
+    // A custom hairstyle, eyes and accessory are sent by the real Game, not a
+    // hand-made packet. The booth must preserve them over the network/save.
+    const appearance=await a.evaluate(()=>window.worldFixture.setOnlineAppearanceForTest());
+    // A female player uses the real booth. The other real Game receives its
+    // appearance over WebSocket, renders it, and sees it restored after a
+    // saved online exit/login. Movement and timing are staged by the fixture.
+    const owner=await a.evaluate(()=>window.worldFixture.swimwearOnlineBooth());
+    assert.equal(owner.look.gender,'f');assert.equal(owner.look.top,'swim');assert.equal(owner.look.bottom,'swim');assert(owner.hasStoredOutfit);
+    const guestId=(await b.evaluate(()=>window.worldFixture.beachOnlineStatus())).id;
+    // Inspect the network model in open sand; a camera behind the booth would
+    // otherwise be looking through its opaque rear wall.
+    await a.evaluate(pos=>window.worldFixture.beachDynamicPlace(pos),{x:-210,z:480});
+    await b.evaluate(pos=>window.worldFixture.beachDynamicPlace(pos),{x:-206,z:476});
+    await b.waitForFunction(id=>{const s=window.worldFixture.swimwearOnlineStatus(id);return s?.remote?.packet && s.remote.visible && Math.abs(s.remote.x+210)<1 && Math.abs(s.remote.z-480)<1 && s.remote.look.gender==='f' && s.remote.look.top==='swim' && s.remote.look.bottom==='swim';},owner.id,{timeout:30000,polling:250});
+    const swimsuit=await b.evaluate(id=>window.worldFixture.swimwearRemoteView(id),owner.id);
+    for(const key of ['hair','hairColor','eyes','acc'])
+      assert.equal(swimsuit.look[key],appearance[key],`remote appearance ${key} differs from the owner`);
+    fs.mkdirSync('.check/swimwear-visual',{recursive:true});await b.screenshot({path:'.check/swimwear-visual/network.png'});
+    assert(swimsuit.top.visiblePixels>100 && swimsuit.bottom.visiblePixels>100,`remote swimsuit is not visibly rendered: ${JSON.stringify(swimsuit)}`);
+    assert(swimsuit.hairPixels>20 && swimsuit.facePixels>3 && swimsuit.accessoryPixels>5,`remote face, hair or ears are not visible: ${JSON.stringify(swimsuit)}`);
+    await b.evaluate(()=>window.worldFixture.swimwearEndView());
+    await a.waitForFunction(id=>window.worldFixture.swimwearOnlineStatus(id)?.saved,guestId,{timeout:30000,polling:250});
+    const database=new Database(path.join(dir,'game.db'),{readonly:true});
+    const stored=database.prepare('SELECT state_json FROM accounts WHERE login_key=?').get('browserbeacha');database.close();
+    const saved=JSON.parse(stored.state_json);assert.deepEqual(saved.look,owner.look);assert(saved.beachOutfit);
+    for(const key of ['top','topColor','bottom','bottomColor','shoes']) assert.equal(saved.beachOutfit[key],owner.originalLook[key],`original ${key} must be saved`);
+    assert.equal((await a.evaluate(()=>window.worldFixture.swimwearOnlineLeave())).online,false);
+    await a.evaluate(url=>window.worldFixture.beachConnect(url,'BrowserBeachA','f','login'),socket);
+    await a.waitForFunction(()=>window.worldFixture.beachOnlineStatus().ready,null,{timeout:30000});
+    const reloaded=await a.evaluate(id=>window.worldFixture.swimwearOnlineStatus(id),guestId);
+    // The normal save migration adds mask:false when the optional field was absent.
+    const normalizedLook=look=>({...look,mask:!!look.mask});
+    assert.deepEqual(normalizedLook(reloaded.look),normalizedLook(owner.look));assert(reloaded.hasStoredOutfit);
+    const restored=await a.evaluate(()=>window.worldFixture.swimwearOnlineBooth());
+    assert.deepEqual(normalizedLook(restored.look),normalizedLook(owner.originalLook),'the booth must restore the full original appearance');assert(!restored.hasStoredOutfit);
+    await b.waitForFunction(id=>{const s=window.worldFixture.swimwearOnlineStatus(id);return s?.remote?.packet && s.remote.look.top!=='swim' && s.remote.look.bottom!=='swim';},owner.id,{timeout:30000,polling:250});
+    await Promise.all(pages.map(p=>p.waitForFunction(()=>window.worldFixture.beachOnlineStatus().players===1,null,{timeout:15000})));
+    console.log('✓ два Game/WebGL: женский купальник виден другому игроку; онлайн-сохранение, повторный вход и возврат одежды');
     // Broadcast each position, then consume the other player's state.
     await a.evaluate(()=>window.worldFixture.beachOnlinePulse(true,2));
     await b.evaluate(()=>window.worldFixture.beachOnlinePulse(true,2));

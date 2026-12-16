@@ -30,12 +30,15 @@ function createAccountStore(db) {
 
   const rowFor = login => get.get(normalizeLogin(login));
   const snapshot = row => ({ login: row.display_name, state: row.state_json ? JSON.parse(row.state_json) : null, revision: row.revision, saveId: row.save_id });
-  async function register(login, password, backup = '') {
+  async function register(login, password, backup = '', mayCreate = () => true) {
     const key = normalizeLogin(login), display = typeof login === 'string' ? login.normalize('NFKC').trim() : '';
     if (!validLogin(key) || !validLogin(display) || !auth.validPassword(password) || (backup !== '' && !auth.validPassword(backup))) return { ok: false, error: 'invalid' };
     if (get.get(key)) return { ok: false, error: 'exists' };
     const hash = await auth.hashPassword(password);
     const backupHash = backup ? await auth.hashPassword(backup) : null;
+    // A nickname may have been claimed while scrypt yielded to the event loop.
+    // The final check and insert are synchronous on the same DB connection.
+    if (!mayCreate()) return {ok:false,error:'exists'};
     try { create.run(key, display, hash, backupHash); } catch (e) { if (get.get(key)) return { ok: false, error: 'exists' }; throw e; }
     return { ok: true, ...snapshot(get.get(key)) };
   }
@@ -56,7 +59,12 @@ function createAccountStore(db) {
     const primary = await auth.verifyPassword(password, row.password_hash);
     const backup = row.backup_hash ? await auth.verifyPassword(password, row.backup_hash) : false;
     if (!primary && !backup) return { ok: false, error: 'credentials' };
-    return { ok: true, ...snapshot(row) };
+    // Password work is asynchronous. A reset may have completed while scrypt
+    // was running, so do not admit a session authenticated with the old hash.
+    const current = get.get(row.login_key);
+    if (!current || current.password_hash !== row.password_hash || current.backup_hash !== row.backup_hash)
+      return { ok: false, error: 'credentials' };
+    return { ok: true, ...snapshot(current) };
   }
   // Только оператор поддержки после проверки владельца может вызвать этот метод.
   function issueReset(name, now = Date.now()) {

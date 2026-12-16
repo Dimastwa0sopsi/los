@@ -9,6 +9,7 @@ import { HomeTv } from './homeTv';
 import { mat } from './textures';
 import { memeIndex, memeSeed } from './memePictures';
 import { cityHallMap } from './cityHallMap';
+import { addSlotMachine } from './slotMachineModel';
 import type { WorldLayout } from './worldgen';
 
 export interface Interact { x: number; z: number; r: number; label: string; action: string; y?: number }
@@ -33,7 +34,7 @@ export interface Interior {
 export type EntrStyle = 'glass' | 'wood' | 'metal';
 export const MALL_SHOP_KINDS = ['clothes','mallfood','pharmacy','barber','shop24','gunshop','supermarket','fishshop','clothes','cafe'] as const;
 export type InteriorKind = 'shop24' | 'supermarket' | 'cafe' | 'pharmacy' | 'gunshop' | 'clothes' | 'barber' | 'police' | 'hospital' | 'cityhall' | 'bank' | 'auction' | 'fishshop' |
-  'dealer' | 'service' | 'mall' | 'hall' | 'apt_eco' | 'apt_mid' | 'apt_lux' | 'house_city' | 'house_village' | 'vshop' | 'vpharmacy' | 'vguntruck' | 'vadmin' | 'checkpoint' | 'fire' | 'gas' | 'mallfood' | 'basement' | 'banya' | 'truckoffice' | 'office' | 'scootershop' | 'greenhouse' | 'bar' | 'ozgim' | 'mine' | 'casino';
+  'dealer' | 'service' | 'mall' | 'hall' | 'apt_eco' | 'apt_mid' | 'apt_lux' | 'house_city' | 'house_village' | 'vshop' | 'vpharmacy' | 'vguntruck' | 'vadmin' | 'checkpoint' | 'fire' | 'gas' | 'mallfood' | 'basement' | 'banya' | 'truckoffice' | 'office' | 'scootershop' | 'greenhouse' | 'bar' | 'mine' | 'casino';
 
 export const WALLS = {
   white: 'c:#f1efe9', beige: 'c:#e8dcc4', mint: 'c:#d1e7dd', grey: 'c:#d4d4d8', blue: 'c:#c7d2fe', wood: 'c:#b08060', dark: 'c:#3f3f46',
@@ -430,7 +431,7 @@ export class IB {
   }
 }
 
-export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?: boolean[]; units?: number; name?: string; layout?: WorldLayout } = {}): Interior {
+export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?: boolean[]; units?: number; name?: string; layout?: WorldLayout; luxuryHall?: boolean } = {}): Interior {
   const ib = new IB();
   ib.memePictureIndex = memeIndex(memeSeed(kind + ':' + (opts.seed ?? 0)));
   ib.residential = ['apt_eco', 'apt_mid', 'apt_lux', 'house_city', 'house_village'].includes(kind);
@@ -1155,41 +1156,6 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.npc(-0.4, -4.2, Math.PI, 'guest'); ib.npc(3.6, -4.2, Math.PI, 'guest');
       break;
     }
-    case 'ozgim': {
-      // маркетплейс OZGIM: шоурум-склад, стойка выдачи заказов и примерочные
-      S(17, 13, 4.0); ib.room(W, D, H, 'tex:floortile', WALLS.blue);
-      // брендированная стена и вывеска
-      ib.f('c:#0ea5e9', 0, 0, -D / 2 + 0.06, W - 0.4, 2.2, 0.08, false);
-      ib.plane('sign:OZGIM · МАРКЕТПЛЕЙС|#ffffff', 0, 3.0, -D / 2 + 0.2, 5.4, 0.7, 0);
-      // стеллажи с посылками-заказами по периметру
-      for (const [sx, sz, r] of [[-6.6, -3.6, 0], [-3.2, -3.6, 0], [3.2, -3.6, 0], [6.6, -3.6, 0]] as const) {
-        ib.shelf(sx, sz, 2.4, r, 4);
-        ib.col(sx - 1.2, sz - 0.4, sx + 1.2, sz + 0.4, 0, 1.8);
-      }
-      // стойка выдачи и продажи
-      ib.f('c:#0f172a', -4.6, 0, 3.4, 4.2, 1.0, 1.0, true);
-      ib.f('c:#e2e8f0', -4.6, 1.0, 3.4, 4.4, 0.08, 1.15, false);
-      ib.act(-4.6, 2.4, 2.0, 'OZGIM: приём и выдача заказов', 'ozgim');
-      ib.npc(-4.6, 2.6, 0, 'clerk');
-      // примерочные и зеркало
-      for (let i = 0; i < 2; i++) {
-        const x = 3.0 + i * 2.2;
-        ib.f('c:#0ea5e9', x, 0, 2.6, 0.08, 2.3, 1.7, false);
-        ib.f('c:#0ea5e9', x, 0, 3.4, 1.8, 2.3, 0.08, false);
-        ib.curtain(x + 0.85, 2.7, x + 0.85, 4.6, 2.1);
-        ib.plane('glass:0.4', x + 0.85, 1.5, 4.55, 1.4, 2.0, Math.PI);
-      }
-      ib.act(3.0, 4.9, 1.6, 'Примерочная OZGIM — примерить и надеть', 'ozgimwear');
-      ib.act(5.2, 4.9, 1.6, 'Примерочная OZGIM №2', 'ozgimwear');
-      // рейл с вешалками и манекены
-      ib.f('chrome', -7.2, 1.5, 5.2, 0.06, 0.06, 3.0, false);
-      for (let i = 0; i < 12; i++) ib.f('c:' + GOODS[i % GOODS.length], -7.2, 0.7, 3.9 + i * 0.24, 0.5, 0.8, 0.06, false);
-      for (const [mx2, mz2] of [[7.0, -0.6], [7.0, 1.2]] as const) { ib.cyl('c:#a8a29e', mx2, 0, mz2, 0.24, 0.6); ib.f('c:#0ea5e9', mx2, 0.6, mz2, 0.5, 0.7, 0.36, false); }
-      ib.col(-7.2, 3.6, -6.9, 6.8, 0, 1.8);
-      ib.plant(-7.4, -5.4); ib.plant(7.4, 5.4);
-      ib.light(-3, H - 0.3, 0, 1.3, 0xe0f2fe, 17); ib.light(3, H - 0.3, 1, 1.3, 0xe0f2fe, 17);
-      break;
-    }
     case 'greenhouse': {
       S(10, 8, 3.0);
       ib.room(W, D, H, 'tex:concrete', 'c:#dfe7e2', 'Выйти во двор');
@@ -1371,72 +1337,100 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       ib.light(-12, H - 0.5, 0, 1.6, 0xffffff, 26); ib.light(12, H - 0.5, 0, 1.6, 0xffffff, 26); ib.light(0, H - 0.5, 8, 1.4, 0xffffff, 22); ib.light(0, H - 0.5, -8, 1.4, 0xffffff, 22);
       break;
     }
-    // ---------------- ПОДЪЕЗД (2 этажа, 4 квартиры) ----------------
+    // ---------------- ПОДЪЕЗД (3 этажа, 6 квартир) ----------------
     case 'hall': {
-      S(10, 14, 6.6); ib.room(W, D, H, 'tex:floortile', WALLS.mint, 'Выйти из подъезда');
-      // ---- тамбур у входа: коврик, табличка дома, домофон ----
-      ib.f('c:#3f3f46', 0, 0, D / 2 - 1.1, 2.6, 0.03, 1.2, false);
-      ib.plane('sign:ПОДЪЕЗД 1 · ЛОС-ГОРОД|#166534', 0, 2.35, D / 2 - 0.14, 2.2, 0.42, Math.PI);
-      ib.f('c:#1f2937', -W / 2 + 0.16, 1.35, D / 2 - 0.9, 0.12, 0.34, 0.22, false);
-      // ---- почтовые ящики у входа ----
-      for (let i = 0; i < 8; i++) for (let r = 0; r < 2; r++) {
-        ib.f('c:#1e3a8a', -W / 2 + 0.2, 1.05 + r * 0.32, 3.6 + i * 0.3, 0.14, 0.28, 0.26, false);
-        ib.f('chrome', -W / 2 + 0.28, 1.11 + r * 0.32, 3.6 + i * 0.3, 0.02, 0.04, 0.14, false);
+      const luxury=!!opts.luxuryHall, stone=luxury?'c:#d6d0c5':'c:#a8a29e', rail=luxury?'c:#b4aaa0':'c:#78350f';
+      S(9.6, 13.6, 9.6); ib.room(W, D, H, luxury?'tex:luxhallfloor':'tex:floortile', luxury ? WALLS.white : WALLS.mint, 'Выйти из подъезда');
+      // Clean entrance with a compact mailbox bank; no floor clutter.
+      ib.f('c:#44403c', 0, .005, D / 2 - 1.1, 1.8, .02, .9, false);
+      for (let i=0;i<6;i++) {
+        const col=i%3, row=Math.floor(i/3);
+        ib.f(opts.luxuryHall?stone:'c:#94a3b8', -W/2+.13, 1.05+row*.32, 3.9+col*.33, .08,.28,.29,false);
       }
+      // Keep the shared notice feature without restoring the old clutter:
+      // a thin, reachable panel sits flush against the entrance wall.
+      ib.f('c:#78716c', -W/2+.065, 1.25, 2.2, .05, .85, 1.0, false);
+      for(const z of [1.95,2.23,2.49]) ib.f('c:#f5f5f4',-W/2+.1,1.37,z,.015,.50,.22,false);
+      ib.act(-W/2+1.0,2.2,1.1,'Доска объявлений','notice_board');
       // ---- 1 этаж: две квартиры на западной стене ----
       const door1 = [[-W / 2 + 0.12, -0.5, Math.PI / 2, 0], [-W / 2 + 0.12, -3.0, Math.PI / 2, 0],
       // ---- 2 этаж: две квартиры на северной стене (площадка y = 3.0) ----
-        [-2.2, -D / 2 + 0.12, 0, 3.0], [1.4, -D / 2 + 0.12, 0, 3.0]] as const;
+        [-2.2, -D / 2 + 0.12, 0, 3.0], [1.4, -D / 2 + 0.12, 0, 3.0],
+      // IDs 0–3 stay on the same floors for existing property saves.
+        [-2.5, D / 2 - 0.12, Math.PI, 6.0], [.4, D / 2 - 0.12, Math.PI, 6.0]] as const;
       door1.forEach(([x, z, ry, y], u) => {
-        const owned = opts.owned?.[u];
-        ib.f(owned ? 'c:#166534' : 'c:#7c2d12', x, y, z, ry ? 0.08 : 1.05, 2.1, ry ? 1.05 : 0.08, false);
-        ib.f('chrome', x + (ry ? 0.06 : 0.38), y + 1.0, z + (ry ? 0.38 : 0.06), 0.05, 0.05, 0.05, false);
-        ib.plane(`sign:${u + 1}|#334155`, x + (ry ? 0.05 : 0), y + 2.24, z + (ry ? 0 : 0.05), 0.34, 0.24, ry ? Math.PI / 2 : 0);
-        // коврик и наличник
-        ib.f('c:#57534e', x + (ry ? 0.6 : 0), y, z + (ry ? 0 : 0.6), ry ? 1.0 : 1.25, 0.03, ry ? 1.25 : 1.0, false);
-        ib.f('c:#e7e5e4', x + (ry ? 0.03 : 0), y + 2.15, z + (ry ? 0 : 0.03), ry ? 0.12 : 1.3, 0.1, ry ? 1.3 : 0.12, false);
-        const ax = x + (ry ? 0.95 : 0), az = z + (ry ? 0 : 0.95);
+        const owned = opts.owned?.[u], side=ry===Math.PI/2, nx=Math.sin(ry), nz=Math.cos(ry);
+        ib.f(owned ? 'c:#166534' : luxury ? 'c:#57534e' : 'c:#7c2d12', x, y, z, side ? 0.08 : 1.05, 2.1, side ? 1.05 : 0.08, false);
+        ib.f('chrome', x + (side ? .06 : .38), y + 1.0, z + (side ? .38 : nz*.06), .05, .05, .05, false);
+        ib.plane(`sign:${u + 1}|#334155`, x + nx*.05, y + 2.24, z + nz*.05, .34, .24, ry);
+        ib.f('c:#57534e', x + nx*.6, y, z + nz*.6, side ? 1.0 : 1.25, .03, side ? 1.25 : 1.0, false);
+        ib.f('c:#e7e5e4', x + nx*.03, y + 2.15, z + nz*.03, side ? .12 : 1.3, .1, side ? 1.3 : .12, false);
+        const ax = x + nx*.95, az = z + nz*.95;
         ib.act(ax, az, 1.25, `Квартира ${u + 1}`, 'apt:' + u, y);
-        ib.doorSpots['apt' + u] = { x: ib.ox + ax, z: ib.oz + az, a: ry ? Math.PI / 2 : 0, y };
+        ib.doorSpots['apt' + u] = { x: ib.ox + ax, z: ib.oz + az, a: ry, y };
       });
       // ---- лестница: 12 ступеней от входа к площадке второго этажа ----
-      const steps = 12, rise = 3.0 / steps, depth = 0.60, x0st = 2.9;
+      const steps = 12, rise = 3.0 / steps, depth = 0.60, x0st = 3.35;
       for (let st = 0; st < steps; st++) {
         const z = 5.1 - st * depth;
-        ib.f('c:#a8a29e', x0st, 0, z, 2.6, rise * (st + 1), depth, true);
-        ib.f('c:#78716c', x0st, rise * (st + 1) - 0.02, z + depth / 2 - 0.03, 2.6, 0.04, 0.06, false);
+        ib.f(stone, x0st, 0, z, 2.9, rise * (st + 1), depth, true);
+        ib.f('c:#78716c', x0st, rise * (st + 1) - 0.02, z + depth / 2 - 0.03, 2.9, 0.04, 0.06, false);
       }
       // The handrail follows the incline and joins the top of its posts.
       const railDz=(steps-1)*depth, railDy=(steps-1)*rise;
-      ib.b.add('c:#78350f', T.box, M(ib.ox+4.15, 0.25+0.95+railDy/2, ib.oz+5.1-railDz/2, 0, 0.08, 0.08, Math.hypot(railDz,railDy), Math.atan2(railDy,railDz)));
-      for (let st = 0; st < steps; st++) ib.f('c:#44403c', 4.15, rise * (st + 1), 5.1 - st * depth, 0.05, 0.95, 0.05, false);
+      ib.b.add(rail, T.box, M(ib.ox+1.94, 0.25+0.95+railDy/2, ib.oz+5.1-railDz/2, 0, 0.08, 0.08, Math.hypot(railDz,railDy), Math.atan2(railDy,railDz)));
+      for (let st = 0; st < steps; st++) ib.f('c:#44403c', 1.94, rise * (st + 1), 5.1 - st * depth, 0.05, 0.95, 0.05, false);
       // ---- площадка второго этажа ----
-      ib.f('c:#a8a29e', 0, 2.85, -4.1, 9.6, 0.15, 5.8, false);
-      ib.col(-4.8, -7.0, 4.8, -1.2, 2.85, 3.0);
+      ib.f(stone, 0, 2.85, -4.0, 9.6, 0.15, 5.6, false);
+      ib.col(-4.8, -6.8, 4.8, -1.2, 2.85, 3.0);
       // The landing ends at z=-1.2. Put the guard at that edge, not 1.35 m
       // inside the landing where it left an unprotected strip of floor.
-      ib.f('c:#78350f', -1.6, 3.92, -1.24, 6.2, 0.08, 0.08, false);
-      ib.col(-4.7, -1.31, 1.5, -1.17, 3.0, 4.0);
-      for (let x = -4.6; x <= 1.4; x += 1.2) ib.f('c:#44403c', x, 3.0, -1.24, 0.05, 0.95, 0.05, false);
+      ib.f(rail, 0, 3.92, -1.24, 3.0, 0.08, 0.08, false);
+      ib.col(-1.5, -1.31, 1.5, -1.17, 3.0, 4.0);
+      for (let x = -1.4; x <= 1.4; x += 1.2) ib.f('c:#44403c', x, 3.0, -1.24, 0.05, 0.95, 0.05, false);
+      // Second flight returns towards the entrance side and reaches a third
+      // landing. Each step has a real collider; the rail leaves a stair gap.
+      for (let st = 0; st < steps; st++) {
+        const z = -1.5 + st * depth;
+        ib.f(stone, -3.35, 3, z, 2.9, rise * (st + 1), depth, true);
+        ib.f('c:#78716c', -3.35, 3 + rise * (st + 1) - .02, z - depth / 2 + .03, 2.9, .04, .06, false);
+        ib.f('c:#44403c', -1.94, 3 + rise * (st + 1), z, .05, .95, .05, false);
+      }
+      ib.b.add(rail, T.box, M(ib.ox-1.94, 3+.25+.95+railDy/2, ib.oz-1.5+railDz/2, 0, .08, .08, Math.hypot(railDz,railDy), -Math.atan2(railDy,railDz)));
+      // Cut out the staircase opening so the underside of the landing does
+      // not hit the player's head while climbing.
+      ib.f(stone, 1.65, 5.85, 4.0, 6.3, .15, 5.6, false);
+      ib.col(-1.5, 1.2, 4.8, 6.8, 5.85, 6);
+      ib.f(stone, -3.15, 5.85, 5.8, 3.3, .15, 2.0, false);
+      ib.col(-4.8, 4.8, -1.5, 6.8, 5.85, 6);
+      ib.f(rail, -1.5, 6.92, 3, .08, .08, 3.6, false);
+      ib.col(-1.57, 1.2, -1.43, 4.8, 6, 7);
+      // Side walkway connects the third landing to the lift at the back.
+      ib.f(stone, 3.2, 5.85, -2.8, 3.2, .15, 8.0, false);
+      ib.col(1.6, -6.8, 4.8, 1.2, 5.85, 6);
+      ib.f(rail, .05, 6.92, 1.24, 3.1, .08, .08, false);
+      ib.col(-1.5, 1.17, 1.6, 1.31, 6, 7);
+      for(let x=-1.4;x<=1.4;x+=1.2) ib.f('c:#44403c', x, 6, 1.24, .05, .95, .05, false);
+      ib.f(rail, 1.64, 6.92, -2.9, .08, .08, 8.2, false);
+      ib.col(1.57, -6.8, 1.71, 1.2, 6, 7);
       // ---- лифт: шахта с дверями на каждом этаже ----
-      for (const y of [0, 3.0]) {
+      for (const y of [0, 3.0, 6.0]) {
         ib.f('c:#94a3b8', W / 2 - 0.16, y, -4.6, 0.12, 2.2, 2.2, false);
         ib.f('c:#334155', W / 2 - 0.2, y, -4.6, 0.06, 2.0, 1.0, false);
         ib.f('chrome', W / 2 - 0.1, y + 1.0, -4.0, 0.1, 0.12, 0.06, false);
         ib.plane('sign:ЛИФТ|#0f172a', W / 2 - 0.22, y + 2.35, -4.6, 0.9, 0.22, -Math.PI / 2);
-        ib.act(W / 2 - 1.2, -4.6, 1.2, y === 0 ? 'Лифт на второй этаж' : 'Лифт на первый этаж', 'lift', y);
-        ib.doorSpots[y === 0 ? 'lift0' : 'lift1'] = { x: ib.ox + W / 2 - 1.2, z: ib.oz - 4.6, a: -Math.PI / 2, y };
+        ib.act(W / 2 - 1.2, -4.6, 1.2, y === 0 ? 'Лифт на второй этаж' : y === 3 ? 'Лифт на третий этаж' : 'Лифт на первый этаж', 'lift', y);
+        ib.doorSpots['lift' + Math.round(y / 3)] = { x: ib.ox + W / 2 - 1.2, z: ib.oz - 4.6, a: -Math.PI / 2, y };
       }
-      // ---- указатели этажей и свет ----
-      ib.plane('sign:1 ЭТАЖ|#334155', -3.9, 2.55, D / 2 - 0.15, 1.5, 0.34, Math.PI);
-      ib.plane('sign:2 ЭТАЖ|#334155', -3.9, 5.7, D / 2 - 0.15, 1.5, 0.34, Math.PI);
-      ib.light(0, 2.75, 3.4, 1.1, 0xfff3d6, 11);
-      ib.light(-2.0, 2.75, -3.4, 1.0, 0xfff3d6, 10);
-      ib.light(-1.4, 6.1, -4.4, 1.2, 0xfff3d6, 12);
-      ib.light(2.6, 6.1, 0.6, 1.0, 0xfff3d6, 11);
-      // Свободный подъезд: убраны скамья и бытовые предметы у входа.
-      ib.f('c:#166534', W / 2 - 0.22, 1.35, 2.6, 0.06, 1.0, 1.8, false);
-      ib.plant(-4.4, -5.9); ib.plant(3.4, -6.2);
+      // Fixtures are attached to the underside of actual slabs or the roof.
+      ib.light(0, 2.55, -4.2, 3.0, 0xfff3df, 11, true);
+      ib.light(0, 5.55, 3.3, 3.0, 0xfff3df, 11, true);
+      ib.light(-2.7, 9.36, 5.6, 3.0, 0xfff3df, 12, true);
+      ib.light(3.0, 9.36, -3.2, 3.0, 0xfff3df, 12, true);
+      if (opts.luxuryHall) {
+        // Restrained contrasting trim rather than extra furniture in the way.
+        ib.f('c:#b6a78c', W/2-.12, .3, 1.2, .03, .06, 5.0, false);
+      }
       break;
     }
     // ---------------- ЖИЛЬЁ: прихожая, спальня, кухня-гостиная и санузел ----------------
@@ -1633,11 +1627,13 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       for (let i=0;i<12;i++) { const a=i*Math.PI/6; ib.cyl(i%2?'c:#111827':'c:#dc2626',6+Math.cos(a)*.82,1.04,-2.5+Math.sin(a)*.82,.15,.04); }
       ib.cyl('c:#16a34a',6,1.05,-2.5,.22,.05);
       ib.act(6, -.1, 2, '🎡 Рулетка', 'roulette');
-      // стойки игровых автоматов вдоль стен
+      // Detailed machines use the same cabinet as the outdoor terminals;
+      // their screens face into the room rather than through the wall.
       for (const sx of [-W / 2 + 1.6, W / 2 - 1.6]) for (let z = -D / 2 + 3; z <= D / 2 - 5; z += 3.2) {
-        const west = sx < 0;
-        ib.f('c:#1f2937', sx, 0, z, 1.1, 2.0, 0.8, true);
-        ib.f('glow:' + ['#facc15', '#f472b6', '#22d3ee', '#a855f7'][Math.abs(Math.round(z)) % 4], sx + (west ? -0.3 : 0.3), 1.3, z, 0.1, 0.9, 0.6, false);
+        const accent=['#facc15','#f472b6','#22d3ee','#a855f7'][Math.abs(Math.round(z))%4];
+        addSlotMachine(ib.b,ib.ox+sx,ib.oz+z,sx<0?Math.PI/2:-Math.PI/2,accent);
+        ib.col(sx-.40,z-.48,sx+.40,z+.48,0,2.2);
+        ib.act(sx+(sx<0?.9:-.9),z,1.1,'🎰 Игровой автомат','casino_slot');
       }
       // касса обмена фишек и барная стойка у юго-западного угла
       ib.counter(-7.4, D / 2 - 2.6, 4.6, '🍸 Бар казино', 'casino_bar');
@@ -1651,8 +1647,8 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
       break;
     }
   }
-  if (!ib.residential && kind !== 'basement' && kind !== 'banya') dressInterior(ib, kind, { W, D, H, venue, seed });
-  if (kind !== 'basement' && kind !== 'banya') ib.common(W, D, H, kind);
+  if (!ib.residential && kind !== 'basement' && kind !== 'banya' && kind !== 'hall') dressInterior(ib, kind, { W, D, H, venue, seed });
+  if (kind !== 'basement' && kind !== 'banya' && kind !== 'hall') ib.common(W, D, H, kind);
   const spawnZ = D / 2 - 1.6;
   return ib.finish({ x: 0, z: spawnZ, a: Math.PI }, { x0: -W / 2, x1: W / 2, z0: -D / 2, z1: D / 2, h: H });
 }
@@ -1663,7 +1659,7 @@ export function interiorForBuilding(kind: string, cls?: string): InteriorKind | 
     police: 'police', hospital: 'hospital', cityhall: 'cityhall', bank: 'bank', auction: 'auction', dealer: 'dealer', service: 'service', mall: 'mall', apartment: 'hall',
     house: 'house_city', vhouse: 'house_village', vshop: 'vshop', vpharmacy: 'vpharmacy', vguntruck: 'vguntruck', vadmin: 'vadmin',
     checkpoint: 'checkpoint', fire: 'fire', gas: 'gas', depot: 'truckoffice', office: 'office', scootershop: 'scootershop', fishshop: 'fishshop',
-    banya: 'banya', greenhouse: 'greenhouse', bar: 'bar', ozgim: 'ozgim', mine: 'mine', casino: 'casino',
+    banya: 'banya', greenhouse: 'greenhouse', bar: 'bar', ozgim: 'clothes', mine: 'mine', casino: 'casino',
   };
   void cls;
   return m[kind] ?? null;

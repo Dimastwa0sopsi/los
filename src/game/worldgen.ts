@@ -35,13 +35,13 @@ export type PropType = 'tree' | 'pine' | 'bush' | 'lamp' | 'bench' | 'hydrant' |
   'toilet' | 'shower' | 'palm' | 'volleyball' | 'crop' | 'bridge' | 'bridge_rail' | 'pillar' | 'silo' | 'well' | 'trailer' | 'flag' |
   'walllamp' | 'guntruck' | 'pool' | 'greenhouse' | 'path' | 'poolstep' |
   // пляж и деревня
-  'pave' | 'dune' | 'dirtbump' | 'post' | 'ball' | 'shell' | 'cabin' | 'jetty' |
+  'pave' | 'dune' | 'dirtbump' | 'post' | 'ball' | 'shell' | 'cabin' | 'jetty' | 'courtpark' |
   // городские услуги: мойка, шиномонтаж, паркомат, автомат, ломбард, доставка, садок, штрафстоянка
   'washbay' | 'tirestack' | 'parkmeter' | 'slot' | 'pawnshop' | 'foodbox' | 'fishkeeper' | 'impound' | 'partsshop' | 'evcharger' |
   // настоящий пляж: лодки, буйки, спасательный круг, гирлянды флажков, дюнная трава, лежак
   'boat' | 'buoy' | 'ring' | 'flagline' | 'dunegrass' | 'sunbed' |
   // декоративный пляжный рынок и благоустройство
-  'beachstall' | 'flowerbed' | 'beachneon' |
+  'beachstall' | 'flowerbed' | 'beachneon' | 'clothesrack' |
   // парк «Ракета»: аттракционы и пруд
   'parkarch' | 'rocket' | 'ferris' | 'carouselbig' | 'droptower' | 'coaster' | 'pond' | 'railing';
 export interface Prop {
@@ -209,7 +209,7 @@ export function generateLayout(): WorldLayout {
   S('gunshop', 3, 10, 0); S('gunshop', 14, 12, 1); S('gunshop', 10, 3, 2);
   S('service', 5, 3, 0); S('service', 12, 15, 1); S('service', 16, 2, 3);
   S('clothes', 7, 6, 2); S('clothes', 11, 14, 0); S('barber', 8, 11, 3);
-  S('bar', 12, 9, 3, 'Бар «Огонёк»'); S('bar', 4, 5, 1, 'Бар «Тихий омут»'); S('ozgim', 9, 12, 2); S('ozgim', 15, 13, 0);
+  S('bar', 12, 9, 3, 'Бар «Огонёк»'); S('bar', 4, 5, 1, 'Бар «Тихий омут»'); S('clothes', 9, 12, 2); S('clothes', 15, 13, 0);
   S('cafe', 6, 7, 0); S('cafe', 9, 5, 1); S('cafe', 13, 8, 2); S('cafe', 4, 9, 1); S('cafe', 10, 16, 0);
   S('pharmacy', 7, 10, 2); S('pharmacy', 12, 6, 1); S('pharmacy', 5, 15, 0);
   S('shop24', 2, 2, 0); S('shop24', 6, 4, 1); S('shop24', 10, 7, 3); S('shop24', 13, 11, 0); S('shop24', 4, 12, 2); S('shop24', 15, 15, 1); S('shop24', 1, 9, 2); S('shop24', 9, 13, 1);
@@ -275,12 +275,15 @@ export function generateLayout(): WorldLayout {
   // Keep a direct reference so a relocated animal cannot leave an invisible
   // collider behind, and the temporary driving world can remove it safely.
   const cowColliders = new Map<Prop, Box>();
+  // Keep the exact associated box for final layout cleanups. Matching only by
+  // coordinates can accidentally remove an unrelated collider at the same spot.
+  const propColliders = new Map<Prop, Box>();
   const addProp = (p: Prop, col?: { w: number; d: number; h: number }) => {
     props.push(p);
     if (col) {
       const box: Box = { x0: p.x - col.w / 2, x1: p.x + col.w / 2, z0: p.z - col.d / 2, z1: p.z + col.d / 2, y0: 0, y1: col.h };
       if (p.t === 'cow') { box.tag = 'animal:cow'; cowColliders.set(p, box); }
-      colliders.push(box);
+      propColliders.set(p, box); colliders.push(box);
     }
   };
   const fence = (x0: number, z0: number, x1: number, z1: number, h = 1.2, c = '#8b6b4a') => {
@@ -599,6 +602,7 @@ export function generateLayout(): WorldLayout {
     const X_PRIVATE_KEEP = 0; void X_PRIVATE_KEEP;
     // Участки (4 четверти)
     let playgroundUsed = type === 'res' && (i * 7 + j * 3) % 5 === 0 ? (i + j) % 4 : -1;
+    const blockBuildingStart=buildings.length, blockPropStart=props.length;
     for (let q = 0; q < 4; q++) {
       const qx0 = ix0 + (q % 2) * qw, qz0 = iz0 + Math.floor(q / 2) * qw;
       const north = q < 2;
@@ -643,11 +647,34 @@ export function generateLayout(): WorldLayout {
         const w = 17, d = 12;
         const bz = north ? qz0 + 1 + d / 2 : qz0 + qw - 1 - d / 2;
         const base = cls === 'lux' ? 88000 : cls === 'mid' ? 32000 : 12500; // квартиры дешевле: доступное жильё
-        addBuilding({ kind: 'apartment', name: cls === 'lux' ? 'ЖК «Олимп»' : cls === 'mid' ? 'ЖК «Гнездо»' : 'Дом-панелька', x: lx, z: bz, w, d, h: floors * 3.2, door: doorFor(lx, bz, w, d, north ? 'n' : 's'), facade: cls === 'lux' ? 'luxres' : cls === 'mid' ? 'brick' : 'panel', roof: 'flat', enter: true, cls, price: base + Math.round(rng.range(0, base * 0.3) / 500) * 500 });
+        addBuilding({ kind: 'apartment', name: cls === 'lux' ? 'ЖК «Олимп»' : cls === 'mid' ? 'ЖК «Гнездо»' : 'Дом-панелька', x: lx, z: bz, w, d, h: floors * 3.2, door: doorFor(lx, bz, w, d, north ? 's' : 'n'), facade: cls === 'lux' ? 'luxres' : cls === 'mid' ? 'brick' : 'panel', roof: 'flat', enter: true, cls, price: base + Math.round(rng.range(0, base * 0.3) / 500) * 500 });
         const yz = north ? qz0 + qw - 4 : qz0 + 4;
         addProp({ t: rng.chance(0.5) ? 'tree' : 'bush', x: lx + rng.range(-6, 6), z: yz, h: rng.range(0.8, 1.2) }, { w: 0.5, d: 0.5, h: 2 });
         if (rng.chance(0.5)) addProp({ t: 'bench', x: lx + rng.range(-5, 5), z: north ? bz + d / 2 + 1.2 : bz - d / 2 - 1.2, r: 0 }, { w: 1.8, d: 0.6, h: 0.5 });
       }
+    }
+    const courtyardHomes=buildings.slice(blockBuildingStart).filter(b=>b.kind==='apartment');
+    const completeCourt=type==='res' && courtyardHomes.length===4;
+    // Door-facing shrubs and benches used to be placed there randomly. Remove
+    // only those that block a new entrance or its central drive-through.
+    for(let p=props.length-1;p>=blockPropStart;p--) {
+      const prop=props[p];if(!['tree','bush','bench'].includes(prop.t))continue;
+      const inEntry=courtyardHomes.some(b=>{
+        const nx=Math.sin(b.door.a),nz=Math.cos(b.door.a);
+        const dx=prop.x-b.door.x,dz=prop.z-b.door.z;
+        return Math.abs(dx*nz-dz*nx)<2.2 && dx*nx+dz*nz>-2 && dx*nx+dz*nz<5;
+      });
+      const inDrive=completeCourt && (Math.abs(prop.x-cx)<2.4 || (Math.abs(prop.x-cx)<9.3 && Math.abs(prop.z-cz)<6.3));
+      if(inEntry || inDrive) {
+        const col=propColliders.get(prop),ci=col?colliders.indexOf(col):-1;
+        if(ci>=0)colliders.splice(ci,1);propColliders.delete(prop);props.splice(p,1);
+      }
+    }
+    if(completeCourt) {
+      // Two small usable parking bays flank the through-drive. No building IDs,
+      // paid parking rules or ownership records are changed.
+      addProp({t:'driveway',x:cx,z:cz,w:3.6,d:bz1-bz0,c:'#45484b'});
+      addProp({t:'courtpark',x:cx,z:cz,w:19,d:12});
     }
   }
 
@@ -2041,7 +2068,7 @@ export function generateLayout(): WorldLayout {
   }
   for(const [row,z] of [-90,-160].entries())for(const [i,x] of [1140,1180,1220].entries()){
     addBuilding({kind:'apartment',name:`ЖК «Уютный» · дом ${row*3+i+1}`,x,z,w:22,d:18,h:[35,42,39,38,46,34][row*3+i],
-      door:doorFor(x,z,22,18,'s'),facade:'glass',roof:'flat',enter:true,cls:'mid',comfort:true});
+      door:doorFor(x,z,22,18,z===-90?'n':'s'),facade:'glass',roof:'flat',enter:true,cls:'mid',comfort:true});
   }
   const shops=[['shop24','Продукты «Уютный»','#e11d48'],['supermarket','Супермаркет «Уютный»','#f59e0b'],['pharmacy','Аптека «Уютный»','#10b981'],['cafe','Кафе «Уютный»','#a16207']] as const;
   shops.forEach(([kind,name,color],i)=>{const x=1130+i*35,z=-215;addBuilding({kind,name,x,z,w:19,d:12,h:5.5,door:doorFor(x,z,19,12,'s'),facade:'shop',roof:'flat',enter:true,color});});
@@ -2053,7 +2080,8 @@ export function generateLayout(): WorldLayout {
   addProp({t:'driveway',x:1180,z:-48,w:114,d:26,c:'#424954'});
   // Walkways join the entrances to the nearest road edge without laying
   // pavement across the traffic lanes.
-  for(const z of [-90,-160]) for(const x of [1140,1180,1220]) path(x,z+10.3,x,z===-90?-69.4:-129.4,2.2,'#b7b4ad');
+  for(const z of [-90,-160]) for(const x of [1140,1180,1220]) path(x,z+(z===-90?-10.3:10.3),x,-125,2.2,'#b7b4ad');
+  for(const x of [1160,1200]) addProp({t:'courtpark',x,z:-125,w:19,d:12});
   for(const x of [1130,1165,1200,1235]) path(x,-207.7,x,-194.4,2.2,'#b7b4ad');
   for(let i=0;i<spaces.length;i++)if(i%4===0){const s=spaces[i];parkedLot.push({type:['lada','volta','kolibri','taiga'][Math.floor(i/4)%4],x:s.x,z:s.z,a:s.a,tag:'lot'});}
   for(const x of [1120,1160,1206,1240])for(const z of [-75,-135,-200])addProp({t:'lamp',x,z,r:Math.PI},{w:.3,d:.3,h:6});
@@ -2130,6 +2158,76 @@ export function generateLayout(): WorldLayout {
       addProp({t:'towel',x:x-.8,z:z+1.4,c:TOW[(i+2)%TOW.length]});
     }
     addProp({t:'palm',x:beach.x1-26,z:start+19,h:1.1},{w:.6,d:.6,h:6.5});
+  }
+  // Final beach refresh runs after all legacy RNG and building/garage/kiosk
+  // IDs have been assigned. Remove the exact old service colliders together
+  // with their props, never a coincident neighbour's collider.
+  const dropCollider = (p: Prop) => {
+    const box = propColliders.get(p), i = box ? colliders.indexOf(box) : -1;
+    if (i >= 0) colliders.splice(i, 1);
+    propColliders.delete(p);
+  };
+  const dropProp = (p: Prop) => {
+    dropCollider(p);
+    const i = props.indexOf(p); if (i >= 0) props.splice(i, 1);
+  };
+  const beachBox = (x: number, z: number, w: number, d: number, h: number, tag: string) =>
+    colliders.push({x0:x-w/2,x1:x+w/2,z0:z-d/2,z1:z+d/2,y0:0,y1:h,tag});
+  for (const p of [...props]) {
+    const onBeach = p.x < beach.x1 && p.z >= beach.z0 && p.z <= beach.z1;
+    // Only the beach delivery terminal is part of this refresh. City food
+    // terminals remain usable; removing all of them also removed their menu.
+    if ((p.t === 'foodbox' && onBeach) || p.t === 'parkmeter' || (p.t === 'dune' && onBeach)) dropProp(p);
+    // The elevated back is inland; the feet point west toward the water.
+    else if ((p.t === 'sunbed' || p.t === 'lounger') && p.x < beach.x1 - 20 && p.z >= beach.z0 && p.z <= beach.z1) p.r = -Math.PI / 2;
+  }
+  // Two meters stand inside the actual marked lot, not in the roadway or on
+  // the beach. The parking rule itself checks the lot bounds in game.ts.
+  for (const z of [439.5, 450.5]) addProp({t:'parkmeter',x:-151.8,z,r:0},{w:.4,d:.4,h:1.5});
+
+  const cabins = props.filter(p=>p.t==='cabin' && p.x<beach.x1 && p.z>=beach.z0 && p.z<=beach.z1);
+  for (const p of cabins) {
+    // Open front, two side walls and a back: the visual entrance and physical
+    // opening agree. Interactions remain available from the same approach.
+    dropCollider(p);
+    const tag = `beach:cabin:${p.x}:${p.z}`;
+    for (const side of [-1,1]) beachBox(p.x+side*.70,p.z,.10,1.5,2.25,tag);
+    beachBox(p.x,p.z+.70,1.5,.10,2.25,tag);
+    addProp({t:'clothesrack',x:p.x-2.25,z:p.z-1.5},{w:1.3,d:.3,h:1.6});
+  }
+  for (const p of [...props]) if (p.t === 'shower' && p.x<beach.x1 && p.z>=beach.z0 && p.z<=beach.z1) {
+    // The two old standalone pipes on the ramps obstruct the passage; the
+    // replacement is a double shower beside each changing cabin instead.
+    if (!cabins.some(c=>Math.hypot(c.x-p.x,c.z-p.z)<4.5)) { dropProp(p); continue; }
+    dropCollider(p);
+    const tag = `beach:shower:${p.x}:${p.z}`;
+    for (const side of [-1,0,1]) beachBox(p.x+side*1.5,p.z,.10,1.8,2.55,tag);
+    beachBox(p.x,p.z+.85,3.1,.10,2.55,tag);
+    // The old single-pipe layout placed a bin at the entrance of the new
+    // right-hand bay. Move its exact collider as well as the visible bin.
+    const bin=props.find(v=>v.t==='trash' && Math.abs(v.x-(p.x+1.2))<1e-6 && Math.abs(v.z-(p.z-2))<1e-6);
+    if (bin) {
+      bin.x+=1;
+      const box=propColliders.get(bin); if (box) {box.x0+=1;box.x1+=1;}
+    }
+  }
+  // A paved route from the promenade to the fishing shop and to the actual
+  // car park. The two vertical sections stop short of the carriageway.
+  for (const p of [...props]) if (['tree','pine','bush'].includes(p.t) &&
+      p.x > -176 && p.x < -146 && p.z > 517.5 && p.z < 522.5) dropProp(p);
+  addProp({t:'pave',x:-159.6,z:520,w:24,d:3.8,c:'asphalt',h:.145,v:5});
+  addProp({t:'pave',x:-158,z:465,w:3.6,d:10,c:'asphalt',h:.145,v:5});
+  addProp({t:'pave',x:-158,z:504,w:3.6,d:32,c:'asphalt',h:.145,v:5});
+  addProp({t:'pave',x:-154.5,z:460,w:7,d:3.6,c:'asphalt',h:.145,v:5});
+  addProp({t:'pave',x:-158,z:529,w:9,d:9,c:'marketstone',h:.137,v:3});
+  addProp({t:'fountain',x:-158,z:529},{w:4.8,d:4.8,h:2.5});
+  // Small open stalls and planters sit just east of the promenade; its
+  // central walking strip stays clear. They are scenery, not new businesses.
+  const stalls = [385,564,600];
+  for (const [i,z] of stalls.entries()) {
+    addProp({t:'pave',x:-164,z,w:6.5,d:5,c:'marketstone',h:.14,v:3});
+    addProp({t:'beachstall',x:-164,z,c:['КОФЕ','СУВЕНИРЫ','НАПИТКИ'][i],v:i+1},{w:4.8,d:3.2,h:2.8});
+    addProp({t:'flowerbed',x:-164,z:z+3.2},{w:3,d:1.2,h:.55});
   }
   void beachRoad; void wh; void clamp;
   return {

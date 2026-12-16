@@ -20,7 +20,7 @@ function parseRequest(raw) {
   const fingerprint = createHash('sha256').update(JSON.stringify([revision,cashEpoch,action,amount,recipient])).digest('hex');
   return {requestId,revision,cashEpoch,action,amount,recipient,fingerprint};
 }
-function createBankStore(db, accounts) {
+function createBankStore(db, accounts, resolveRecipient = name => name) {
   db.exec(`CREATE TABLE IF NOT EXISTS bank_balances (
     login_key TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0 CHECK(balance >= 0 AND balance <= ${MAX})
   );
@@ -89,13 +89,16 @@ function createBankStore(db, accounts) {
       if (wallet > MAX-req.amount) return {ok:false,error:'cash_limit',requestId:req.requestId};
       next -= req.amount; wallet += req.amount;
     } else {
-      if (actor === req.recipient) return {ok:false,error:'self_transfer',requestId:req.requestId};
-      dest = account.get(req.recipient);
+      // A display name resolves to its permanently reserved owner; stored
+      // receipts retain the exact requested name for replay/fingerprint checks.
+      const targetKey = normalizeLogin(resolveRecipient(req.recipient));
+      if (actor === targetKey) return {ok:false,error:'self_transfer',requestId:req.requestId};
+      dest = nameValid(targetKey) ? account.get(targetKey) : null;
       if (!dest) return {ok:false,error:'recipient_not_found',requestId:req.requestId};
       if (current < req.amount) return {ok:false,error:'bank_insufficient',requestId:req.requestId};
-      const target = readBalance(req.recipient);
+      const target = readBalance(targetKey);
       if (target > MAX-req.amount) return {ok:false,error:'recipient_limit',requestId:req.requestId};
-      put.run(req.recipient,target+req.amount);
+      put.run(targetKey,target+req.amount);
       next -= req.amount;
     }
     let revision = from.row.revision;
@@ -110,7 +113,7 @@ function createBankStore(db, accounts) {
     const now=Date.now();
     addReceipt.run(actor,req.requestId,req.fingerprint,'committed',req.action,req.amount,req.recipient,revision,now);
     addActivity.run(actor,req.action,req.amount,dest?.display_name ?? '',now); prune.run(actor,actor);
-    if (dest) { addActivity.run(req.recipient,'received',req.amount,from.row.display_name,now); prune.run(req.recipient,req.recipient); }
+    if (dest) { addActivity.run(dest.login_key,'received',req.amount,from.row.display_name,now); prune.run(dest.login_key,dest.login_key); }
     return {ok:true,replay:false,requestId:req.requestId,committedRevision:revision,recipient:dest?.display_name};
   });
   const recover = db.transaction((name, raw) => {

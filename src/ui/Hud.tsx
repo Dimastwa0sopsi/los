@@ -109,6 +109,7 @@ export function Hud({ g, hud, mobile, offlineWalk = false }: { g: Game; hud: Hud
   const v = hud.vehicle;
   return (
     <div className={`hx ${mobile ? 'mob' : ''}`}>
+      {g.spectateId!=null && <div className="hx-spectate">👁 Наблюдение · {g.net?.displayName(g.spectateId)} <button onClick={() => g.stopSpectate()}>Вернуться</button></div>}
       {/* мини-карта и показатели */}
       <div className="hx-map">
         <div className="hx-map-top">

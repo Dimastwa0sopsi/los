@@ -8,6 +8,26 @@ import { trunkMotionKind, trunkMotionPose } from './trunkAnimation';
 interface Item { mat: string; tpl: THREE.BufferGeometry; m: THREE.Matrix4 }
 export interface Part { name: string; items: Item[]; detachable: boolean; attached: boolean; center: THREE.Vector3 }
 
+// A single soft, transparent light pool is shared by all vehicles. The alpha
+// goes smoothly to zero well before the quad's edges, so it reads as light on
+// the road rather than a solid rectangular panel. Only per-car materials are
+// disposed when tuning changes; the immutable texture stays shared.
+let neonFalloff: THREE.DataTexture | undefined;
+function neonTexture(): THREE.DataTexture {
+  if (neonFalloff) return neonFalloff;
+  const size = 128, pixels = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const dx = (x + 0.5 - size / 2) / (size * 0.48), dz = (y + 0.5 - size / 2) / (size * 0.48);
+    const a = Math.pow(Math.max(0, 1 - dx * dx - dz * dz), 2.15);
+    const i = (y * size + x) * 4;
+    pixels[i] = pixels[i + 1] = pixels[i + 2] = 255; pixels[i + 3] = Math.round(a * 255);
+  }
+  neonFalloff = new THREE.DataTexture(pixels, size, size, THREE.RGBAFormat);
+  neonFalloff.magFilter = THREE.LinearFilter; neonFalloff.minFilter = THREE.LinearFilter;
+  neonFalloff.needsUpdate = true;
+  return neonFalloff;
+}
+
 const profileCache = new Map<string, THREE.BufferGeometry>();
 /** выдавленный боковой профиль кузова: z∈[-0.5,0.5], y∈[0,1], ширина x∈[-0.5,0.5] */
 function profile(key: string, pts: [number, number][]) {
@@ -132,6 +152,7 @@ export class VehicleModel {
   spec: VSpec; color: string; tuning: Tuning;
   private cur!: Part;
   private steerHandle: THREE.Object3D | null = null;
+  private scooterSteering: THREE.Group | null = null;
   /** Independent, live instrument screen; it must not share a cached material. */
   private scooterDisplay: { mesh: THREE.Mesh; texture: THREE.CanvasTexture; canvas: HTMLCanvasElement; last: string } | null = null;
   private subwooferModel: THREE.Group | null = null;
@@ -259,6 +280,7 @@ export class VehicleModel {
   }
   private construct() {
     this.clearScooterDisplay();
+    this.scooterSteering?.removeFromParent(); this.scooterSteering = null;
     // Preserve individual damaged panes across a full tuning rebuild, and
     // detach their old meshes (the shared plane/material must not be disposed).
     const brokenPanes = this.glassPanes.map(p => p.broken);
@@ -1054,6 +1076,9 @@ export class VehicleModel {
     }
     // Angled stem, folding clamp, cylindrical handlebar, grips and levers.
     const handleY = cfg.handleHeight ?? (premium ? 1.2 : 1.1), stemZ = zf - 0.13, handleWidth = beast ? .94 : premium ? Math.min(.78, this.spec.wid-.05) : sport ? .66 : cfg.style === 'compact' ? .38 : cfg.dual ? 0.6 : 0.5;
+    const steering = new THREE.Group(); steering.name = 'scooter-steering'; steering.position.z = zf;
+    this.body.add(steering); this.scooterSteering = steering;
+    this.part('scooter-steering', false);
     const stems = beast ? [-.11,.11] : cfg.dual && !premium ? [-0.05, 0.05] : [0];
     for (const sx of stems) this.box(PAINT, sx, (dy + handleY) / 2, stemZ, premium ? 0.085 : 0.055, handleY - dy, premium ? 0.085 : 0.055, -0.10);
     this.box(metal, 0, dy + 0.1, stemZ + 0.03, premium ? 0.16 : 0.12, 0.11, 0.15, -0.1);
@@ -1064,6 +1089,7 @@ export class VehicleModel {
     }
     this.box(dark, 0, handleY + 0.025, stemZ - 0.04, premium ? 0.16 : 0.12, 0.04, 0.10);
     this.buildScooterDisplay(handleY + 0.047, stemZ - 0.04, premium ? 0.14 : 0.10);
+    this.part('scooter-details', false);
     if (cfg.seat) { this.cyl(metal, 0, 0.45, -0.1, 0.025, 0.55, 'y'); this.box(rubber, 0, 0.74, -0.12, 0.22, 0.06, 0.28); }
     if (cfg.style === 'utility') { // delivery-style rear rack / basket
       this.box(metal, 0, dy + .16, zr + .08, .28, .025, .32);
@@ -1106,7 +1132,8 @@ export class VehicleModel {
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 0.625), new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }));
     mesh.name = 'scooter-instrument-display';
     mesh.position.set(0, y, z); mesh.rotation.x = -Math.PI / 2;
-    this.body.add(mesh);
+    mesh.position.z -= this.scooterSteering?.position.z ?? 0;
+    (this.scooterSteering ?? this.body).add(mesh);
     this.scooterDisplay = { mesh, texture, canvas, last: '' };
     this.updateScooterDisplay(0, 100);
   }
@@ -1217,11 +1244,19 @@ export class VehicleModel {
     this.wheels.push(pivot);
     if (front) this.frontWheels.push(pivot);
   }
+  private clearNeon() {
+    if (!this.neon) return;
+    this.neon.removeFromParent(); (this.neon.material as THREE.Material).dispose(); this.neon = null;
+  }
   private addNeon(W: number, L: number) {
-    if (this.neon) { this.group.remove(this.neon); this.neon = null; }
+    this.clearNeon();
     if (!this.tuning.neon) return;
-    const m = new THREE.Mesh(T.plane, new THREE.MeshBasicMaterial({ color: this.tuning.neon, transparent: true, opacity: 0.55, depthWrite: false }));
-    m.rotation.x = -Math.PI / 2; m.scale.set(W + 0.6, L + 0.4, 1); m.position.y = 0.04; m.renderOrder = 2;
+    const m = new THREE.Mesh(T.plane, new THREE.MeshBasicMaterial({ color: this.tuning.neon, map: neonTexture(),
+      transparent: true, opacity: 0.72, depthWrite: false, blending: THREE.AdditiveBlending }));
+    // Rendered pavement and the beach parking lot sit above the physics
+    // ground (up to ~0.17 m). Keep the feathered light pool above those
+    // surfaces or it disappears when a normally placed car drives onto them.
+    m.rotation.x = -Math.PI / 2; m.scale.set(W + 3.2, L + 3.5, 1); m.position.y = 0.18; m.renderOrder = 2;
     this.group.add(m); this.neon = m;
   }
   // ---------- сборка мешей ----------
@@ -1256,13 +1291,18 @@ export class VehicleModel {
     this.trunkPivot.removeFromParent(); this.trunkPivot = null;
   }
   rebuild() {
-    for (const m of this.meshes) { this.body.remove(m); m.geometry.dispose(); }
+    for (const m of this.meshes) { m.removeFromParent(); m.geometry.dispose(); }
     this.meshes = [];
     this.rainbowHeadMaterial?.dispose(); this.rainbowHeadMaterial = null;
     this.clearTrunkPivot();
     const b = new Batcher();
     for (const p of this.parts) if (p.attached) {
-      if (this.trunkAnimationEnabled && ['trunk','cargoDoor','reardoor','tailgate'].includes(p.name) && p.items.length) {
+      if (p.name === 'scooter-steering' && this.scooterSteering) {
+        const offset = new THREE.Matrix4().makeTranslation(0, 0, -this.scooterSteering.position.z);
+        const steeringBatch = new Batcher();
+        for (const it of p.items) steeringBatch.add(this.resolveMat(it.mat), it.tpl, offset.clone().multiply(it.m));
+        for (const mesh of steeringBatch.build({cast:true})) { this.scooterSteering.add(mesh); this.meshes.push(mesh); }
+      } else if (this.trunkAnimationEnabled && ['trunk','cargoDoor','reardoor','tailgate'].includes(p.name) && p.items.length) {
         const e = p.items[0].m.elements;
         const isDoor = p.name === 'cargoDoor';
         const vertical = p.name === 'reardoor' || p.name === 'tailgate';
@@ -1472,6 +1512,7 @@ export class VehicleModel {
     // знак зеркальный: при steer > 0 машина поворачивает влево, значит и колёса влево
     for (const w of this.frontWheels) w.rotation.y = -steer * 0.5;
     if (this.steerHandle) this.steerHandle.rotation.z = -steer;
+    if (this.scooterSteering) this.scooterSteering.rotation.y = -steer * 0.5;
   }
-  dispose() { this.setSideText(''); this.clearScooterDisplay(); this.clearTrunkPivot(); this.rainbowHeadMaterial?.dispose(); this.rainbowHeadMaterial = null; for (const m of this.meshes) m.geometry.dispose(); if(this.subwooferModel){this.subwooferModel.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh)m.geometry.dispose();});this.subwooferModel.removeFromParent();this.subwooferModel=null;} for (const p of [this.plate, this.frontPlate]) if (p) { p.geometry.dispose(); (p.material as THREE.Material).dispose(); } this.plateTexture?.dispose(); this.group.parent?.remove(this.group); }
+  dispose() { this.setSideText(''); this.clearNeon(); this.clearScooterDisplay(); this.clearTrunkPivot(); this.rainbowHeadMaterial?.dispose(); this.rainbowHeadMaterial = null; for (const m of this.meshes) m.geometry.dispose(); if(this.subwooferModel){this.subwooferModel.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh)m.geometry.dispose();});this.subwooferModel.removeFromParent();this.subwooferModel=null;} for (const p of [this.plate, this.frontPlate]) if (p) { p.geometry.dispose(); (p.material as THREE.Material).dispose(); } this.plateTexture?.dispose(); this.group.parent?.remove(this.group); }
 }

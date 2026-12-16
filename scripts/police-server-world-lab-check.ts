@@ -4,6 +4,7 @@ import {createPoliceWorldLab,loadPoliceWorldSnapshotLab} from '../server/police-
 import {createPoliceWorldLab as createV1} from '../server/police-world-v1-lab';
 import {createPoliceWorldLab as createV2} from '../server/police-world-v2-lab';
 import {createPoliceWorldLab as createV3} from '../server/police-world-v3-lab';
+import {createPoliceWorldLab as createV4} from '../server/police-world-v4-lab';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
@@ -12,13 +13,36 @@ const a=createPoliceWorldLab(),b=createPoliceWorldLab(),world=generateLayout();
 assert.match(a.worldVersion,/^lab3-[a-f0-9]{40}$/);assert.equal(a.worldVersion,b.worldVersion,'идентичные данные дают одинаковый отпечаток');
 const raw=a.exportSnapshot(),restored=loadPoliceWorldSnapshotLab(raw,a.worldVersion);
 assert.equal(restored.worldVersion,a.worldVersion);assert.equal(restored.exportSnapshot(),raw);
-assert.equal(JSON.parse(raw).algorithm,'police-routing-v4');
+assert.equal(JSON.parse(raw).algorithm,'police-routing-v5');
+// Independently captured before beach-layout edits: preserve the v4 snapshot,
+// old colliders and deterministic pursuit/transport behavior through v5.
+const v4=createV4(),v4Raw=v4.exportSnapshot(),v4Graph=JSON.parse(v4Raw);
+assert.equal(v4.worldVersion,'lab3-3ed796feeedb51cfa019fd9a015d691e2f3433cb');
+assert.equal(v4Graph.algorithm,'police-routing-v4');assert.equal(v4Graph.colliders.length,14517);
+const restoredV4=loadPoliceWorldSnapshotLab(v4Raw,v4.worldVersion),v4Cases:any[]=[];
+assert.equal(restoredV4.exportSnapshot(),v4Raw);
+for(const e of v4Graph.edges){
+ const p=v4Graph.nodes[e.a],q=v4Graph.nodes[e.b];
+ if(!p||!q||Math.hypot(p.x-q.x,p.z-q.z)<12)continue;
+ const from={x:p.x,z:p.z},to={x:q.x,z:q.z},route=restoredV4.planPursuit(from,to);
+ assert.equal(restoredV4.clearVehicle(from,to),v4.clearVehicle(from,to));
+ assert.deepEqual(route,v4.planPursuit(from,to));
+ if(route)v4Cases.push({from,to,route});if(v4Cases.length===12)break;
+}
+const v4Station=v4Graph.stations.find((s:any)=>s.enter&&!s.removed);let v4Transport:any=null;
+for(const n of v4Graph.nodes.filter((n:any)=>!n.dead&&v4Graph.adj[n.id]?.length).filter((_:any,i:number)=>i%30===0)){
+ const from={x:n.x,z:n.z},plan=restoredV4.planTransport(from,v4Station.id);
+ if(plan){assert.deepEqual(plan,v4.planTransport(from,v4Station.id));v4Transport={from,plan,verified:restoredV4.verifyTransport(from,v4Station.id,plan)};break;}
+}
+assert.equal(v4Cases.length,12);assert(v4Transport?.verified);
+assert.equal(createHash('sha256').update(JSON.stringify({cases:v4Cases,transport:v4Transport})).digest('hex'),
+ 'e916c6206ea6ddfadf1641e4788fc2d5c130c6992a6f5d59e485bd6e9593905b');
 // The independently captured v3 fingerprints come from the published source
 // before bus stops were removed. Its archived routes must keep that geometry.
 const v3=createV3(),v3Raw=v3.exportSnapshot(),v3Graph=JSON.parse(v3Raw);
 assert.equal(v3.worldVersion,'lab3-6551aaba94b524dbbf44e7ab44b3e1a3f75f9c9c');
 assert.equal(v3Graph.algorithm,'police-routing-v3');
-assert(v3Graph.colliders.length>JSON.parse(raw).colliders.length,'v3 must retain the old bus-stop colliders');
+assert(v3Graph.colliders.length>v4Graph.colliders.length,'v3 must retain the old bus-stop colliders');
 const restoredV3=loadPoliceWorldSnapshotLab(v3Raw,v3.worldVersion),v3Cases:any[]=[];
 assert.equal(restoredV3.exportSnapshot(),v3Raw);
 for(const e of v3Graph.edges){

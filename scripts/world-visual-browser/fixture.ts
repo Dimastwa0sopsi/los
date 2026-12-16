@@ -3,11 +3,11 @@
 // known camera and elapsed time. This does not stand in for a physical phone.
 import * as THREE from 'three';
 import { Game } from '../../src/game/game';
-import { defaultSettings } from '../../src/game/config';
+import { CHUNK, defaultSettings } from '../../src/game/config';
 import { newState } from '../../src/game/state';
 import { wetClothingFlags, WET_CLOTHES_MS } from '../../src/game/beachClothes';
 import { selectBuildingSigns, wallSign } from '../../src/game/roofSigns';
-import { KIOSK_TYPES, VEHICLES } from '../../src/game/data';
+import { KIOSK_TYPES, VEHICLES, defaultLook, type Look } from '../../src/game/data';
 import { Vehicle } from '../../src/game/vehicles';
 import type { Character } from '../../src/game/character';
 import { pedestrianObstacle, randomLook, type Ped, type PedestrianContext } from '../../src/game/npc';
@@ -19,8 +19,9 @@ if (fixtureSeed && /^\d+$/.test(fixtureSeed)) {
   let seed=Number(fixtureSeed) >>> 0 || 1;
   Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/0x100000000;};
 }
+const fixtureQuality = new URLSearchParams(location.search).get('fixtureQuality') === 'low' ? 'low' : 'medium';
 const game = new Game(document.querySelector<HTMLElement>('#game')!, {
-  ...defaultSettings(), quality:'medium', control:'pc', drawDistance:220,
+  ...defaultSettings(), quality:fixtureQuality, control:'pc', drawDistance:220,
   autoQuality:false, renderScale:1, shadows:false, effects:false, peds:0, traffic:0, muted:true,
 }, {
   onProgress:(_p,label) => { status.textContent=label; }, onHud:()=>{}, onPanel:()=>{}, onToast:()=>{},
@@ -41,7 +42,7 @@ const camera = (x:number,y:number,z:number,tx:number,ty:number,tz:number) => {
 };
 const step = () => { g.update(1/30); };
 /** Count rendered pixels that change when a particular visual is removed. */
-const visibleDelta = (hide:()=>void, restore:()=>void) => {
+const visibleDelta = (hide:()=>void, restore:()=>void, pixel?:(r:number,g:number,b:number)=>boolean) => {
   const gl=game.renderer.getContext(), size=game.renderer.getDrawingBufferSize(new THREE.Vector2());
   const capture=()=>{
     game.renderer.render(game.scene,game.camera);
@@ -52,8 +53,21 @@ const visibleDelta = (hide:()=>void, restore:()=>void) => {
   const before=capture(); hide(); const after=capture(); restore(); game.renderer.render(game.scene,game.camera);
   let changed=0;
   for(let i=0;i<before.length;i+=4)
-    if(Math.max(Math.abs(before[i]-after[i]),Math.abs(before[i+1]-after[i+1]),Math.abs(before[i+2]-after[i+2]))>8) changed++;
+    if((!pixel || pixel(before[i],before[i+1],before[i+2])) &&
+      Math.max(Math.abs(before[i]-after[i]),Math.abs(before[i+1]-after[i+1]),Math.abs(before[i+2]-after[i+2]))>8) changed++;
   return changed;
+};
+// Filtering the pixels that actually disappear with each reel avoids a false
+// positive from the white background alone when a glyph is missing or tiny.
+const reelGlyphs = (symbols:THREE.Object3D[]) => {
+  const count = (key:string,pixel:(r:number,g:number,b:number)=>boolean) => {
+    const nodes=symbols.filter(o=>o.userData.matKey===key), visibility=nodes.map(o=>o.visible);
+    return visibleDelta(()=>nodes.forEach(o=>{o.visible=false;}),()=>nodes.forEach((o,i)=>{o.visible=visibility[i];}),pixel);
+  };
+  return {
+    sevenPixels:count('slot:seven',(r,g,b)=>r>120 && r>g*1.6 && r>b*1.6 && g<120),
+    starPixels:count('slot:star',(r,g,b)=>r>130 && g>60 && r>g*1.2 && g>b*1.5 && b<100),
+  };
 };
 const cloth = (ch:Character) => {
   const parts:Record<string,{total:number;wet:number}> = {top:{total:0,wet:0},bottom:{total:0,wet:0}};
@@ -93,6 +107,52 @@ const viewCharacters = () => {
 };
 
 (window as any).worldFixture={
+  hallView(luxury=false, floor=0) {
+    const bd=game.L.buildings.find(v=>v.kind==='apartment' && (luxury ? v.comfort : !v.comfort && v.cls==='eco'))!;
+    game.enterBuilding(bd,true);game.player.root.visible=false;g.updateEnvironment();
+    const y=floor*3;
+    if(floor===0) camera(6000,1.65,6005.5,6002.7,1.7,6000);
+    else camera(6001.0,y+1.65,floor===1?5997.0:6005.4,6003.0,y+1.4,floor===1?6002.2:5998.5);
+    return {building:bd.id,comfort:!!bd.comfort,acts:game.interior!.acts.length};
+  },
+
+  windowView(kind:'apartment'|'house'|'tower'|'shop24'|'comfort',hour=12,angle=0) {
+    const bd=game.L.buildings.find(v=>!v.removed && (kind==='comfort'?v.comfort:v.kind===kind) && v.h>=4)!;
+    if(!bd) throw Error('building not found: '+kind);
+    game.state.gameTime=hour*60;game.player.root.visible=false;
+    const a=bd.door.a,ox=Math.sin(a),oz=Math.cos(a),dep=Math.abs(oz)>.5?bd.d:bd.w;
+    const distance=kind==='tower'?22:kind==='apartment'||kind==='comfort'?15:9;
+    const targetY=kind==='tower'?8:kind==='apartment'||kind==='comfort'?5:1.7;
+    const x=bd.x+ox*(dep/2+distance)+oz*angle*distance,z=bd.z+oz*(dep/2+distance)-ox*angle*distance;
+    setPosition(x,z);g.updateEnvironment();camera(x,targetY+1,z,bd.x+ox*dep/2,targetY,bd.z+oz*dep/2);
+    const ck=Math.floor(bd.x/CHUNK)+','+Math.floor(bd.z/CHUNK);
+    const chunk=game.W.chunks.find(c=>c.group.name==='chunk '+ck);
+    if(!chunk)throw Error('window chunk missing '+ck);
+    const nodes:THREE.Mesh[]=[];
+    chunk.group.traverse(o=>{if((o as THREE.Mesh).isMesh && String(o.userData.matKey).startsWith('facade:'))nodes.push(o as THREE.Mesh);});
+    const visibility=nodes.map(o=>o.visible);
+    const pixels=visibleDelta(()=>nodes.forEach(o=>o.visible=false),()=>nodes.forEach((o,i)=>o.visible=visibility[i]));
+    return {kind,building:bd.id,pixels,facades:nodes.length,
+      calls:game.renderer.info.render.calls,triangles:game.renderer.info.render.triangles};
+  },
+  /** Actual Game/world lighting and character; the close camera is staged. */
+  characterView(gender:'m'|'f',hair:string,angle=0,hour=12,appearance:Partial<Look>={},pose:'idle'|'walk'|'run'='idle') {
+    game.state.look={...defaultLook(gender),...appearance,hair};
+    game.player.setLook(game.state.look);game.player.setWet(0);
+    setPosition(dryX,riverZ);game.pa=0;game.state.gameTime=hour*60;step();g.updateEnvironment();
+    game.player.root.visible=true;game.player.root.position.set(dryX,0,riverZ);game.player.root.rotation.set(0,0,0);
+    game.player.pose(pose,1,1);
+    for(const r of g.remotes.values()){r.char.root.visible=false;r.tag.visible=false;}
+    game.camera.fov=33;game.camera.updateProjectionMatrix();
+    const distance=1.24;camera(dryX+Math.sin(angle)*distance,1.64,riverZ+Math.cos(angle)*distance,dryX,1.62,riverZ);
+    const hairNode=game.player.head.getObjectByName('character-hair');
+    const face=game.player.head.getObjectByName('character-face');
+    const acc=game.player.head.getObjectByName('character-accessory');
+    const hairPixels=hairNode?visibleDelta(()=>{hairNode.visible=false;},()=>{hairNode.visible=true;}):0;
+    const facePixels=face?visibleDelta(()=>{face.visible=false;},()=>{face.visible=true;}):0;
+    const accessoryPixels=acc?visibleDelta(()=>{acc.visible=false;},()=>{acc.visible=true;}):0;
+    return {look:{...game.state.look},hairPixels,facePixels,accessoryPixels,hour,pose};
+  },
   setup(gender:'m'|'f') {
     const look=newState(gender,{x:0,z:0,a:0}).look;
     game.state.look={...look,topColor:gender==='f'?'#d52b78':'#315fde',bottomColor:'#475569'};
@@ -158,6 +218,94 @@ const viewCharacters = () => {
     const restore=g.findPrompt(); if (!restore?.text.includes('одежду')) throw Error('restore prompt unavailable');
     restore.act();
     return {top:game.state.look.top,bottom:game.state.look.bottom};
+  },
+  /** Real Game model and world, staged angles/poses for visual inspection. */
+  swimwearView(angle:number,pose:'idle'|'walk'|'swim'='idle',distance=2.8) {
+    setPosition(dryX,riverZ);game.pa=0;step();g.updateEnvironment();
+    game.player.root.visible=true;game.player.root.position.set(dryX,0,riverZ);game.player.root.rotation.set(0,0,0);
+    game.player.pose(pose,1,1);
+    for(const r of g.remotes.values()){r.char.root.visible=false;r.tag.visible=false;}
+    const targetY=pose==='swim'?.55:1.02;
+    camera(dryX+Math.sin(angle)*distance,targetY+.35,riverZ+Math.cos(angle)*distance,dryX,targetY,riverZ);
+    const pixels=(part:string)=>{
+      const nodes:THREE.Mesh[]=[];
+      game.player.root.traverse(o=>{const m=o as THREE.Mesh;if(m.isMesh && m.userData.clothingPart===part)nodes.push(m);});
+      const visible=nodes.map(m=>m.visible);
+      const count=visibleDelta(()=>nodes.forEach(m=>{m.visible=false;}),()=>nodes.forEach((m,i)=>{m.visible=visible[i];}));
+      return {meshes:nodes.length,visiblePixels:count};
+    };
+    return {angle,pose,look:{...game.state.look},top:pixels('top'),bottom:pixels('bottom')};
+  },
+  swimwearColors(skin:string,top:string,bottom:string) {
+    if(game.state.look.gender!=='f' || game.state.look.top!=='swim' || game.state.look.bottom!=='swim') throw Error('female swimwear required');
+    // The test stages colours directly; changing outfits remains a shop action.
+    game.state.look={...game.state.look,skin,topColor:top,bottomColor:bottom};
+    game.player.setLook(game.state.look);game.player.setWet(0);
+  },
+  swimwearAccessories(hair='bun',hairColor?:string) {
+    game.state.look={...game.state.look,hair,...(hairColor ? {hairColor} : {}),acc:'cat_ears',wings:true,topColor:'#db2777',bottomColor:'#db2777'};
+    game.player.setLook(game.state.look);
+    (window as any).worldFixture.swimwearView(0,'idle',2.8);
+    const look={...game.state.look};
+    const visiblePixels=visibleDelta(()=>game.player.setLook({...look,acc:'none',wings:false}),()=>game.player.setLook(look));
+    return {look,visiblePixels};
+  },
+  /** Put the player in the real river and let the Game select the swimming pose. */
+  swimwearWaterView() {
+    setPosition(riverX,riverZ);game.camYaw=0;game.pa=0;g.input.keys.add('KeyW');
+    try { for(let i=0;i<30;i++) step(); } finally { g.input.keys.delete('KeyW'); }
+    for(const r of g.remotes.values()){r.char.root.visible=false;r.tag.visible=false;}
+    game.player.root.visible=true;game.state.gameTime=12*60;g.updateEnvironment();
+    const {x,z}=game.player.root.position, y=game.L.waterY;
+    camera(x+2.6,y+1.8,z-2.4,x,y+.25,z);
+    const visiblePixels=visibleDelta(()=>{game.player.root.visible=false;},()=>{game.player.root.visible=true;});
+    return {depth:game.waterDepthNow,pose:game.netPose.p,flags:wetClothingFlags(game.state),visiblePixels};
+  },
+  /** Change a real online Game appearance, then publish through normal state. */
+  setOnlineAppearanceForTest() {
+    if(!g.online || !g.net?.sessionReady) throw Error('test game is not online');
+    game.state.look={...game.state.look,hair:'braid',hairColor:'#b5462b',eyes:'#0d9488'};
+    (game.state.limited ??= []).push('la_cat_ears');game.applyLimited('la_cat_ears');
+    game.player.setLook(game.state.look);g.netN=0;game.save();g.updateNet(.3);
+    return {...game.state.look};
+  },
+  /** Actual online booth interaction; no fake network or character objects. */
+  swimwearOnlineBooth() {
+    if(!g.online || !g.net?.sessionReady) throw Error('test game is not online');
+    const cabin=game.L.props.find(p=>p.t==='cabin')!;
+    setPosition(cabin.x,cabin.z-1.45);game.pa=0;game.state.customized=true;step();
+    const prompt=g.findPrompt();
+    if(!prompt || (!prompt.text.includes('переодеться') && !prompt.text.includes('надеть свою одежду'))) throw Error('booth prompt unavailable');
+    const originalLook={...game.state.look};
+    prompt.act();g.netN=0;g.updateNet(.3);
+    return {id:g.net.id,originalLook,look:{...game.state.look},saved:!!g.net.accountSaved,hasStoredOutfit:!!game.state.beachOutfit,
+      position:{x:game.px,z:game.pz}};
+  },
+  swimwearOnlineStatus(id:number) {
+    if(!g.online || !g.net?.sessionReady) return null;
+    g.updateNet(.3);
+    const r=g.remotes.get(id);
+    return {saved:!!g.net.accountSaved,look:{...game.state.look},hasStoredOutfit:!!game.state.beachOutfit,
+      remote:r?{look:{...r.char.look},visible:r.char.root.visible,packet:!!g.net.players.get(id)?.st,x:r.x,z:r.z}:null};
+  },
+  async swimwearOnlineLeave() { await game.leaveOnline(); return {online:game.online}; },
+  swimwearEndView() {game.player.root.visible=true;for(const r of g.remotes.values())r.tag.visible=r.visible;},
+  swimwearRemoteView(id:number) {
+    const r=g.remotes.get(id);if(!r?.char.root.visible || r.char.look.top!=='swim') throw Error('network character not ready');
+    game.player.root.visible=false;r.tag.visible=false;
+    const x=r.x,z=r.z;game.state.gameTime=12*60;g.updateEnvironment();
+    camera(x,1.37,z+2.8,x,1.02,z);
+    const pixels=(part:string)=>{
+      const nodes:THREE.Mesh[]=[];
+      r.char.root.traverse((o:THREE.Object3D)=>{const m=o as THREE.Mesh;if(m.isMesh && m.userData.clothingPart===part)nodes.push(m);});
+      const visible=nodes.map(m=>m.visible);
+      return {meshes:nodes.length,visiblePixels:visibleDelta(()=>nodes.forEach(m=>{m.visible=false;}),()=>nodes.forEach((m,i)=>{m.visible=visible[i];}))};
+    };
+    const visiblePart=(name:string)=>{
+      const part=r.char.root.getObjectByName(name);return part?visibleDelta(()=>{part.visible=false;},()=>{part.visible=true;}):0;
+    };
+    return {look:{...r.char.look},top:pixels('top'),bottom:pixels('bottom'),hairPixels:visiblePart('character-hair'),
+      facePixels:visiblePart('character-face'),accessoryPixels:visiblePart('character-accessory')};
   },
   beachView(kind:'shore'|'pier'|'sports'|'lifeguard'|'cabin'|'market'|'road'|'promenade'|'umbrellas') {
     const prop = (t:string) => {const p=game.L.props.find(v=>v.t===t); if(!p) throw Error(`missing beach ${t}`); return p;};
@@ -243,12 +391,12 @@ const viewCharacters = () => {
     return {visiblePixels};
   },
   /** Test-only: connect this real Game to an explicitly local disposable server. */
-  beachConnect(url:string,nick:string) {
+  beachConnect(url:string,nick:string,gender:'m'|'f'='m',mode:'register'|'login'='register') {
     const target=new URL(url);
     if(target.protocol!=='ws:' || target.hostname!=='127.0.0.1' || !target.port) throw Error('test server must be loopback');
     localStorage.setItem('losgorod_server',url);
     g.openEditor=()=>{};
-    game.enterOnline(nick,'m',false,false,{mode:'register',password:'temporary-beach-password'});
+    game.enterOnline(nick,gender,false,false,{mode,password:'temporary-beach-password'});
   },
   /** Test-only probes for real server → real Game admin commands. */
   adminSetVitals(health:number,food:number,water:number,energy:number) {
@@ -455,6 +603,68 @@ const viewCharacters = () => {
     const visiblePixels=visibleDelta(()=>{p.char.root.visible=false;},()=>{p.char.root.visible=true;});
     return {stage,state:p.state,pose:p.lastPose,depth:game.L.river.depth(p.x,p.z),y:p.char.root.position.y,
       visiblePixels,x:p.x,z:p.z};
+  },
+  polishNeonView(surface:'road'|'parking') {
+    // A parked, normally placed vehicle has y=0; the road and the car-park
+    // surfaces have their own raised render layers. Test the actual world.
+    for(const v of [...game.vehicles]) if((v as any).__fixture) game.removeVehicle(v);
+    const x=-132,z=surface==='road'?470:444;
+    setPosition(x,z);game.state.gameTime=22*60;g.updateEnvironment();game.player.root.visible=false;
+    for(const r of g.remotes.values()){r.char.root.visible=false;r.tag.visible=false;}
+    const v=new Vehicle('lada','static','#20232b');(v as any).__fixture=true;
+    v.model.applyTuning({...v.model.tuning,neon:'#ff00e5'});v.place(x,z,0,0);game.addVehicle(v);
+    const light=v.model.neon;if(!light)throw Error('missing neon');
+    camera(x+5.8,2.7,z+6.7,x,.5,z);
+    const visiblePixels=visibleDelta(()=>{light.visible=false;},()=>{light.visible=true;});
+    return {surface,vehicleY:v.y,neonY:light.position.y,visiblePixels};
+  },
+  polishStreetSlotView() {
+    const p=game.L.props.find(p=>p.t==='slot' && p.x<game.L.beach.x1);
+    if(!p)throw Error('beach slot missing');
+    const a=p.r??0, fx=Math.sin(a),fz=Math.cos(a);
+    setPosition(p.x+fx*2,p.z+fz*2);game.state.gameTime=12*60;g.updateEnvironment();game.player.root.visible=false;
+    camera(p.x+fx*3.5+fz*.7,2.0,p.z+fz*3.5-fx*.7,p.x,1.15,p.z);
+    const labels:THREE.Object3D[]=[],symbols:THREE.Object3D[]=[];
+    game.W.root.traverse(o=>{
+      if(o.userData.matKey==='sign:777 JACKPOT|#4c1d95')labels.push(o);
+      if(o.userData.matKey==='slot:seven' || o.userData.matKey==='slot:star')symbols.push(o);
+    });
+    const delta=(nodes:THREE.Object3D[])=>{
+      const visibility=nodes.map(o=>o.visible);
+      return visibleDelta(()=>nodes.forEach(o=>{o.visible=false;}),()=>nodes.forEach((o,i)=>{o.visible=visibility[i];}));
+    };
+    const visiblePixels=delta(labels),symbolPixels=delta(symbols);
+    const prompt=g.findPrompt();let panel=null;
+    if(prompt?.text.includes('Игровой автомат')){prompt.act();panel=g.panel;g.closePanel();}
+    return {visiblePixels,symbolPixels,...reelGlyphs(symbols),prompt:prompt?.text,panel};
+  },
+  polishCasinoSlotView() {
+    const b=game.L.buildings.find(b=>b.kind==='casino' && b.enter && !b.removed);
+    if(!b)throw Error('casino missing');
+    game.state.money=60000;game.enterBuilding(b,true);if(!g.interior)throw Error('casino did not open');
+    game.player.root.visible=false;g.updateEnvironment();
+    const acts=g.interior.acts.filter((a:any)=>a.action==='casino_slot');
+    if(!acts.length)throw Error('casino slot interactions missing');
+    const results=acts.map((a:any)=>{
+      const pos={x:a.x,z:a.z};g.activeCol.pushCircle(pos,.35,0,1.7,.45);
+      setPosition(pos.x,pos.z);const prompt=g.findPrompt();let panel=null;
+      if(prompt?.text.includes('игровой автомат')){prompt.act();panel=g.panel;g.closePanel();}
+      return {displacement:Math.hypot(pos.x-a.x,pos.z-a.z),prompt:prompt?.text,panel};
+    });
+    // The second cabinet is away from the entrance column, so the inspection
+    // view shows its face clearly while all cabinets are tested above.
+    const first=acts[1]??acts[0], x=first.x-.9, z=first.z;
+    camera(first.x+2.5,1.9,z+1.1,x,1.25,z);
+    const labels:THREE.Object3D[]=[],symbols:THREE.Object3D[]=[];
+    g.interior.group.traverse((o:THREE.Object3D)=>{
+      if(o.userData.matKey==='sign:777 JACKPOT|#4c1d95')labels.push(o);
+      if(o.userData.matKey==='slot:seven' || o.userData.matKey==='slot:star')symbols.push(o);
+    });
+    const delta=(nodes:THREE.Object3D[])=>{
+      const visibility=nodes.map(o=>o.visible);
+      return visibleDelta(()=>nodes.forEach(o=>{o.visible=false;}),()=>nodes.forEach((o,i)=>{o.visible=visibility[i];}));
+    };
+    return {results,visiblePixels:delta(labels),symbolPixels:delta(symbols),...reelGlyphs(symbols)};
   },
   scooter(id:string) {
     const spec=VEHICLES[id]; if (!spec) throw Error('unknown scooter');

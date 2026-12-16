@@ -24,8 +24,10 @@ Object.assign(g,{state:{vehicles:[own]},inVeh:vehicle,passenger:false,soloDetain
   scene:{add(){}},player:{root:{scale:{setScalar(){}}},setItem(){}},col:{solidAt:()=>false,groundAt:()=>0},
   headlight:{intensity:0},neonLight:{intensity:0},sound:{door(){},engine(){},heliSound(){}},
   toast:(s:string)=>notices.push(s),save:()=>{saves++;return true;}});
+g.activeCol=g.col;
 g.exitVehicle();assert.equal(saves,1);assert.equal(g.inVeh,null);assert.equal(vehicle.speed,0);
-g.inVeh=vehicle;vehicle.speed=4;g.exitVehicle();assert.equal(saves,1);assert.equal(g.inVeh,vehicle);assert.match(notices.at(-1)!,/Остановитесь/);
+g.inVeh=vehicle;vehicle.speed=4;g.activeCol=g.col;
+g.exitVehicle();assert.equal(saves,1);assert.equal(g.inVeh,vehicle);assert.match(notices.at(-1)!,/Остановитесь/);
 vehicle.speed=0;g.passenger=true;g.exitVehicle();assert.equal(saves,1,'пассажир не сохраняет чужое положение');
 g.inVeh=vehicle;g.passenger=false;g.exitVehicle(true);assert.equal(saves,1,'принудительный выход не запускает дополнительное сохранение');
 console.log('✓ припаркованные машины: приоритет последней, ближайшие и запись при обычном выходе');

@@ -48,9 +48,9 @@ const scooter=new Vehicle(owned.type,'owned',owned.color,owned);scooter.place(ow
 const scene=new THREE.Scene(),vehGroup=new THREE.Group(),player=new Character(state.look);scene.add(vehGroup,player.root);vehGroup.add(scooter.model.group);
 const g=Object.create(Game.prototype) as any;
 Object.assign(g,{state,L,scene,vehGroup,vehicles:[scooter],player,px:house.door.x,pz:house.door.z,py:0,pa:0,
-  interior:null,interiorKind:null,inVeh:null,rideRemote:null,lying:false,carrying:false,carriedScooter:null,
+  interior:null,interiorKind:null,inVeh:null,rideRemote:null,lying:false,carrying:false,carriedScooter:null,scooterCharges:new Map(),
   col:new Collision(L.colliders),W:{root:new THREE.Group(),chunks:[]},camera:new THREE.PerspectiveCamera(),marker:{visible:false},sun:{visible:true},
-  drawDist:()=>160,peds:{peds:[],clearStatic(){},addStatic(){}},sound:{door(){},coin(){},error(){}},rng:{next:()=>.5},
+  headlight:{intensity:0},neonLight:{intensity:0},drawDist:()=>160,peds:{peds:[],clearStatic(){},addStatic(){}},sound:{door(){},coin(){},error(){},ensure(){},engine(){},heliSound(){}},questEvent(){},rng:{next:()=>.5},
   toast(){},syncCourierVisual(){},syncHomeSpeakerVisual(){},takenBy(){return null;},
   online:false,onlineRequired:false,offlineWalk:false,initializing:false,disposed:false,economyLabPaused:false,bankSync:false,
 });
@@ -64,14 +64,20 @@ g.previewTuning(owned.uid,{...owned.tuning,paint:'#abcdef'});
 assert.deepEqual(scooter.model.group.position.toArray(),[0,.9,.64],'tuning preview preserves the hand attachment');
 g.enterBuilding(house,true);assert(g.interior && g.state.location.b===house.id,'carry through the real home entrance');
 g.syncScooterScene();assert.equal(scooter.model.group.parent,player.root,'interior transition does not dispose the held scooter');
-failWrite=true;assert.equal(g.chargeScooterAtHome(scooter),false);assert.equal(scooter.fuel,42,'failed local write rolls charging back');failWrite=false;
-assert(g.chargeScooterAtHome(scooter));assert.equal(scooter.fuel,100);assert.equal(state.money,1000,'home charging is free');
+assert.equal(g.chargeScooterAtHome(scooter),false,'put it down before charging');
 assert(g.save());let read=readSoloSave();assert.equal(read.status,'ok');
 if(read.status==='ok') assert.deepEqual(read.state.vehicles[0].scooterIndoor?.location,{b:house.id},'closing while carrying restores the scooter in this interior');
 let dropped=false;
 for(let z=g.interior.bounds.z0+1;z<g.interior.bounds.z1-1&&!dropped;z+=.8)for(let x=g.interior.bounds.x0+1;x<g.interior.bounds.x1-1&&!dropped;x+=.8){g.px=x;g.pz=z;g.py=0;g.pa=0;dropped=g.putDownScooter();}
 assert(dropped,'there is room to put the scooter down in the actual house');
 assert.equal(scooter.model.group.parent,scene);assert(owned.scooterIndoor);const indoor={...owned.scooterIndoor!};
+g.px=scooter.x;g.pz=scooter.z;g.py=scooter.y;
+const realNow=Date.now;let now=1000000;Date.now=()=>now;
+assert(g.chargeScooterAtHome(scooter));now+=179999;g.updateScooterCharges();assert.equal(scooter.fuel,42,'not before three minutes');
+failWrite=true;now++;g.updateScooterCharges();assert.equal(scooter.fuel,42,'failed persistence rolls back charging');failWrite=false;
+assert(g.chargeScooterAtHome(scooter));now+=180000;g.updateScooterCharges();
+assert.equal(scooter.fuel,100);assert.equal(state.money,1000,'home charging is free');Date.now=realNow;
+
 assert.deepEqual(owned.pos,outsideFallback,'indoor parking does not overwrite outdoor fallback with interior coordinates');
 g.exitInterior();g.syncScooterScene();assert.equal(scooter.model.group.visible,false,'no duplicate parked outside');
 g.camera.position.set(scooter.x,0,scooter.z);g.updateChunks();assert.equal(scooter.model.group.visible,false,'outdoor distance culling cannot resurrect an indoor scooter');
@@ -81,7 +87,20 @@ assert(g.save());read=readSoloSave();assert.equal(read.status,'ok');
 if(read.status==='ok'){assert.deepEqual(read.state.vehicles[0].scooterIndoor,indoor);assert(usableOnlineSnapshot(read.state));}
 g.enterBuilding(house,true);g.syncScooterScene();assert.equal(scooter.model.group.parent,scene);assert.equal(scooter.model.group.visible,true);
 g.px=scooter.x;g.pz=scooter.z;g.py=scooter.y;
+g.tryEnterVehicle();assert.equal(g.inVeh,scooter,'can mount the owned scooter inside the home');
+const beforeRide={x:scooter.x,z:scooter.z},warnings:string[]=[];
+Object.assign(g,{settings:{transmission:'auto'},input:{move:()=>({x:0,y:1}),down:()=>false,pressed:()=>false,vDown:()=>false,vPressed:()=>false},
+  cruise:0,autopilot:false,driftAssist:false,buzzT:0,passenger:false,rental:null,job:null,
+  isWater:()=>false,driveByUpdate(){},updateExhaust(){},toast:(t:string)=>warnings.push(t),indoorScooterWarningAt:0,
+  peds:{peds:[{kind:'static',x:scooter.x,z:scooter.z}],clearStatic(){},addStatic(){}}});
+for(let i=0;i<50;i++) g.updateDriving(1/60);
+assert(Math.hypot(scooter.x-beforeRide.x,scooter.z-beforeRide.z)>.05,'the real driving update uses indoor collision');
+assert(warnings.some(t=>t.includes('не катайтесь')),'nearby NPCs object to indoor riding');
+g.exitVehicle();assert.equal(g.inVeh,null);assert.equal(owned.scooterIndoor?.x,scooter.x,'dismount saves the indoor position');
+g.px=scooter.x;g.pz=scooter.z;g.py=scooter.y;
+scooter.fuel=30;owned.fuel=30;assert(g.chargeScooterAtHome(scooter));
 assert(g.pickUpScooter(scooter),'can pick it up after returning home');
+assert.equal(g.scooterCharges.size,0,'lifting the scooter cancels charging');
 scooter.fuel=30;owned.fuel=30;state.properties=[];
 assert.equal(g.chargeScooterAtHome(scooter),false,'a guest cannot charge in somebody else’s home');
 state.properties.push(`${house.id}:0`);

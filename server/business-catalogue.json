@@ -1260,6 +1260,19 @@
       ]
     },
     {
+      "id": "building:787",
+      "kind": "clothes",
+      "name": "Одежда «Мода»",
+      "x": 559.5,
+      "z": 771.3,
+      "legacyPrice": null,
+      "legacyIncome": null,
+      "items": {},
+      "services": [
+        "clothes"
+      ]
+    },
+    {
       "id": "building:805",
       "kind": "gunshop",
       "name": "Оружейный «Арсенал»",
@@ -1332,6 +1345,19 @@
       "name": "Одежда «Мода»",
       "x": 799.5,
       "z": 831.3,
+      "legacyPrice": null,
+      "legacyIncome": null,
+      "items": {},
+      "services": [
+        "clothes"
+      ]
+    },
+    {
+      "id": "building:861",
+      "kind": "clothes",
+      "name": "Одежда «Мода»",
+      "x": 919.5,
+      "z": 788.7,
       "legacyPrice": null,
       "legacyIncome": null,
       "items": {},

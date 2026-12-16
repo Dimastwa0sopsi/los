@@ -70,4 +70,24 @@ for(const cabin of cabins) {
   const prompt=game.findPrompt();
   assert(prompt?.text.includes('переодеться'),`reachable booth prompt at ${cabin.x}, ${cabin.z}`);
 }
-console.log(`✓ ${cabins.length} кабинок доступны снаружи с учётом коллизий`);
+// Walk a standing player's collision circle through the actual open fronts,
+// not just to the prompt. Both shower bays need an unobstructed approach.
+function clearApproach(label:string,x0:number,z0:number,x1:number,z1:number) {
+  for(let i=0;i<=40;i++) {
+    const expected={x:x0+(x1-x0)*i/40,z:z0+(z1-z0)*i/40}, p={...expected};
+    col.pushCircle(p,.3,0,1.7,.45);
+    assert(Math.hypot(p.x-expected.x,p.z-expected.z)<1e-6,`${label}: blocked at ${expected.x}, ${expected.z}`);
+  }
+}
+for(const cabin of cabins) clearApproach('cabin',cabin.x,cabin.z-2,cabin.x,cabin.z-.2);
+const showers=layout.props.filter(p=>p.t==='shower');assert.equal(showers.length,cabins.length);
+for(const shower of showers) {
+  for(const side of [-.75,.75]) clearApproach('shower',shower.x+side,shower.z-2,shower.x+side,shower.z-.2);
+  const bin=layout.props.find(p=>p.t==='trash' && Math.abs(p.x-(shower.x+2.2))<1e-6 && Math.abs(p.z-(shower.z-2))<1e-6);
+  assert(bin,'the bin is moved aside, not deleted');
+  const hasBox=(x:number)=>layout.colliders.some(b=>Math.abs((b.x0+b.x1)/2-x)<1e-6 &&
+    Math.abs((b.z0+b.z1)/2-(shower.z-2))<1e-6 && Math.abs(b.x1-b.x0-.5)<1e-6 && b.y1===.9);
+  assert(hasBox(bin.x) && !hasBox(shower.x+1.2),'bin collider follows its visible location');
+}
+clearApproach('route to fishing shop',-172,520,-147,520);
+console.log(`✓ ${cabins.length} кабинок, ${showers.length*2} душевых проходов и путь к магазину свободны от коллизий`);

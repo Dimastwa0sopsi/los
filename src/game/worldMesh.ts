@@ -1,4 +1,5 @@
 import { beachParkingTurn, beachParkingTurnTrim, beachParkingTurnMarkings, visibleRoadIntervals } from './roadSurface';
+import { addSlotMachine } from './slotMachineModel';
 import { crosswalksForEdge } from './roadMarkings';
 import { generateSpeedCameras } from './speedCameras';
 // Построение 3D-мира из раскладки: чанки, объединённая геометрия, инстансы
@@ -6,11 +7,12 @@ import * as THREE from 'three';
 import { CHUNK, CELL, ROAD_W, N, SIDEWALK } from './config';
 import type { WorldLayout, Building, Prop } from './worldgen';
 import { Batcher, T, M, stripQuad } from './geom';
-import { FACADE_TILE, mat, getTex, GFX } from './textures';
+import { mat, getTex, GFX } from './textures';
 import { KIOSK_TYPES } from './data';
 import { streetMeme } from './memePictures';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoofSigns, selectBuildingSigns, wallSign, wallSignBand } from './roofSigns';
+
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -251,10 +253,13 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
   {
     const fb = new Batcher();
     const be0 = L.beach;
+    let foamV = 0;
     for (let z = be0.z0 - 10; z < be0.z1 + 10; z += 4) {
       const a = L.river.center(z) + L.river.half, c = L.river.center(z + 4) + L.river.half;
-      stripQuad(fb, 'foam', a - 0.9, z, c - 0.9, z + 4, 3.6, WATER_Y + 0.012, 2.4);  // вал прибоя на самой воде
-      stripQuad(fb, 'foam', a + 2.6, z, c + 2.6, z + 4, 3.4, 0.112, 1.8);           // язык пены на песке
+      // Accumulate arc length so even curved segments share their V boundary.
+      stripQuad(fb, 'foam', a - 0.9, z, c - 0.9, z + 4, 3.6, WATER_Y + 0.012, 12, foamV);
+      stripQuad(fb, 'foam', a + 2.6, z, c + 2.6, z + 4, 3.4, 0.112, 12, foamV);
+      foamV += Math.hypot(c - a, 4) / 12;
     }
     const built = fb.build();
     if (built.length) { shore = built[0]; shore.renderOrder = 4; root.add(shore); }
@@ -449,27 +454,40 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
     const w = Math.min(CHUNK / 2, ind.x1 - x), d = Math.min(CHUNK / 2, ind.z1 - z);
     B(x + w / 2, z + d / 2).add('tex:asphalt', T.plane, M(x + w / 2, 0.02, z + d / 2, 0, w, d, 1, -Math.PI / 2), 8);
   }
-  // ---------- Пляж: живая береговая линия по полосам ----------
-  // Мокрый песок следует за руслом (bankE(z) меняется по Z), дальше сухой песок
-  // с дюнами, у променада — галечная полоса. Раньше был один прямоугольник песка,
-  // из-за чего берег выглядел линейкой, а плитка променада уходила под песок.
+  // ---------- Beach surface ----------
+  // Adjacent strips share their exact boundary vertices. Offsetting each
+  // curved segment by its own perpendicular left tiny triangular gaps where
+  // the grass showed through between otherwise adjacent sand tiles.
   const be = L.beach;
   const bankAt = (z: number) => L.river.center(z) + L.river.half;
   {
-    const STEP = 8;
-    const zs: number[] = [];
-    for (let z = be.z0 - 20; z < be.z1 + 20; z += STEP) zs.push(z);
-    for (let i = 0; i < zs.length - 1; i++) {
-      const z0 = zs[i], z1 = zs[i + 1];
-      const b0 = bankAt(z0), b1 = bankAt(z1), bm = bankAt((z0 + z1) / 2);
-      const bb = B(bm, (z0 + z1) / 2);
-      // вода → мокрый песок: полоса 14 м вдоль кромки
-      stripQuad(bb, 'tex:sandwet', b0 + 6.6, z0, b1 + 6.6, z1, 13.4, 0.104, 9);   // от кромки воды вглубь
-      // сухой песок до галечной полосы
-      const dryFrom = bm + 12, dryTo = be.x1 - 12;
-      if (dryTo > dryFrom + 2) stripQuad(bb, 'tex:sand', (b0 + 12 + dryTo) / 2, z0, (b1 + 12 + dryTo) / 2, z1, dryTo - dryFrom, 0.1, 7);
-      // галька перед променадом
-      stripQuad(bb, 'tex:pebble', be.x1 - 7, z0, be.x1 - 7, z1, 10, 0.108, 6);
+    const STEP=8, dryTo=be.x1-12, pebbleTo=be.x1-2, fadeWidth=24;
+    const fadeQuad=(bb:Batcher,pts:[number,number][],uv:[number,number][])=>{
+      // The four points go left-to-right then along +Z. Reverse the winding
+      // for an upward normal, preserving the UV at each shared vertex.
+      const order=[0,3,2,0,2,1];
+      bb.raw('beachfade',order.flatMap(i=>[pts[i][0],.102,pts[i][1]]),order.flatMap(i=>uv[i]));
+    };
+    for(let z0=be.z0;z0<be.z1;z0+=STEP){
+      const z1=Math.min(z0+STEP,be.z1), b0=bankAt(z0), b1=bankAt(z1);
+      const bb=B((b0+b1)/2,(z0+z1)/2);
+      flat4(bb,'tex:sandwet',[[b0-.25,z0],[b0+13.4,z0],[b1+13.4,z1],[b1-.25,z1]],.104,9);
+      if(Math.max(b0,b1)+12.8<dryTo)
+        flat4(bb,'tex:sand',[[b0+12.8,z0],[dryTo,z0],[dryTo,z1],[b1+12.8,z1]],.1,7);
+      flat4(bb,'tex:pebble',[[dryTo,z0],[pebbleTo,z0],[pebbleTo,z1],[dryTo,z1]],.108,6);
+      // A separate transparent strip gradually blends the promenade edge into
+      // the grass; pavement and boardwalk remain above it.
+      fadeQuad(bb,[[pebbleTo,z0],[be.x1+13,z0],[be.x1+13,z1],[pebbleTo,z1]],
+        [[z0/7,1],[z0/7,0],[z1/7,0],[z1/7,1]]);
+    }
+    for(const side of [-1,1]) for(let t=0;t<fadeWidth;t+=STEP){
+      const ta=t, tb=Math.min(t+STEP,fadeWidth);
+      const z0=side<0?be.z0-fadeWidth+ta:be.z1+ta;
+      const z1=side<0?be.z0-fadeWidth+tb:be.z1+tb;
+      const v0=side<0?ta/fadeWidth:1-ta/fadeWidth, v1=side<0?tb/fadeWidth:1-tb/fadeWidth;
+      const b0=bankAt(z0),b1=bankAt(z1),bb=B((b0+b1)/2,(z0+z1)/2);
+      fadeQuad(bb,[[b0-.25,z0],[pebbleTo,z0],[pebbleTo,z1],[b1-.25,z1]],
+        [[(b0-.25)/7,v0],[pebbleTo/7,v0],[pebbleTo/7,v1],[(b1-.25)/7,v1]]);
     }
   }
   // прогулочные тропы: набережная вдоль моря + поперечные дорожки к воде
@@ -507,10 +525,13 @@ export async function buildWorldMeshes(L: WorldLayout, progress: (p: number, lab
     const building = L.buildings[i];
     if (building.removed) continue;
     if (building.kind === 'auction') {
-      buildBuilding(auctionBatcher, building); roofSigns.add(building, auctionBatcher, 'auction'); continue;
+      buildBuilding(auctionBatcher, building, false); roofSigns.add(building, auctionBatcher, 'auction'); continue;
     }
-    const batch = B(building.x, building.z);
-    if (building.kind === 'parkade') buildParkade(batch, building); else buildBuilding(batch, building, signedBuildings.has(building.id));
+    const batch = B(building.x, building.z), key = Math.floor(building.x / CHUNK) + ',' + Math.floor(building.z / CHUNK);
+    if (building.kind === 'parkade') buildParkade(batch, building);
+    else {
+      buildBuilding(batch, building, signedBuildings.has(building.id));
+    }
     roofSigns.add(building, batch, Math.floor(building.x / CHUNK) + ',' + Math.floor(building.z / CHUNK));
     const poster=streetMeme(L.buildings[i]);
     if (poster) {
@@ -771,7 +792,7 @@ function buildingDetails(b: Batcher, bd: Building, signed: boolean) {
   const at = (u: number, out: number) => ({ x: fx + (alongX ? u : 0) + ox * out, z: fz + (alongX ? 0 : u) + oz * out });
   const light = bd.facade === 'glass' ? 'c:#9aa4b0' : 'c:#dcd8cf';
   if (bd.kind === 'tower') {
-    b.box('c:#1d2733', x, 0, z, w + 0.3, 4.6, d + 0.3); // остеклённый лобби-этаж
+    b.box('c:#1d2733', x, 0, z, w + 0.3, .22, d + 0.3); // low plinth, not across the openings
     b.box('c:#bfc5cc', x, 4.6, z, w + 0.5, 0.35, d + 0.5);
     b.box('c:#c9ced4', x, h - 0.2, z, w + 0.4, 0.5, d + 0.4); // венчающий пояс
     if (GFX.pbr) for (const sx of [-1, 1]) { b.box('c:#aab2bc', x + sx * (w / 2 + 0.12), 4.9, z, 0.18, h - 5.1, 0.6); b.box('c:#aab2bc', x, 4.9, z + sx * (d / 2 + 0.12), 0.6, h - 5.1, 0.18); }
@@ -787,7 +808,7 @@ function buildingDetails(b: Batcher, bd: Building, signed: boolean) {
     const dw = 1.9, half = (faceW - dw) / 2 - 0.6;
     for (const sgn of [-1, 1]) {
       const c = at(sgn * (dw / 2 + half / 2 + 0.3), 0.05);
-      b.add('glass:0.55', T.box, M(c.x, 1.55, c.z, a, half, 2.2, 0.06));
+      // The recessed display glazing is part of the facade shell.
       b.add('c:#2b2f36', T.box, M(c.x, 0.42, c.z, a, half + 0.1, 0.12, 0.12));
       b.add('c:#2b2f36', T.box, M(c.x, 2.68, c.z, a, half + 0.1, 0.1, 0.12));
     }
@@ -810,7 +831,14 @@ function buildingDetails(b: Batcher, bd: Building, signed: boolean) {
         const u = 4 * k + 2 - base; const c = at(u, 0.6);
         b.add('c:#d4d0c8', T.box, M(c.x, f * 3.2 + 0.05, c.z, a, 2.8, 0.14, 1.2));
         const rl = at(u, 1.17);
-        b.add(lux ? 'glass:0.4' : 'c:#3b3f46', T.box, M(rl.x, f * 3.2 + 0.62, rl.z, a, 2.8, 0.95, 0.05));
+        const panel = lux ? 'glass:0.4' : 'c:#3b3f46';
+        b.add(panel, T.box, M(rl.x, f * 3.2 + 0.62, rl.z, a, 2.8, 0.95, 0.05));
+        // Return the guard to the wall at both ends, rather than leaving the
+        // balcony open-sided. Materials match the front on luxury buildings.
+        for (const side of [-1, 1]) {
+          const end=at(u + side * 1.375, .6);
+          b.add(panel, T.box, M(end.x, f * 3.2 + .62, end.z, a, .05, .95, 1.14));
+        }
         if (!lux) b.add('c:#2a2d33', T.box, M(rl.x, f * 3.2 + 1.1, rl.z, a, 2.85, 0.05, 0.08));
       }
     }
@@ -867,6 +895,32 @@ function buildGreenhouse(b: Batcher, bd: Building) {
 }
 
 // ---------- здание ----------
+/** Visual entrance; interaction and collision continue to use bd.door. */
+function apartmentEntrance(b:Batcher, bd:Building) {
+  const a=bd.door.a, ox=Math.sin(a), oz=Math.cos(a), rx=Math.cos(a), rz=-Math.sin(a);
+  const fx=bd.door.x-ox*1.3,fz=bd.door.z-oz*1.3;
+  const part=(matKey:string,u:number,y:number,out:number,w:number,h:number,d:number)=>
+    b.add(matKey,T.box,M(fx+rx*u+ox*out,y,fz+rz*u+oz*out,a,w,h,d));
+  const label=(text:string,u:number,y:number,w:number,h:number)=>
+    b.add('sign:'+text,T.plane,M(fx+rx*u+ox*.12,y,fz+rz*u+oz*.12,a,w,h,1));
+  const lux=!!bd.comfort || bd.cls==='lux';
+  // Intercom is integrated into the door jamb, next to the handle.
+  part(lux?'c:#c4c8c7':'c:#a8aeac',0,1.22,.08,2.0,2.46,.14);
+  part(lux?'c:#374750':'c:#475c60',-.12,1.19,.16,1.52,2.32,.10);
+  part(lux?'c:#86a4ae':'c:#78919a',-.12,1.72,.225,1.18,.46,.02);
+  part('c:#d1d5db',.45,1.12,.25,.045,.32,.05);
+  part('c:#1f2937',.81,1.25,.19,.25,.42,.08);
+  part('c:#93c5a8',.81,1.33,.24,.14,.10,.02);
+  for(let r=0;r<3;r++)for(let c=0;c<3;c++) part('c:#d1d5db',.75+c*.06,1.15-r*.065,.245,.025,.025,.02);
+  part(lux?'c:#c4c4bd':'c:#64748b',0,2.82,.85,2.7,.14,1.7);
+  // One understated apartment-range plaque and a pair of paper notices.
+  label('КВ. 1–6|#475569',-1.30,2.08,.66,.21);
+  for(const [u,y,title] of [[-1.30,1.65,'СОБРАНИЕ'],[-1.32,1.20,'ОБЪЯВЛЕНИЕ']] as const) {
+    part('c:#f6f2e8',u,y,.075,.40,.50,.018);
+    b.add('notice:'+title,T.plane,M(fx+rx*u+ox*.088,y,fz+rz*u+oz*.088,a,.38,.48,1));
+  }
+
+}
 const FACADE_TINTS: Record<string, string[]> = {
   plaster: ['#ffffff', '#f6e3c4', '#e9d6ec', '#d6ecd9', '#f7cfb3', '#dfe7f5'], panel: ['#ffffff', '#e5e7eb', '#dbeafe', '#fdf0c4', '#f3dede'],
   brick: ['#ffffff', '#d9c4b6', '#c8a08c', '#e8d8cf'], office: ['#ffffff', '#e2e8f0', '#d6d3d1', '#f5ecd9'], glass: ['#ffffff', '#c7ddff', '#b6f0d8', '#e9d5ff', '#ffe2c2'],
@@ -874,13 +928,12 @@ const FACADE_TINTS: Record<string, string[]> = {
 };
 function buildComfortBuilding(b:Batcher,bd:Building) {
   const {x,z,w,d,h}=bd;
-  // Segmented dark-blue glazing and light, offset framing inspired by modern residential towers.
-  b.box('facade:glass:#c7ddff',x,0,z,w,h,d,0,[FACADE_TILE.w,FACADE_TILE.h]);
-  b.box('c:#273343',x,0,z,w+.2,3.4,d+.2);
+  b.box('facade:glass:#c7ddff',x,0,z,w,h,d,0,[16,12.8]);
+  b.box('c:#273343',x,0,z,w+.2,.2,d+.2);
   for(const side of [-1,1]){
     for(let i=0;i<3;i++){
       const xx=x+(i-1)*(w/3), width=w/3-.3, offset=((i+bd.id)%2)*3.2;
-      b.box(i===1?'facade:office:#d6d3d1':'facade:glass:#c7ddff',xx,3.4,z+side*(d/2+.03),width,h-3.4,.09,0,[FACADE_TILE.w,FACADE_TILE.h]);
+      b.box(i===1?'facade:office:#d6d3d1':'facade:glass:#c7ddff',xx,3.4,z+side*(d/2+.03),width,h-3.4,.09,0,[16,12.8]);
       for(let y=5+offset;y<h-3;y+=12.8){
         // The final decorative frame can be shorter than a full storey: it
         // must stop below the roof rather than crossing the rooftop name.
@@ -895,26 +948,23 @@ function buildComfortBuilding(b:Batcher,bd:Building) {
     for(let y=6;y<h-3;y+=12.8)b.box('c:#e2e8e8',x+side*(w/2+.1),y,z,.15,.16,d);
   }
   b.box('c:#202b37',x,h,z,w+.25,.4,d+.25);
-  b.box('glass:0.32',x,0,z+d/2+.08,3.2,2.5,.12);
-  b.box('c:#e6e7e5',x,2.5,z+d/2+.12,4.3,.14,.2);
-  b.box('c:#d8d9d7',x,2.85,z+d/2+.75,5.2,.14,1.6);
+  apartmentEntrance(b,bd);
 }
-function buildBuilding(b: Batcher, bd: Building, signed = false) {
+function buildBuilding(b: Batcher, bd: Building, signed: boolean) {
   const { x, z, w, d, h } = bd;
   if(bd.comfort){buildComfortBuilding(b,bd);return;}
   if (bd.kind === 'vguntruck') return;   // оружейный грузовик рисуется как реквизит (prop guntruck)
   if (bd.kind === 'greenhouse') { buildGreenhouse(b, bd); return; }
   const tints = FACADE_TINTS[bd.facade];
   const facadeKey = 'facade:' + bd.facade + (tints ? ':' + tints[bd.id % tints.length] : '');
+  b.box(bd.kind === 'banya' ? 'tex:woodpanel' : facadeKey, x, 0, z, w, bd.roof === 'gable' ? h * .62 : h, d, 0, [16, 12.8]);
   if (bd.roof === 'gable') {
-    b.box(bd.kind === 'banya' ? 'tex:woodpanel' : facadeKey, x, 0, z, w, h * 0.62, d, 0, [10, 12]);
     b.box('c:#88837b', x, 0, z, w + 0.12, 0.18, d + 0.12); // low sill, not across the door
     const alongX = w >= d;
     b.add('c:' + (bd.color ?? '#7f1d1d'), T.prism, M(x, h * 0.62, z, alongX ? 0 : Math.PI / 2, (alongX ? w : d) + 0.6, h * 0.38, (alongX ? d : w) + 0.8));
     if (bd.kind === 'banya') b.box('c:#44403c', x + w * 0.25, h * 0.65, z, 0.25, 0.9, 0.25);
     if (bd.kind === 'vhouse' || bd.kind === 'house') b.box('c:#57534e', x + (alongX ? w * 0.25 : 0), h * 0.7, z + (alongX ? 0 : d * 0.25), 0.6, h * 0.45, 0.6);
   } else {
-    b.box(facadeKey, x, 0, z, w, h, d, 0, [FACADE_TILE.w, FACADE_TILE.h]);
     buildingDetails(b, bd, signed);
     b.box('tex:roof', x, h, z, w + 0.3, 0.35, d + 0.3, 0, 6);
     if (GFX.pbr && bd.kind !== 'factory' && bd.kind !== 'warehouse') {
@@ -930,10 +980,12 @@ function buildBuilding(b: Batcher, bd: Building, signed = false) {
   const fx = bd.door.x - ox * 1.25, fz = bd.door.z - oz * 1.25; // на фасаде
   const shop = bd.facade === 'shop' || bd.facade === 'mall' || bd.facade === 'glass';
   const dw = bd.kind === 'mall' ? 6 : bd.kind === 'vhouse' ? 1.1 : 1.6;
-  if (bd.kind !== 'tower' && bd.kind !== 'factory' && bd.kind !== 'warehouse') {
+  if (bd.kind === 'apartment') {
+    apartmentEntrance(b,bd);
+  } else if (bd.kind !== 'tower' && bd.kind !== 'factory' && bd.kind !== 'warehouse') {
     b.add(shop ? 'c:#1e3a5f' : 'c:#4a2c17', T.box, M(fx + ox * 0.03, 1.2, fz + oz * 0.03, a, dw, 2.4, 0.12));
     b.add('c:#d1d5db', T.box, M(fx + ox * 0.05, 2.45, fz + oz * 0.05, a, dw + 0.3, 0.15, 0.14));
-    if (bd.kind === 'apartment' || bd.kind === 'house') b.add('c:#475569', T.box, M(fx + ox * 0.8, 2.8, fz + oz * 0.8, a, 2.6, 0.12, 1.6));
+    if (bd.kind === 'house') b.add('c:#475569', T.box, M(fx + ox * 0.8, 2.8, fz + oz * 0.8, a, 2.6, 0.12, 1.6));
   } else if (bd.kind === 'tower') {
     b.add('c:#1e293b', T.box, M(fx + ox * 0.05, 1.6, fz + oz * 0.05, a, 4, 3.2, 0.12));
   } else {
@@ -1155,6 +1207,15 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
       break;
     }
     case 'gate': break;   // створки ворот — динамические объекты (см. game.ts gates), в статику не запекаются
+    case 'courtpark': {
+      // Four compact bays flank the clear central drive.
+      b.add('tex:asphalt', T.box, M(x,.025+lift,z,0,p.w??19,.05,p.d??12), 8);
+      for(const center of [-6.5,6.5]) for(const row of [-3,3]) {
+        for(const edge of [-1.45,1.45]) b.add('c:#e5e7eb',T.box,M(x+center+edge,.058+lift,z+row,0,.08,.016,5));
+        b.add('c:#e5e7eb',T.box,M(x+center,.058+lift,z+row+(row<0?-2.5:2.5),0,2.9,.016,.08));
+      }
+      break;
+    }
     case 'driveway': b.add('c:' + (p.c ?? '#9a8f7f'), T.box, M(x, 0.02 + lift, z, 0, p.w ?? 3, 0.04, p.d ?? 5)); break;
     // текстурированная плита (настил променада, площадки, дорожки по песку)
     case 'pave': b.add('tex:' + (p.c ?? 'sidewalk'), T.plane, M(x, (p.h ?? 0.12) + lift, z, r, p.w ?? 3, p.d ?? 5, 1, -Math.PI / 2), p.v ?? 4); break;
@@ -1168,11 +1229,26 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
     }
     case 'ball': b.add('c:' + (p.c ?? '#ef4444'), T.sphere, M(x, 0.32, z, r, 0.32, 0.32, 0.32)); b.add('c:#ffffff', T.box, M(x, 0.32, z, r, 0.66, 0.06, 0.06)); break;
     case 'shell': b.add('c:' + (p.c ?? '#f5f0e3'), T.sphere, M(x, 0.1, z, r, 0.16, 0.05, 0.13)); break;
-    // кабинка для переодевания
+    // Changing cabin: an actual open front, not a door drawn on a solid box.
+    // The matching layout colliders cover the same three walls only.
     case 'cabin': {
-      b.box('c:' + (p.c ?? '#38bdf8'), x, 0, z, 1.3, 2.2, 1.3);
-      b.box('c:#e2e8f0', x, 0.05, z - 0.66, 1.0, 1.9, 0.05);
-      b.box('c:#0f172a', x, 2.25, z, 1.4, 0.1, 1.4);
+      const white='c:#f8fafc', blue='c:'+(p.c ?? '#7dd3fc');
+      b.box('tex:boardwalk', x, .10, z, 1.5, .10, 1.5, 0, 1.5);
+      for (const side of [-1,1]) {
+        b.box(blue,x+side*.70,.16,z,.10,2.07,1.5);
+        b.box(white,x+side*.70,.16,z-.70,.12,2.1,.12);
+      }
+      b.box(blue,x,.16,z+.70,1.5,2.07,.10);
+      b.box(white,x,2.20,z,1.62,.14,1.62);
+      b.box('c:#e2e8f0',x,.5,z+.45,1.08,.09,.34);
+      for (const side of [-1,1]) {
+        b.box('c:#94a3b8',x+side*.37,.15,z+.46,.06,.35,.06);
+        // Individual hooks on the inside of the rear wall.
+        b.box('c:#64748b',x+side*.32,1.68,z+.62,.035,.16,.035);
+        b.box('c:#64748b',x+side*.32,1.68,z+.56,.035,.035,.14);
+      }
+      b.box('c:#f1f5f9',x-.56,.23,z-.72,.24,1.76,.04);
+      b.box('c:#f1f5f9',x+.56,.23,z-.72,.24,1.76,.04);
       break;
     }
     // деревянный помост-настил (сход в воду, площадка)
@@ -1241,13 +1317,22 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
       b.add('c:#8f9a5b', T.sphere, M(x, 0.1, z, 0, 0.35, 0.16, 0.35));
       break;
     }
-    // лежак-раскладушка с матрасом
-    case 'sunbed': {
-      const col = 'c:' + (p.c ?? '#e8e2d4');
-      b.add(col, T.box, M(x, 0.34, z, r, 0.72, 0.1, 1.9));
-      b.add(col, T.box, M(x, 0.52, z - 0.78, r, 0.72, 0.1, 0.62, -0.6));
-      for (const [sx, sz] of [[-0.3, -0.85], [0.3, -0.85], [-0.3, 0.85], [0.3, 0.85]] as const)
-        b.box('c:#9ca3af', x + sx, 0.16, z + sz, 0.06, 0.32, 0.06);
+    // The whole chair (including back, frame and legs) rotates around the
+    // layout anchor. Previously only individual boxes rotated, so pieces
+    // crossed and pairs overlapped. The foot end is local +Z.
+    case 'sunbed': case 'lounger': {
+      const col = 'c:' + (p.c ?? '#e8e2d4'), ca=Math.cos(r), sa=Math.sin(r);
+      const part=(key:string,lx:number,y:number,lz:number,w:number,h:number,d:number,rx=0)=>
+        b.add(key,T.box,M(x+ca*lx+sa*lz,y,z-sa*lx+ca*lz,r,w,h,d,rx));
+      part('c:#f8fafc',0,.39,.13,.69,.07,1.36);
+      part(col,0,.44,.13,.62,.07,1.32);
+      part('c:#f8fafc',0,.61,-.64,.69,.07,.70,.58);
+      part(col,0,.65,-.64,.62,.07,.67,.58);
+      part('c:#ffffff',0,.77,-.84,.50,.07,.18,.58);
+      for (const side of [-1,1]) {
+        part('c:#d1d5db',side*.34,.37,.04,.045,.07,1.63);
+        for (const end of [-.64,.68]) part('c:#9ca3af',side*.29,.22,end,.055,.34,.055);
+      }
       break;
     }
     // ---------- городские услуги ----------
@@ -1279,14 +1364,7 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
       b.box('c:#0ea5e9', x, 1.2, z + 0.01, 0.3, 0.08, 0.26);
       break;
     }
-    // игровой автомат с подсвеченным экраном
-    case 'slot': {
-      b.box('c:#7c3aed', x, 0.95, z, 0.9, 1.9, 0.7);
-      b.add('glow:#fbbf24', T.box, M(x, 1.35, z + (r ? 0.36 : 0.36), 0, 0.66, 0.5, 0.04));
-      b.box('c:#111827', x, 0.55, z + 0.36, 0.5, 0.28, 0.06);
-      b.box('c:#f472b6', x, 2.0, z, 1.0, 0.2, 0.8);
-      break;
-    }
+    case 'slot': addSlotMachine(b,x,z,r); break;
     // ломбард: вывеска-щит с золотой монетой
     case 'pawnshop': {
       b.box('c:#334155', x, 0.9, z, 0.3, 1.8, 0.3);
@@ -1356,8 +1434,33 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
     }
     case 'umbrella': b.add('c:#ddd', T.cylB, M(x, 0, z, 0, 0.04, 2.4, 0.04)); b.add('c:' + (p.c ?? '#ef4444'), T.cone, M(x, 2.0, z, 0, 1.4, 0.55, 1.4)); break;
     case 'towel': b.add('c:' + (p.c ?? '#60a5fa'), T.box, M(x, 0.11, z, 0.2, 0.9, 0.02, 1.8)); break;
-    case 'lounger': b.add('c:#f5f5f5', T.box, M(x, 0.3, z, 0.2, 0.65, 0.08, 1.9)); b.add('c:#f5f5f5', T.box, M(x, 0.5, z - 0.7, 0.2, 0.65, 0.06, 0.6, 0.6)); b.add('c:#888', T.box, M(x, 0.13, z, 0.2, 0.6, 0.26, 1.6)); break;
-    case 'lifeguard': for (const [lx, lz] of [[-0.8, -0.8], [0.8, -0.8], [-0.8, 0.8], [0.8, 0.8]]) b.add('c:#fff', T.box, M(x + lx, 1.2, z + lz, 0, 0.12, 2.4, 0.12)); b.add('c:#ef4444', T.box, M(x, 2.5, z, 0, 2, 0.15, 2)); b.add('c:#ef4444', T.box, M(x, 3.4, z, 0, 2.2, 0.1, 2.2)); break;
+    case 'lifeguard': {
+      // Raised enclosed observation hut, with windows towards the water,
+      // cross-braced legs, roof, ladder and a clearly marked rescue post.
+      for (const sx of [-1,1]) for (const sz of [-1,1]) b.box('c:#f8fafc',x+sx*.82,.10,z+sz*.82,.14,1.60,.14);
+      for (const sz of [-1,1]) {
+        b.add('c:#e5e7eb',T.box,M(x,.83,z+sz*.82,0,2.12,.10,.10,0,.72));
+        b.add('c:#e5e7eb',T.box,M(x,.83,z+sz*.82,0,2.12,.10,.10,0,-.72));
+      }
+      b.box('c:#b91c1c',x,1.58,z,2.12,.18,2.12);
+      b.box('c:#f8fafc',x+.82,1.76,z,.12,1.52,1.76);
+      for (const sz of [-1,1]) {
+        b.box('c:#f8fafc',x,1.76,z+sz*.82,1.76,.65,.12);
+        b.box('c:#f8fafc',x,3.10,z+sz*.82,1.76,.18,.12);
+        for (const sx of [-1,1]) b.box('c:#f8fafc',x+sx*.82,2.35,z+sz*.82,.12,.76,.12);
+        b.box('glass:0.35',x,2.42,z+sz*.82,1.58,.62,.05);
+      }
+      // West-facing front has a broad lookout window and rescue sign.
+      b.box('c:#f8fafc',x-.82,1.76,z,.12,.65,1.76);
+      b.box('c:#f8fafc',x-.82,3.10,z,.12,.18,1.76);
+      b.box('glass:0.35',x-.82,2.42,z,.05,.62,1.58);
+      b.box('c:#dc2626',x,3.28,z,2.25,.12,2.25);
+      b.add('c:#ef4444',T.prism,M(x,3.40,z,0,2.2,.52,2.2));
+      b.add('sign:СПАСАТЕЛИ|#b91c1c',T.plane,M(x-.90,2.17,z,-Math.PI/2,1.50,.30,1));
+      for (const side of [-1,1]) b.box('c:#f8fafc',x+1.0,.15,z+side*.32,.08,1.65,.08);
+      for (let i=0;i<6;i++) b.box('c:#f8fafc',x+1.01,.25+i*.23,z,.08,.07,.72);
+      break;
+    }
     case 'container': {
       const c = 'c:' + (p.c ?? '#b91c1c');
       b.add(c, T.box, M(x, 1.3, z, r, 2.5, 2.6, 6));
@@ -1389,7 +1492,41 @@ function buildProp(b: Batcher, p: Prop, lift = 0) {
       break;
     }
     case 'toilet': b.box('c:#dbeafe', x, 0, z, 2.2, 2.5, 2.2); b.box('c:#bfdbfe', x, 2.5, z, 2.5, 0.18, 2.5); b.box('c:#1d4ed8', x, 1.0, z + 1.11, 0.9, 1.9, 0.06); b.box('c:#ffffff', x, 2.05, z + 1.2, 0.5, 0.3, 0.04); break;
-    case 'shower': b.box('c:#94a3b8', x, 0, z, 0.5, 0.12, 0.5); b.box('c:#64748b', x, 0.06, z, 0.16, 2.4, 0.16); b.box('c:#0ea5e9', x, 2.4, z + 0.2, 0.7, 0.12, 0.12); b.box('c:#38bdf8', x, 2.3, z + 0.5, 0.06, 0.3, 0.06); break;
+    // Two open white shower bays with slatted roof and decking, matching the
+    // supplied reference; the side/back walls match the layout's colliders.
+    case 'shower': {
+      const white='c:#f8fafc', metal='c:#94a3b8';
+      b.box('c:#d6c4a7',x,.08,z,3.12,.10,1.85);
+      for (let i=0;i<12;i++) b.box('tex:boardwalk',x-1.43+i*.26,.18,z,.235,.035,1.74,0,1.5);
+      b.box(white,x,.18,z+.85,3.1,2.35,.10);
+      for (const side of [-1,0,1]) b.box(white,x+side*1.50,.18,z,.10,2.35,1.8);
+      for (const side of [-1,0,1]) for (const end of [-1,1]) b.box(white,x+side*1.50,.10,z+end*.85,.12,2.55,.12);
+      for (const end of [-1,1]) b.box(white,x,2.53,z+end*.85,3.20,.12,.12);
+      for (let i=0;i<9;i++) b.box(white,x,2.60,z-.8+i*.20,3.2,.055,.07);
+      for (const side of [-1,1]) {
+        const sx=x+side*.75;
+        b.box(metal,sx,1.10,z+.77,.035,1.18,.035);
+        b.box(metal,sx,2.25,z+.51,.035,.035,.53);
+        b.add(metal,T.cyl,M(sx,2.20,z+.24,0,.12,.05,.12));
+        b.add('c:#475569',T.cyl,M(sx,1.20,z+.78,0,.095,.05,.095,Math.PI/2));
+        b.box('c:#e2e8f0',sx,.50,z+.34,.78,.08,.36);
+        for (const dx of [-.29,.29]) b.box(metal,sx+dx,.19,z+.34,.05,.31,.05);
+      }
+      break;
+    }
+    case 'clothesrack': {
+      for (const side of [-1,1]) {
+        b.box('c:#e5e7eb',x+side*.58,.1,z,.08,1.45,.08);
+        b.box('c:#9ca3af',x+side*.58,.10,z,.28,.06,.35);
+      }
+      b.box('c:#e5e7eb',x,1.52,z,1.25,.08,.08);
+      for (const dx of [-.42,-.14,.14,.42]) {
+        b.box('c:#64748b',x+dx,1.27,z-.02,.025,.24,.025);
+        b.box('c:#64748b',x+dx,1.25,z-.10,.025,.025,.16);
+      }
+      b.box('c:#38bdf8',x+.30,.74,z-.08,.30,.45,.035);
+      break;
+    }
     case 'beachstall': {
       // Open wooden stall: counter and produce are scenery only, not shops.
       for (const sx of [-2.3, 2.3]) for (const sz of [-1.45, 1.45])

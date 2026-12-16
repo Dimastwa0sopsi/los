@@ -57,7 +57,10 @@ async function main() {
   for (const p of layout.props) {
     let rx = 0, rz = 0;
     if (p.t === 'umbrella') { rx = 1.4; rz = 1.4; }
-    else if (p.t === 'sunbed' || p.t === 'lounger') { rx = .55; rz = 1.2; }
+    else if (p.t === 'sunbed' || p.t === 'lounger') {
+      const c=Math.abs(Math.cos(p.r ?? 0)), s=Math.abs(Math.sin(p.r ?? 0));
+      rx=(.78*c+1.9*s)/2; rz=(.78*s+1.9*c)/2;
+    }
     else if (p.t === 'towel' || p.t === 'bench') {
       const a = p.t === 'towel' ? .2 : p.r ?? 0;
       const w = p.t === 'towel' ? .9 : p.w ?? 1.8, d = p.t === 'towel' ? 1.8 : p.d ?? .5;
