@@ -115,6 +115,15 @@ function client(port) {
     assert(!a.messages.slice(from).some(m => m.type === 'adm' && m.act === 'item'));
     console.log('✓ реальные WebSocket-команды: предметы 1 и 200; неверные количества не зажимаются и не отправляются');
 
+    // Additional actual WebSocket checks for the new Colab controls.
+    const coord = await expectAdm(a, 'tp', 'tp', { x: 516, z: 492 });
+    assert.equal(coord.x, 516); assert.equal(coord.z, 492);
+    const hospital = await expectAdm(a, 'tp_hospital', 'tp');
+    assert(Number.isFinite(hospital.x) && Number.isFinite(hospital.z));
+    const taken = await expectAdm(a, 'item_take', 'item', { item: 'bread', qty: 1 });
+    assert.equal(taken.mode, 'take'); assert.equal(taken.item, 'bread');
+    console.log('✓ actual teleport coordinates, hospital and item removal packets');
+
     // Move the target over its own authenticated socket, then teleport A.
     b.send({ type: 'move', x: -210, z: 480, rot: 0 });
     await waitFor(async () => (await state()).players.some(p => p.name === 'AdminB' && p.pos_x === -210 && p.pos_z === 480), 'target position did not update');
