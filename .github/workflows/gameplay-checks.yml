@@ -79,6 +79,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check:account-network
+      - run: node scripts/account-orphan-guard-check.cjs
+      - run: python3 scripts/colab-recover-candidate-check.py
+      - run: python3 scripts/colab-recovery-verify-check.py
       - run: npm run check:admin-browser
       - run: npm run check:money-sync
       - run: npm run check:save-authority-lab
