@@ -1,4 +1,4 @@
-import datetime, html, json, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import datetime, html, json, math, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 TEST_MODE = os.environ.get('LOS_COLAB_TEST') == '1'
 LOCAL_MODE = os.environ.get('LOS_COLAB_LOCAL') == '1'
@@ -224,7 +224,7 @@ SELECTORS = {}
 CONN = {'ok': False, 'code': 0, 'pub': 0, 'pub_body': '', 'info': {}, 'why': {}}
 RETRY = {'on': False, 'thread': None}
 CATALOG = {'ids': set(), 'loaded': False}
-ITEMS = {'items': []}
+ITEMS = {'items': [], 'actions': set(), 'loaded': False}
 TARGET = {'name': '', 'id': None}
 LOG_PATH = (os.environ.get('LOS_TEST_SERVER_LOG', '') if TEST_MODE
             else os.environ.get('LOS_PANEL_SERVER_LOG', '') if LOCAL_MODE
@@ -238,11 +238,16 @@ addr = W.Text(value=BASE, description='Адрес', placeholder='https://адр�
               disabled=PRIVATE_MODE, layout=L(width='400px'))
 target = W.Dropdown(options=[('— выбрать —', '')], value='', description='К кому', layout=L(width='310px'))
 money_amt = W.Text(value='1000', description='Сумма $', layout=L(width='240px'))
+item_search = W.Text(value='', placeholder='Поиск предмета по названию…', layout=L(width='300px'))
+tp_x = W.Text(value='', description='X', placeholder='например 516', layout=L(width='190px'))
+tp_z = W.Text(value='', description='Z', placeholder='например 492', layout=L(width='190px'))
 item_sel = W.Dropdown(options=[('— выбрать предмет —', '')], value='', description='Предмет', layout=L(width='380px'))
 qty = W.IntText(value=1, description='Кол-во', layout=L(width='170px'))
 reason = W.Text(value='Нарушение правил', description='Причина', layout=L(width='360px'))
 minutes = W.IntText(value=30, description='Минут', layout=L(width='190px'))
 danger = W.Checkbox(value=False, description='Подтверждаю опасное действие')
+money_confirm = W.Checkbox(value=False, description='Подтверждаю списание или установку баланса')
+item_confirm = W.Checkbox(value=False, description='Подтверждаю изъятие предмета')
 server_confirm = W.Checkbox(value=False, description='Подтверждаю следующее действие для всего сервера')
 announcement = W.Text(value='', description='Объявление', placeholder='Сообщение игрокам', layout=L(width='440px'))
 inv_view = W.HTML(value='')
@@ -272,7 +277,7 @@ def draw_conn():
 def draw_status():
     info = CONN.get('info') or {}
     bits = [pill(f'🟢 онлайн: {len(PL.online)}', '#065f46', '#fff'),
-            pill(f'👥 аккаунтов: {len(PL.players)}'),
+            pill(f'👥 игроков в списке: {len(PL.players)}'),
             pill(f'🖥 аптайм: {fmt_uptime(info.get("uptime", "?"))}'),
             pill(f'📦 v{info.get("version", "?")}')]
     if info.get('maintenance'):
@@ -318,6 +323,8 @@ def select_player(change):
     PL.select(change.get('new') or '')
     # Confirmation never carries over to a different player.
     danger.value = False
+    money_confirm.value = False
+    item_confirm.value = False
     draw_selectors()
 
 
@@ -402,12 +409,21 @@ def load_catalogs():
     if not i.get('ok'):
         say_msg(False, i.get('error') or 'Не удалось загрузить предметы')
         return
+    ITEMS['loaded'] = True
+    ITEMS['actions'] = {str(x.get('id')) for x in (i.get('actions') or []) if isinstance(x, dict) and x.get('id')}
     ITEMS['items'] = [x for x in (i.get('items') or []) if isinstance(x, dict) and x.get('id')]
+    draw_items()
+
+
+def draw_items():
     current = item_sel.value
+    query = str(item_search.value or '').strip().casefold()
     seen, options = set(), [('— выбрать предмет —', '')]
     for item in ITEMS['items']:
         identity = str(item['id'])
         if identity in seen:
+            continue
+        if query and query not in str(item.get('name', identity)).casefold() and query not in identity.casefold():
             continue
         seen.add(identity)
         options.append((f"{item.get('icon', '')} {item.get('name', identity)}", identity))
@@ -415,9 +431,11 @@ def load_catalogs():
     item_sel.value = current if current in seen else ''
 
 
+item_search.observe(lambda _change: draw_items(), 'value')
+
+
 def after_connect():
     load_catalogs()
-    refresh_log()
 
 
 def connect():
@@ -457,6 +475,8 @@ def auto_retry_start():
 def disconnect():
     RETRY['on'] = False
     danger.value = False
+    money_confirm.value = False
+    item_confirm.value = False
     server_confirm.value = False
     CONN.update(ok=False, code=0, info={}, why={'level': 'down', 'title': 'Связь отключена вручную',
                                                 'hints': ['Нажмите «Подключиться».']})
@@ -482,7 +502,7 @@ def run_action(action, title, **extra):
     if not CONN['ok']:
         say_msg(False, 'Нет связи с сервером — нажмите «Подключиться»')
         return {'ok': False}
-    if CATALOG['loaded'] and action not in CATALOG['ids'] and action != 'item_give':
+    if CATALOG['loaded'] and action not in CATALOG['ids'] and action not in ITEMS['actions'] and action != 'item_give':
         say_msg(False, 'Этот сервер не поддерживает действие: ' + action)
         return {'ok': False}
     body = {'action': action, 'name': row['name'], **extra}
@@ -500,7 +520,14 @@ def run_action(action, title, **extra):
     return r
 
 
-def money_custom():
+def money_custom(mode='add'):
+    if mode not in ('add', 'sub', 'set'):
+        return
+    if mode != 'add':
+        confirmed = money_confirm.value is True
+        money_confirm.value = False
+        if not confirmed:
+            return say_msg(False, 'Подтвердите списание или установку баланса')
     raw = str(money_amt.value).strip()
     try:
         if not raw.isdecimal():
@@ -510,7 +537,7 @@ def money_custom():
         return say_msg(False, 'Введите целую сумму от 1 до 100 000 000')
     if not 1 <= amount <= 100_000_000:
         return say_msg(False, 'Сумма должна быть от 1 до 100 000 000 за одну выдачу')
-    return run_action('money_give', f'выдать {fmt_money(amount)}', amount=amount, mode='add')
+    return run_action('money_give', f'{mode} {fmt_money(amount)}', amount=amount, mode=mode)
 
 
 def teleport_selected():
@@ -527,13 +554,49 @@ def teleport_selected():
     return run_action('tp_player', 'телепорт к игроку', **extra)
 
 
-def give_item():
+
+def teleport_coordinates():
+    try:
+        x, z = float(tp_x.value.strip()), float(tp_z.value.strip())
+        if not (math.isfinite(x) and math.isfinite(z) and abs(x) <= 100000 and abs(z) <= 100000):
+            raise ValueError('range')
+    except (ValueError, TypeError, OverflowError):
+        return say_msg(False, 'Введите числовые координаты X и Z от −100 000 до 100 000')
+    if not CATALOG['loaded'] or 'tp' not in CATALOG['ids']:
+        return say_msg(False, 'Телепорт по координатам не подтверждён каталогом сервера')
+    return run_action('tp', 'телепорт по координатам', x=x, z=z)
+
+
+TP_DESTINATIONS = [
+    ('tp_spawn', '🏠 Спавн'), ('tp_center', '🎯 Центр'), ('tp_hospital', '🏥 Больница'),
+    ('tp_police', '👮 Полиция'), ('tp_cityhall', '🏛️ Мэрия'), ('tp_bank', '🏦 Банк'),
+    ('tp_mall', '🏬 ТЦ'), ('tp_beach', '🏖️ Пляж'), ('tp_farm', '🌾 Ферма'),
+    ('tp_village_s', '🌲 Сосновка'), ('tp_village_k', '🌲 Кленовка'), ('tp_village_o', '🌲 Ольховка'),
+    ('tp_field', '🌾 Поле'),
+]
+
+
+def teleport_point(action, title):
+    if not CATALOG['loaded'] or action not in CATALOG['ids']:
+        return say_msg(False, 'Эта точка не поддерживается каталогом сервера')
+    return run_action(action, 'телепорт: ' + title)
+
+def give_item(mode='give'):
+    if mode not in ('give', 'take'):
+        return
+    if mode == 'take':
+        confirmed = item_confirm.value is True
+        item_confirm.value = False
+        if not confirmed:
+            return say_msg(False, 'Подтвердите изъятие предмета')
+        if not ITEMS['loaded'] or 'item_take' not in ITEMS['actions']:
+            return say_msg(False, 'Изъятие предмета не подтверждено каталогом сервера')
     if not item_sel.value:
         return say_msg(False, 'Выберите предмет из списка')
     n = qty.value
     if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 200:
         return say_msg(False, 'Количество должно быть целым: от 1 до 200')
-    return run_action('item_give', 'выдать предмет', item=item_sel.value, qty=n)
+    return run_action('item_' + mode, 'выдать предмет' if mode == 'give' else 'забрать предмет', item=item_sel.value, qty=n)
 
 
 def show_inventory():
@@ -612,6 +675,9 @@ def server_action(action, title):
 
 
 announcement.observe(lambda _change: setattr(server_confirm, 'value', False), 'value')
+money_amt.observe(lambda _change: setattr(money_confirm, 'value', False), 'value')
+for _field in (item_sel, qty):
+    _field.observe(lambda _change: setattr(item_confirm, 'value', False), 'value')
 
 
 def show_tunnel():
@@ -698,11 +764,20 @@ def tab_players():
     return W.VBox([
         selector_block('players'),
         head('Выдать деньги выбранному игроку'),
-        flow([money_amt, plain('💵 Выдать деньги', money_custom, 'success')]),
+        flow([money_amt, plain('💵 Выдать деньги', money_custom, 'success'),
+              plain('➖ Списать', lambda: money_custom('sub'), 'danger'),
+              plain('🧮 Установить баланс', lambda: money_custom('set'), 'danger')]),
+        money_confirm,
         W.HTML(value='Целая сумма от 1 до 100 000 000 за выдачу. Деньги можно выдать и офлайн; общий предел баланса — $2 147 483 647.'),
         head('Телепортировать выбранного к другому игроку'),
         flow([target, plain('🚀 Телепортировать', teleport_selected, 'info')]),
         W.HTML(value='Перемещаемый игрок должен быть онлайн. Для офлайн-цели используются её последние известные координаты.'),
+        head('Телепорт в место'),
+        flow([plain(title, lambda action=action, title=title: teleport_point(action, title), 'info')
+              for action, title in TP_DESTINATIONS]),
+        head('Телепорт по координатам'),
+        flow([tp_x, tp_z, plain('🚀 К координатам', teleport_coordinates, 'info')]),
+        W.HTML(value='Проверьте координаты на карте. Команда отправляется онлайн-игроку; подтверждения применения нет.'),
     ])
 
 
@@ -710,7 +785,9 @@ def tab_items():
     return W.VBox([
         selector_block('items'),
         head('Выдать предмет выбранному игроку'),
-        flow([item_sel, qty, plain('🎁 Выдать предмет', give_item, 'success')]),
+        flow([item_search, item_sel, qty, plain('🎁 Выдать предмет', give_item, 'success'),
+              plain('🗑 Забрать предмет', lambda: give_item('take'), 'danger')]),
+        item_confirm,
         W.HTML(value='За один раз — от 1 до 200. Игрок должен быть онлайн; команда отправляется игре без отдельного подтверждения доставки. Патроны попадают в запас оружия.'),
         plain('🎒 Последний снимок инвентаря', show_inventory, 'info'), inv_view,
     ])
@@ -719,7 +796,7 @@ def tab_items():
 def tab_log():
     return W.VBox([
         selector_block('log'),
-        W.HTML(value='Показан журнал всего сервера; выбор игрока журнал не фильтрует.'),
+        W.HTML(value='Журнал всего сервера; загружается только по кнопке. Старые ошибки сохраняются в файле.'),
         plain('🔄 Обновить логи', refresh_log, 'info'),
         head('Вывод сервера stdout/stderr · последние 150 строк'), log_view,
         head('Журнал администраторских действий сервера'), admin_log_view,
@@ -798,13 +875,22 @@ header = W.VBox([
           plain('⏹ Отключиться', disconnect)]),
     conn_view, status, msg, result,
 ])
-# Render the four sections directly in the notebook output. Some Colab
-# frontends show the header but fail to display the Tab's contents. Keep the
-# existing section widgets (and shared selection/callbacks) rather than
-# creating a second admin connection or a second set of controls.
-sections = []
-for index, (_key, title, _sub, _groups) in enumerate(TABS):
-    sections.extend([head('━━ ' + title + ' ━━'), tabs.children[index]])
-admin_panel = W.VBox([header, *sections])
+# Ordinary buttons and a VBox instead of a nested Tab: Colab has sometimes
+# rendered the heading but not the Tab. The existing widgets retain selection.
+section_view = W.VBox([tabs.children[0]])
+section_title = head('ИГРОКИ')
+NAV_ORDER = [('ИГРОКИ', 0), ('ПРЕДМЕТЫ', 1), ('АДМИН', 3), ('ЛОГИ', 2)]
+
+
+def show_section(index):
+    if not isinstance(index, int) or not 0 <= index < len(tabs.children):
+        return
+    section_title.value = '<b>' + html.escape(TABS[index][1]) + '</b>'
+    section_view.children = (tabs.children[index],)
+
+
+nav = flow([plain(title, lambda index=index: show_section(index), 'info')
+            for title, index in NAV_ORDER])
+admin_panel = W.VBox([header, nav, section_title, section_view])
 display(admin_panel)
-say('🖥', 'Панель открыта прямо под ячейкой. Прокрутите вниз до нужного раздела.')
+say('🖥', 'Панель открыта. Переключайте разделы кнопками; журнал загружается по запросу.')

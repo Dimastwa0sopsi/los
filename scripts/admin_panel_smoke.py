@@ -191,7 +191,7 @@ def make_server(state_alive=True):
         {'id': 2, 'name': 'Петя', 'money': 50000, 'warns': 2, 'vehicle': 'volga'},
         {'id': 3, 'name': 'Аня', 'money': 3000, 'warns': 0},
     ]
-    action_ids = ['money_give', 'tp_player', 'ban', 'mute', 'warn', 'kick', 'player_heal',
+    action_ids = ['money_give', 'tp', 'tp_player', 'tp_hospital', 'ban', 'mute', 'warn', 'kick', 'player_heal',
                   'player_kill', 'player_feed', 'player_starve', 'unban', 'unmute', 'warns_clear',
                   'player_freeze', 'player_unfreeze', 'player_respawn', 'player_info', 'car_repair', 'tp_spawn',
                   'announce', 'maintenance_on', 'maintenance_off', 'backup']
@@ -221,7 +221,7 @@ def make_server(state_alive=True):
                                   'actions': actions})
         if path.endswith('/admin/items'):
             return FakeResp(200, {'ok': True, 'items': [{'id': 'bread', 'name': 'Хлеб', 'icon': '🍞', 'price': 40}],
-                                  'kits': ['starter']})
+                                  'actions': [{'id': 'item_give'}, {'id': 'item_take'}], 'kits': ['starter']})
         if path.endswith('/admin/money'):
             if data is not None:
                 return FakeResp(200, {'ok': True, 'money': json.loads(data)})
@@ -308,7 +308,12 @@ except Exception as e:
 PL, tabs, sels = g['PL'], g['tabs'], g['SELECTORS']
 t('панель показана после включения виджетов', g['_events'] == ['enable', 'display'] and g['_shown'][0][0] is g['admin_panel'])
 t('четыре раздела в нужном порядке', len(tabs.children) == 4 and [tabs.titles[i] for i in range(4)] == ['ИГРОКИ', 'ПРЕДМЕТЫ', 'ЛОГИ', 'АДМИН'])
-t('все разделы показаны прямо в выводе, а не внутри Tab', all(g['admin_panel'].children[2 + i * 2] is tabs.children[i] for i in range(4)))
+t('раздел открыт напрямую, без Tab', g['section_view'].children[0] is tabs.children[0])
+t('логи не загружаются автоматически', not any('/admin/log' in call for call in g['_calls']) and not g['log_view'].value)
+for label, index in g['NAV_ORDER']:
+    next(b for b in g['nav'].children if b.description == label).click()
+    t('переключение раздела ' + label, g['section_view'].children[0] is tabs.children[index])
+g['show_section'](0)
 t('у каждого раздела отдельный список игроков', list(sels) == ['players', 'items', 'log', 'admin'] and len({id(s['select']) for s in sels.values()}) == 4)
 t('при запуске никто не выбран автоматически', not PL.selected and all(s['select'].value == '' for s in sels.values()))
 t('состояние сервера прочитано', len(PL.players) == 3 and 'v0.6.0' in g['status'].value)
@@ -337,6 +342,12 @@ def action_bodies(start=0):
     return out
 
 
+g['item_search'].value = 'хлеб'
+t('поиск предмета фильтрует каталог', any(value == 'bread' for _, value in g['item_sel'].options))
+g['item_search'].value = 'несуществующий предмет'
+t('поиск не подставляет другой предмет', g['item_sel'].value == '' and len(g['item_sel'].options) == 1)
+g['item_search'].value = ''
+
 sels['items']['select'].value = 'Петя'
 t('выбор из «ПРЕДМЕТЫ» отражён во всех разделах', PL.selected == 'Петя' and all(s['select'].value == 'Петя' for s in sels.values()))
 g['money_amt'].value = '100000000'
@@ -353,6 +364,13 @@ g['money_amt'].value = '1'
 before = len(g['_calls'])
 button(0, '💵 Выдать деньги').click()
 t('нижняя граница денег допускается', action_bodies(before)[0]['amount'] == 1)
+for mode, label in [('sub', '➖ Списать'), ('set', '🧮 Установить баланс')]:
+    before = len(g['_calls'])
+    button(0, label).click()
+    t(label + ' требует подтверждения', not action_bodies(before))
+    g['money_confirm'].value = True
+    button(0, label).click()
+    t(label + ' отправляет выбранному один раз', action_bodies(before)[0]['mode'] == mode and not g['money_confirm'].value)
 
 # An active player remains visible even when the log tab's filter excludes him.
 sels['log']['filter'].value = 'offline'
@@ -366,6 +384,23 @@ before = len(g['_calls'])
 button(0, '🚀 Телепортировать').click()
 t('телепорт содержит кого, к кому и оба ID', any(b == {'action':'tp_player', 'name':'Вася', 'playerId':1, 'target':'Аня', 'targetId':3} for b in action_bodies(before)))
 t('цель телепорта сохраняется после обновления', g['target'].value == 'Аня')
+g['tp_x'].value, g['tp_z'].value = '516', '492'
+before = len(g['_calls'])
+button(0, '🚀 К координатам').click()
+t('телепорт по координатам с ID выбранного', any(b == {'action':'tp', 'name':'Вася', 'playerId':1, 'x':516.0, 'z':492.0} for b in action_bodies(before)))
+for invalid in ('', 'nan', 'inf', '100001'):
+    g['tp_x'].value = invalid
+    before = len(g['_calls'])
+    button(0, '🚀 К координатам').click()
+    t('неверная координата не отправляется: ' + repr(invalid), not action_bodies(before))
+before = len(g['_calls'])
+button(0, '🏥 Больница').click()
+t('телепорт к месту с ID выбранного', any(b == {'action':'tp_hospital', 'name':'Вася', 'playerId':1} for b in action_bodies(before)))
+g['CATALOG']['ids'].discard('tp_hospital')
+before = len(g['_calls'])
+button(0, '🏥 Больница').click()
+t('неподдерживаемое место не отправляется', not action_bodies(before))
+g['CATALOG']['ids'].add('tp_hospital')
 g['target'].value = 'Вася'
 before = len(g['_calls'])
 button(0, '🚀 Телепортировать').click()
@@ -384,6 +419,13 @@ for n in (0, 201, -1, 1.5):
     button(1, '🎁 Выдать предмет').click()
     t(f'неверное количество {n} не отправляется', not action_bodies(before))
 t('в интерфейсе нет кнопок наборов', not any('набор' in b.description.lower() for tab in tabs.children for b in find_buttons(tab)))
+g['qty'].value = 1
+before = len(g['_calls'])
+button(1, '🗑 Забрать предмет').click()
+t('изъятие требует подтверждения', not action_bodies(before))
+g['item_confirm'].value = True
+button(1, '🗑 Забрать предмет').click()
+t('изъятие направлено выбранному игроку', any(b == {'action':'item_take', 'name':'Петя', 'playerId':2, 'item':'bread', 'qty':1} for b in action_bodies(before)) and not g['item_confirm'].value)
 
 g['minutes'].value = 30
 before = len(g['_calls'])
