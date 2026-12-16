@@ -14,11 +14,10 @@ import {wipeOfflineSaves} from '../game/offlineSaveCleanup';
 import { MicrophonePermission } from './MicrophonePermission';
 import { BankPanel } from './BankPanel';
 import { NicknamePanel } from './NicknamePanel';
-import { GameAdminPanel } from './GameAdminPanel';
 
 const $ = (n: number) => '$' + Math.round(n).toLocaleString('ru');
-type Scr = 'admin' | 'courier' | 'rules' | 'store' | 'tg' | 'gallery' | 'vzhuh' | 'food' | 'coffee' | 'pizza' | 'pharm' | 'limited' | 'quest' | 'home' | 'map' | 'taxi' | 'homes' | 'cars' | 'bazaar' | 'jobs' | 'biz' | 'bank' | 'inv' | 'players' | 'support' | 'promo' | 'settings' | 'profile' | 'estate' | 'all' | 'tasks' | 'ach' | 'danger';
-const TITLES: Record<Scr, string> = { admin: '🛡️ Администрирование', courier: '📦 Курьер Доставка', rules: '📜 Правила игры', store: 'LosSt — магазин приложений', tg: 'Телеграм', gallery: 'Галерея', vzhuh: 'Вжух Самокаты', food: 'Вкусно Доставка', coffee: 'Кофейня «Зерно»', pizza: 'Пиццерия «Сыр»', pharm: 'Аптека 24', limited: 'LIMITED Drop', quest: 'Сюжет', home: '', map: 'Карта и GPS', taxi: 'Такси', homes: 'Недвижимость', cars: 'Мой транспорт', bazaar: 'Автобазар', jobs: 'Работа', biz: 'Бизнес', bank: 'Банк', inv: 'Инвентарь', players: 'Игроки онлайн', support: 'Поддержка', promo: 'Промокод', settings: 'Настройки', profile: 'Профиль', estate: 'Имущество', all: 'Все сервисы', tasks: 'Задания дня', ach: 'Достижения', danger: '⚠️ Опасная зона' };
+type Scr = 'courier' | 'rules' | 'store' | 'tg' | 'gallery' | 'vzhuh' | 'food' | 'coffee' | 'pizza' | 'pharm' | 'limited' | 'quest' | 'home' | 'map' | 'taxi' | 'homes' | 'cars' | 'bazaar' | 'jobs' | 'biz' | 'bank' | 'inv' | 'players' | 'support' | 'promo' | 'settings' | 'profile' | 'estate' | 'all' | 'tasks' | 'ach' | 'danger';
+const TITLES: Record<Scr, string> = { courier: '📦 Курьер Доставка', rules: '📜 Правила игры', store: 'LosSt — магазин приложений', tg: 'Телеграм', gallery: 'Галерея', vzhuh: 'Вжух Самокаты', food: 'Вкусно Доставка', coffee: 'Кофейня «Зерно»', pizza: 'Пиццерия «Сыр»', pharm: 'Аптека 24', limited: 'LIMITED Drop', quest: 'Сюжет', home: '', map: 'Карта и GPS', taxi: 'Такси', homes: 'Недвижимость', cars: 'Мой транспорт', bazaar: 'Автобазар', jobs: 'Работа', biz: 'Бизнес', bank: 'Банк', inv: 'Инвентарь', players: 'Игроки онлайн', support: 'Поддержка', promo: 'Промокод', settings: 'Настройки', profile: 'Профиль', estate: 'Имущество', all: 'Все сервисы', tasks: 'Задания дня', ach: 'Достижения', danger: '⚠️ Опасная зона' };
 interface P { g: Game; go: (s: Scr) => void; close: () => void }
 
 export function Tablet({ g, close, initial, embedded = false }: { g: Game; close: () => void; initial?: string; embedded?: boolean }) {
@@ -52,7 +51,6 @@ export function Tablet({ g, close, initial, embedded = false }: { g: Game; close
           {scr === 'jobs' && <Jobs g={g} go={go} close={close} />}
           {scr === 'biz' && <Biz g={g} go={go} close={close} />}
           {scr === 'bank' && <BankPanel g={g} />}
-          {scr === 'admin' && <GameAdminPanel g={g} />}
           {scr === 'inv' && <InventoryGrid g={g} />}
           {scr === 'quest' && <Quest g={g} go={go} close={close} />}
           {scr === 'store' && <Store g={g} go={go} close={close} />}
@@ -184,7 +182,6 @@ function Home({ g, go }: P) {
     },
     {
       name: 'Система', ico: '⚙️', items: [
-        ...(g.online && g.net?.sessionReady && g.net.gameAdmin ? [{ ico: '🛡️', label: 'Админка', color: '#be123c', on: () => go('admin') } as Item] : []),
         { ico: '📜', label: 'Правила игры', color: '#0f766e', on: () => go('rules') },
         { ico: '⚙️', label: 'Настройки', color: '#64748b', on: () => go('settings') },
         { ico: '🧩', label: 'Все сервисы', color: '#8b5cf6', on: () => go('all') },
