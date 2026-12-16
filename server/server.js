@@ -1688,6 +1688,12 @@ wss.on('connection', (ws) => {
       if (!result.ok) return send(ws, { type: 'error', code: 'auth', text: result.error === 'exists' ? 'Этот ник уже занят' : result.error === 'invalid' ? 'Проверьте ник и пароль: минимум 10 символов' : 'Неверный ник или пароль' });
       expirePunishments();
       let row = q.byName.get(result.login);
+      // A missing player row for an existing snapshot is not a new character.
+      // Creating a default row would replace its saved cash on login/autosave.
+      // Fail closed until the operator verifies and restores the missing row.
+      if (!row && result.state !== null) {
+        return send(ws, { type: 'error', code: 'player_recovery', text: 'Вход приостановлен: данные игрока требуют восстановления. Обратитесь к администратору; сохранение не изменено.' });
+      }
       if (!row) { q.create.run(result.login, m.gender === 'f' ? 'f' : 'm', Date.now()); row = q.byName.get(result.login); }
       if (row.banned) return send(ws, { type: 'error', code: 'banned', text: row.ban_reason || 'Вы забанены' });
       if (MAINTENANCE && !row.is_admin) return send(ws, { type: 'error', code: 'maintenance', text: 'Сервер на техобслуживании — зайдите позже' });
