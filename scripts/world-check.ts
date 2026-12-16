@@ -136,14 +136,14 @@ try {
   console.log(`  пляж: дюны ${beachProps.dune}, кабинки ${beachProps.cabin}, настил-сходы ${beachProps.jetty}, плиты променада ${beachProps.pave}`);
   console.log(`  пляж: зонты ${beachProps.umbrella}, лежаки ${beachProps.sunbed}, лодки ${beachProps.boat}, буйки ${beachProps.buoy}, ` +
     `круги ${beachProps.ring}, гирлянды ${beachProps.flagline}, дюнная трава ${beachProps.dunegrass}, ракушки ${beachProps.shell}, мячи ${beachProps.ball}`);
-  if (beachProps.dune < 6 || beachProps.cabin < 2) throw new Error('пляж собран не полностью');
+  if (beachProps.dune !== 0 || beachProps.cabin < 2) throw new Error('кучи песка не убраны или кабинки отсутствуют');
   // настоящий пляж: зонты, лежаки, лодки у воды, спасательные круги и гирлянды
   if (beachProps.sunbed < 20 || beachProps.umbrella < 20) throw new Error('на пляже мало зонтов и лежаков');
   if (beachProps.boat < 2) throw new Error('у лодочной станции нет лодок');
   if (beachProps.buoy !== 0) throw new Error('на пляже остались буйки');
   if (beachProps.ring < 3) throw new Error('на пляже нет спасательных кругов');
   if (beachProps.flagline < 4) throw new Error('на пляже нет гирлянд флажков');
-  if (beachProps.dunegrass < 10) throw new Error('дюны без травы');
+  if (beachProps.dunegrass < 10) throw new Error('на пляже нет декоративной травы');
   const flag = L.props.find((p) => p.t === 'flag');
   const tops = L.buildings.filter((b) => b.kind !== 'factory' && b.kind !== 'warehouse').sort((a, b) => b.h - a.h);
   if (!flag || !tops.length || flag.h < tops[0].h) throw new Error('пасхалка-флаг не на самом высоком доме');

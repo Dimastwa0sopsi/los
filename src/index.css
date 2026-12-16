@@ -98,6 +98,8 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* ================= HUD ================= */
 .hx { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
+.hx-spectate { position: absolute; top: calc(55px + var(--safe-t)); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 12px; background: rgba(14,18,30,.9); border: 1px solid var(--line2); pointer-events: auto; white-space: nowrap; }
+.hx-spectate button { padding: 6px 10px; border-radius: 8px; background: var(--acc); color: white; font-weight: 700; }
 .hx-map { position: absolute; left: calc(14px + var(--safe-l)); bottom: calc(14px + var(--safe-b)); display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
 .hx.mob .hx-map { bottom: auto; top: calc(10px + var(--safe-t)); left: calc(10px + var(--safe-l)); }
 .hx-mini { position: relative; }

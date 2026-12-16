@@ -12,6 +12,11 @@ const Database = require('better-sqlite3');
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || crypto.randomBytes(9).toString('hex');
+// Explicit provisioning only: the operator verifies the owner's existing row
+// in Colab and supplies its immutable ID. A display nickname can never grant
+// privileges, and a fresh registration of the same name grants nothing.
+const gameAdminRaw=String(process.env.LOS_GAME_ADMIN_PLAYER_ID || '');
+const GAME_ADMIN_PLAYER_ID=/^[1-9]\d{0,14}$/.test(gameAdminRaw) && Number.isSafeInteger(Number(gameAdminRaw)) ? Number(gameAdminRaw) : 0;
 // A random, non-secret instance marker lets the Colab launcher verify that a
 // public tunnel reaches this exact process, not another server with the same build.
 const RUNTIME_ID = /^[a-f0-9]{32}$/.test(process.env.LOS_RUNTIME_ID || '') ? process.env.LOS_RUNTIME_ID : '';
@@ -35,6 +40,7 @@ const { checkText: checkAdText, checkChat } = require('./moderation.cjs');
 const { createAdsStore, AD_TTL } = require('./ads.cjs');
 const { createNoticeStore, validBoard } = require('./notices.cjs');
 const { createAccountStore, normalizeLogin } = require('./account-store.cjs');
+const { createNicknames } = require('./profile-nicknames.cjs');
 const { createBankStore } = require('./bank-store.cjs');
 // The optional player-delivery lab is loaded only when explicitly enabled.
 // A disabled lab must not add a startup dependency to the existing server.
@@ -125,6 +131,8 @@ try { db.exec("ALTER TABLE players ADD COLUMN inventory TEXT NOT NULL DEFAULT ''
 
 const q = {
   byName: db.prepare('SELECT * FROM players WHERE name = ?'),
+  byId: db.prepare('SELECT * FROM players WHERE id = ?'),
+  byLoginKey: db.prepare('SELECT p.id FROM accounts a JOIN players p ON p.name = a.display_name WHERE a.login_key = ?'),
   names: db.prepare('SELECT name FROM players'),
   create: db.prepare('INSERT INTO players (name, gender, updated_at) VALUES (?, ?, ?)'),
   move: db.prepare('UPDATE players SET pos_x = ?, pos_z = ?, pos_rot = ?, updated_at = ? WHERE id = ?'),
@@ -146,8 +154,9 @@ const q = {
   house: db.prepare('UPDATE players SET house_id = ? WHERE name = ?'),
   inv: db.prepare('UPDATE players SET inventory = ? WHERE name = ?'),
 };
+const nicknames=createNicknames(db);
 let bank=null;
-try { bank=createBankStore(db,accounts); }
+try { bank=createBankStore(db,accounts,nicknames.canonical); }
 catch(e) { console.error('[bank] ledger disabled:',e.message); }
 let offlineVehicles=null;
 try { offlineVehicles=createOfflineVehicles(db);offlineVehicles.load(); }
@@ -174,7 +183,7 @@ const qAds = {
   byWho: db.prepare('SELECT COUNT(*) c FROM ads WHERE who = ? AND until > ?'),
   clear: db.prepare('DELETE FROM ads'),
 };
-const pushAds = () => broadcast({ type: 'ads', ads: adStore.map() });
+const pushAds = () => broadcast({ type: 'ads', ads: adsMap() });
 const adStore = createAdsStore({
   boards: BILLBOARDS,
   checkText: checkAdText,
@@ -190,7 +199,12 @@ const adStore = createAdsStore({
   },
 });
 /** активные объявления в виде объекта: id → { text, tag, who, until } */
-const adsMap = () => { qAds.prune.run(Date.now()); return adStore.map(); };
+const adsMap = () => {
+  qAds.prune.run(Date.now());
+  const map=adStore.map();
+  for (const value of Object.values(map)) value.who=nicknames.displayCanonical(value.who);
+  return map;
+};
 const buyAd = (name, id, text, tag) => adStore.buy(name, id, text, tag);
 const dropAd = (name, id) => adStore.drop(name, id);
 setInterval(() => { try { qAds.prune.run(Date.now()); } catch { /* база занята */ } }, 60_000).unref?.();
@@ -238,7 +252,7 @@ const send = (ws, obj) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.s
 
 function playersList() {
   return [...active.values()].map(({ row }) => ({
-    id: row.id, name: row.name, gender: row.gender, money: row.money,
+    id: row.id, name: nicknames.display(row.id,row.name), gender: row.gender, money: row.money,
     x: row.pos_x, z: row.pos_z, rot: row.pos_rot,
     number: row.car_number || '',
   }));
@@ -247,7 +261,65 @@ const broadcast = (obj) => { const s = JSON.stringify(obj); wss.clients.forEach(
 // players_list нужен для мини-карты и входа/выхода. Раньше он уходил всем на каждое move
 // (15 раз в секунду на игрока) — теперь не чаще 4 раз в секунду, но важные изменения шлём сразу.
 let playersT = 0; let playersTimer = null;
-const pushPlayersNow = () => { playersT = Date.now(); broadcast({ type: 'players_list', players: playersList() }); };
+// A watch never moves the administrator's real avatar. Only the watched
+// client's view is masked, so the target receives neither a notification nor
+// the observer's nearby avatar. A short lease fails closed after disconnects.
+function watchDecoy(ws, viewerId) {
+  const watch=ws.gameWatch;
+  if (!watch || watch.targetId!==viewerId || watch.until<=Date.now()) return null;
+  const target=active.get(viewerId), pos=target?.ws.courierPos || {x:target?.row.pos_x || 0,z:target?.row.pos_z || 0};
+  return [{x:-1000,z:-500},{x:1700,z:-500},{x:-1000,z:1800},{x:1700,z:1800}]
+    .sort((a,b)=>(b.x-pos.x)**2+(b.z-pos.z)**2-((a.x-pos.x)**2+(a.z-pos.z)**2))[0];
+}
+function decoyState(row, pos) {
+  return '§LG'+JSON.stringify({x:pos.x,y:0,z:pos.z,a:0,s:0,v:'',c:'',seat:0,i:'',p:'idle',n:nicknames.display(row.id,row.name),pv:[],pp:[],vp:[],tr:[],ls:[],pr:[]});
+}
+function broadcastPlayerChat(row,text) {
+  const name=nicknames.display(row.id,row.name), actor=active.get(row.id)?.ws;
+  let gift=null, giftTarget=0;
+  if (text.startsWith('§LGT')) {
+    try {
+      const payload=JSON.parse(text.slice(4));
+      if (payload && typeof payload==='object' && !Array.isArray(payload) && typeof payload.nick==='string' && payload.nick.length<=64) {
+        const login=nicknames.canonical(payload.nick), target=login && q.byLoginKey.get(normalizeLogin(login));
+        if (target) { gift=payload; giftTarget=target.id; }
+      }
+    } catch { /* retain the existing relay behavior for malformed messages */ }
+  }
+  for (const peer of wss.clients) {
+    if (peer.readyState!==WebSocket.OPEN) continue;
+    if (giftTarget) {
+      // A recognised recipient is the only client which should apply a gift.
+      // Current clients block sending while watching, before spending anything.
+      // A delayed release or an older/custom client can still send one: never
+      // silently drop it because of the camera mask. This packet contains no
+      // watch status or position, only the deliberately addressed transfer.
+      if (peer.playerId!==giftTarget) continue;
+      // Old clients compare against their exact login spelling. Translate only
+      // on the recipient's socket, never disclose it to other players.
+      const delivered=typeof peer.giftLogin==='string'
+        ? '§LGT'+JSON.stringify({...gift,nick:peer.giftLogin}) : text;
+      send(peer,{type:'chat',id:row.id,name,text:delivered});
+      continue;
+    }
+    const hidden=actor && watchDecoy(actor,peer.playerId);
+    if (hidden) {
+      if (text.startsWith('§LG{')) send(peer,{type:'chat',id:row.id,name,text:decoyState(row,hidden)});
+      continue;
+    }
+    send(peer,{type:'chat',id:row.id,name,text});
+  }
+}
+const pushPlayersNow = () => {
+  playersT=Date.now(); const all=playersList();
+  for (const peer of wss.clients) if (peer.readyState===WebSocket.OPEN) {
+    const players=all.map(p=>{
+      const actor=active.get(p.id)?.ws, hidden=actor && watchDecoy(actor,peer.playerId);
+      return hidden ? {...p,x:hidden.x,z:hidden.z,rot:0} : p;
+    });
+    send(peer,{type:'players_list',players});
+  }
+};
 const pushPlayers = () => {
   const now = Date.now();
   if (now - playersT > 250) { if (playersTimer) { clearTimeout(playersTimer); playersTimer = null; } pushPlayersNow(); return; }
@@ -1144,6 +1216,191 @@ function adminAction(a) {
   return res;
 }
 
+// In-game administration deliberately exposes a small allowlist, not the
+// HTTP token or the destructive bulk/DB actions of the Colab panel.
+const GAME_ADMIN_ACTIONS = new Set(['money_give','kick','ban','unban','warn','warns_clear','mute','unmute',
+  'tp','tp_spawn','tp_beach','tp_player','admin_car','player_heal','player_feed','player_freeze','player_unfreeze','item_give','announce']);
+const gameAdminAllowed = row => !!row && GAME_ADMIN_PLAYER_ID>0 && row.id===GAME_ADMIN_PLAYER_ID && normalizeLogin(row.name)==='kitty_kittys';
+function clearGameWatch(ws, refresh=true) {
+  if (!ws.gameWatch) return;
+  clearTimeout(ws.gameWatch.timer); ws.gameWatch=null;
+  if (refresh) pushPlayersNow();
+}
+function setGameWatch(ws, row, targetId) {
+  if (!gameAdminAllowed(row)) return {ok:false,error:'forbidden'};
+  if (targetId===null) { clearGameWatch(ws); return {ok:true}; }
+  if (!Number.isSafeInteger(targetId) || targetId<1 || targetId===row.id) return {ok:false,error:'forbidden'};
+  const peer=active.get(targetId), own=ws.courierPos, other=peer?.ws.courierPos, now=Date.now();
+  const fresh=p=>p && now-p.at<=5000 && p.at<=now && !p.i;
+  if (!peer || peer.ws.readyState!==WebSocket.OPEN || !fresh(own) || own.v || own.r || !fresh(other)) {
+    clearGameWatch(ws); return {ok:false,error:'not_available'};
+  }
+  const previous=ws.gameWatch?.targetId;
+  if (ws.gameWatch) clearTimeout(ws.gameWatch.timer);
+  const lease={targetId,until:now+10000,timer:null};
+  ws.gameWatch=lease;
+  lease.timer=setTimeout(()=>{
+    if (ws.gameWatch===lease) { clearGameWatch(ws); send(ws,{type:'game_admin_watch_expired'}); }
+  },10000);
+  if (previous!==targetId) {
+    pushPlayersNow();
+    const hidden=watchDecoy(ws,targetId);
+    if (hidden) send(peer.ws,{type:'chat',id:row.id,name:nicknames.display(row.id,row.name),text:decoyState(row,hidden)});
+    adminLog(`👁 игровая админка · #${row.id} наблюдает #${targetId}`);
+  }
+  return {ok:true,targetId};
+}
+db.exec(`CREATE TABLE IF NOT EXISTS game_admin_receipts (
+  actor_id INTEGER NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL, PRIMARY KEY(actor_id,request_id)
+)`);
+const getAdminReceipt=db.prepare('SELECT fingerprint,result_json FROM game_admin_receipts WHERE actor_id=? AND request_id=?');
+const putAdminReceipt=db.prepare('INSERT INTO game_admin_receipts(actor_id,request_id,fingerprint,result_json,created_at) VALUES (?,?,?,?,?)');
+function gameAdminState() {
+  const rows=q.all.all(), players=rows.slice(0,500).map(p=>({id:p.id,name:nicknames.display(p.id,p.name),money:p.money,
+    online:active.has(p.id),banned:!!p.banned,muted:!!p.muted}));
+  return {ok:true,players,truncated:rows.length>players.length,
+    items:ITEMS.map(([id,name,icon])=>({id,name,icon}))};
+}
+function executeGameAdmin(row,m) {
+  const id=typeof m.requestId==='string' && /^[a-zA-Z0-9-]{16,80}$/.test(m.requestId) ? m.requestId : '';
+  if (!id || typeof m.action!=='string' || !GAME_ADMIN_ACTIONS.has(m.action)) return {ok:false,error:'invalid'};
+  const action=m.action, args={action};
+  if (action!=='announce') {
+    if (!Number.isSafeInteger(m.playerId) || m.playerId<1) return {ok:false,error:'invalid'};
+    args.playerId=m.playerId;
+  }
+  if (action==='tp') {
+    if (args.playerId!==row.id || !Number.isFinite(m.x) || !Number.isFinite(m.z) || m.x < -1120 || m.x > 1820 || m.z < -620 || m.z > 1920) return {ok:false,error:'invalid'};
+    args.x=Math.round(m.x); args.z=Math.round(m.z);
+  }
+  if (action==='admin_car') {
+    if (args.playerId!==row.id || typeof m.uid!=='string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(m.uid)) return {ok:false,error:'invalid'};
+    args.uid=m.uid;
+  }
+  if (action==='money_give') {
+    if (!['add','sub','set'].includes(m.mode) || !Number.isSafeInteger(m.amount) || m.amount<(m.mode==='set'?0:1) || m.amount>100000000) return {ok:false,error:'invalid'};
+    args.amount=m.amount; args.mode=m.mode;
+  }
+  if (['ban','warn','mute'].includes(action)) {
+    if (m.minutes!==undefined && (!Number.isSafeInteger(m.minutes) || m.minutes<1 || m.minutes>525600)) return {ok:false,error:'invalid'};
+    if (m.minutes!==undefined) args.minutes=m.minutes;
+    if (m.reason!==undefined && (typeof m.reason!=='string' || m.reason.length>120)) return {ok:false,error:'invalid'};
+    args.reason=m.reason || '';
+  }
+  if (action==='item_give') {
+    if (typeof m.item!=='string' || !ITEM_BY_ID.has(m.item) || !Number.isSafeInteger(m.qty) || m.qty<1 || m.qty>200) return {ok:false,error:'invalid'};
+    args.item=m.item; args.qty=m.qty;
+  }
+  if (action==='tp_player') {
+    if (args.playerId!==row.id || !Number.isSafeInteger(m.targetId) || m.targetId<1 || m.targetId===row.id) return {ok:false,error:'invalid'};
+    args.targetId=m.targetId;
+  }
+  if (action==='announce') {
+    if (typeof m.text!=='string' || !m.text.trim() || m.text.length>200) return {ok:false,error:'invalid'};
+    args.text=m.text.trim();
+  }
+  // The canonical fingerprint uses immutable player IDs, not mutable names.
+  // Lookup of an old receipt comes before looking up a potentially deleted
+  // target: retrying the same operation can never act on a replacement row.
+  const fingerprint=crypto.createHash('sha256').update(JSON.stringify(args)).digest('hex');
+  const outcome=db.transaction(()=>{
+    const old=getAdminReceipt.get(row.id,id);
+    if (old) return {result:old.fingerprint===fingerprint ? {...JSON.parse(old.result_json),replay:true,recorded:true} : {ok:false,error:'request_reused'},effect:null};
+    const target=args.playerId ? q.byId.get(args.playerId) : null;
+    let result, effect=null;
+    const online=target && active.get(target.id)?.ws.readyState===WebSocket.OPEN;
+    if (args.playerId && !target) result={ok:false,error:'Игрок не найден — обновите список'};
+    else if ((action==='kick' || action==='ban') && args.playerId===row.id) result={ok:false,error:'Нельзя отключить или заблокировать собственный аккаунт'};
+    else if (action==='money_give') {
+      if (args.mode==='add' && target.money>MAX_MONEY-args.amount) result={ok:false,error:'Превышен максимальный баланс'};
+      else {
+        const next=args.mode==='add' ? target.money+args.amount : args.mode==='sub' ? Math.max(0,target.money-args.amount) : args.amount;
+        q.adminMoney.run(next,target.name);
+        result={ok:true,message:`${nicknames.display(target.id,target.name)}: наличные $${fmt(next)}`};
+        effect={kind:'money',id:target.id};
+      }
+    } else if (action==='ban') {
+      const reason=args.reason || 'Нарушение правил', until=punishmentUntil(args.minutes);
+      q.ban.run(reason,target.name);
+      db.prepare('UPDATE players SET banned_until=? WHERE id=?').run(until,target.id);
+      result={ok:true,message:'Блокировка сохранена'}; effect={kind:'ban',id:target.id,reason};
+    } else if (action==='unban') {
+      q.unban.run(target.name); result={ok:true,message:'Блокировка снята'}; effect={kind:'refresh',id:target.id};
+    } else if (action==='warn') {
+      const warns=(target.warns||0)+1, until=punishmentUntil(args.minutes);
+      q.warn.run(warns,target.name);
+      if (until) db.prepare('INSERT INTO timed_warns(name,expires) VALUES (?,?)').run(target.name,until);
+      result={ok:true,message:`Предупреждений: ${warns}`}; effect={kind:'warn',id:target.id,warns};
+    } else if (action==='warns_clear') {
+      q.warn.run(0,target.name); db.prepare('DELETE FROM timed_warns WHERE name=?').run(target.name);
+      result={ok:true,message:'Предупреждения сняты'}; effect={kind:'refresh',id:target.id};
+    } else if (action==='mute' || action==='unmute') {
+      const until=action==='mute' ? punishmentUntil(args.minutes) : 0;
+      db.prepare('UPDATE players SET muted=?,muted_until=? WHERE id=?').run(action==='mute'?1:0,until,target.id);
+      result={ok:true,message:action==='mute'?'Чат запрещён':'Чат разрешён'}; effect={kind:'refresh',id:target.id};
+    } else if (action==='announce') {
+      const text='📢 '+args.text;
+      q.log.run('СИСТЕМА',text,Date.now()); result={ok:true,message:'Объявление сохранено и отправлено'}; effect={kind:'announce',text};
+    } else if (!online) result={ok:false,error:'Игрок не в сети'};
+    else if (action==='kick') { result={ok:true,message:'Игрок отключён'}; effect={kind:'kick',id:target.id}; }
+    else if (action==='player_heal' || action==='player_feed' || action==='player_freeze' || action==='player_unfreeze') {
+      const act=action.slice('player_'.length);
+      result={ok:true,message:'Команда отправлена игре (применение не подтверждено)'}; effect={kind:'command',id:target.id,act};
+    } else if (action==='item_give') {
+      result={ok:true,message:'Команда выдачи отправлена игре (применение не подтверждено)'};
+      effect={kind:'command',id:target.id,act:'item',extra:{mode:'give',item:args.item,qty:args.qty}};
+    } else if (action==='admin_car') {
+      result={ok:true,message:'Команда доставки машины отправлена игре (применение не подтверждено)'};
+      effect={kind:'command',id:target.id,act:'admin_car',extra:{uid:args.uid}};
+    } else if (action==='tp' || action==='tp_spawn' || action==='tp_beach' || action==='tp_player') {
+      let pos=action==='tp' ? [args.x,args.z] : action==='tp_spawn' ? TP_POINTS.spawn : action==='tp_beach' ? TP_POINTS.beach : null;
+      if (action==='tp_player') {
+        const peer=active.get(args.targetId), st=peer?.ws.courierPos;
+        if (st && Date.now()-st.at<=15000 && !st.i && st.x>=-1120 && st.x<=1820 && st.z>=-620 && st.z<=1920) pos=[st.x,st.z];
+      }
+      if (!pos) result={ok:false,error:'Нет свежей позиции игрока на улице'};
+      else {
+        result={ok:true,message:'Команда телепорта отправлена игре (применение не подтверждено)'};
+        effect={kind:'command',id:target.id,act:'tp',extra:{x:Math.round(pos[0]),z:Math.round(pos[1])}};
+      }
+    } else result={ok:false,error:'invalid'};
+    // Only SQLite mutations and this receipt are inside the transaction. No
+    // socket, live-row or FROZEN side effect can escape a failed commit.
+    putAdminReceipt.run(row.id,id,fingerprint,JSON.stringify(result),Date.now());
+    // The marker is sent only after this transaction commits. The browser must
+    // retain its recovery hint on an unrecorded error, even if the error occurs
+    // after a commit and the server cannot report the outcome yet.
+    return {result:{...result,recorded:true},effect};
+  })();
+  if (outcome.effect) {
+    // Live packets are deliberately best effort: the receipt prevents a lost
+    // reply from reissuing one, but cannot prove that a client applied/saved it.
+    const e=outcome.effect;
+    try {
+      if (e.kind==='announce') broadcast({type:'chat',name:'СИСТЕМА',text:e.text});
+      else {
+        const live=active.get(e.id), fresh=q.byId.get(e.id);
+        if (live && fresh) {
+          Object.assign(live.row,fresh);
+          if (e.kind==='money') send(live.ws,{type:'adm',act:'money',reason:'admin',money:fresh.money,cashEpoch:fresh.cash_epoch});
+          else if (e.kind==='warn') send(live.ws,{type:'adm',act:'toast',text:`⚠️ Предупреждение (${e.warns}) от администратора`});
+          else if (e.kind==='ban') kickPlayer(fresh.name,'Вы забанены: '+e.reason);
+          else if (e.kind==='kick') kickPlayer(fresh.name,'Вас отключил администратор');
+          else if (e.kind==='command') {
+            if (e.act==='freeze') FROZEN.add(fresh.name.toLowerCase());
+            else if (e.act==='unfreeze') FROZEN.delete(fresh.name.toLowerCase());
+            send(live.ws,{type:'adm',act:e.act,...e.extra});
+          }
+        }
+        if (e.kind==='money' || e.kind==='refresh' || e.kind==='ban' || e.kind==='kick') pushPlayers();
+      }
+    } catch (e) { console.error('[game-admin] committed, live delivery failed:',e.message); }
+  }
+  if (!outcome.result.replay) adminLog(`🎮 игровая админка · владелец #${row.id} · ${action}${args.playerId ? ' · игрок #'+args.playerId : ''} · ${outcome.result.ok?'готово':'отказ'}`);
+  return outcome.result;
+}
+
 /* ---------- публичный адрес туннеля (ngrok / Cloudflare / PUBLIC_URL) ---------- */
 function httpGetJson(port, path, timeout = 900) {
   return new Promise((resolve) => {
@@ -1420,16 +1677,11 @@ wss.on('connection', (ws) => {
       if (authJobs >= 8) return send(ws, { type: 'error', code: 'auth', text: 'Сервер занят, попробуйте ещё раз' });
       // Old player rows are preserved, not claimed by whoever registers their
       // name first. The support recovery procedure must verify their owner.
-      if (m.mode === 'register') {
-        const key = normalizeLogin(name);
-        for (const player of q.names.iterate()) {
-          if (normalizeLogin(player.name) === key)
-            return send(ws, { type: 'error', code: 'auth', text: 'Этот ник уже занят. Если это ваш старый аккаунт, обратитесь к администратору.' });
-        }
-      }
+      if (m.mode === 'register' && nicknames.isTaken(name))
+        return send(ws, { type: 'error', code: 'auth', text: 'Этот ник уже занят. Если это ваш старый аккаунт, обратитесь к администратору.' });
       authBusy = true; authJobs++;
       let result;
-      try { result = m.mode === 'register' ? await accounts.register(name, m.password, m.backup || '') : await accounts.login(name, m.password); }
+      try { result = m.mode === 'register' ? await accounts.register(name, m.password, m.backup || '', () => !nicknames.isTaken(name)) : await accounts.login(name, m.password); }
       catch (e) { console.error('[auth]', e.message); authBusy = false; authJobs--; return send(ws, { type: 'error', code: 'auth', text: 'Ошибка авторизации' }); }
       authBusy = false; authJobs--;
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -1457,11 +1709,14 @@ wss.on('connection', (ws) => {
       radioRegistry.remove(row.id);
       cashEpochAtLogin = row.cash_epoch;
       me = row; active.set(row.id, { ws, row }); ws.playerId = row.id;
+      // Retain the authenticated spelling only for legacy gift addressing.
+      // It is sent back exclusively to this socket, not to other players.
+      ws.giftLogin = typeof m.name==='string' && m.name.length<=64 ? m.name : row.name;
       console.log(`[login] ${row.name} вошёл (онлайн: ${active.size})`);
       let hamsterSnapshot=null;
       try { hamsterSnapshot=hamsterWorld?.snapshot() ?? null; } catch (e) { console.error('[hamster] state unavailable:',e.message); }
-      send(ws, { type: 'login_success', hamster: hamsterSpawn(), hamsterWorld: hamsterSnapshot, accountState: account.state, accountRevision: account.revision, accountSaveId: account.saveId, cashEpoch: row.cash_epoch, caps: { state: 1, peds: 1, adm: 1, relay: 1, accounts: 1, saveIds: 1, cashEpoch: 1, bank: bank ? 1 : 0, courier: courier ? 1 : 0, notices: notices ? 1 : 0, noticeIds: notices ? 1 : 0, voice: 1, radio: 1, fullPlayers: 1, offlineVehicles: offlineVehicles ? 1 : 0, hamsterWorld: hamsterSnapshot ? 1 : 0 }, player: {
-        id: row.id, name: row.name, gender: row.gender, money: row.money,
+      send(ws, { type: 'login_success', hamster: hamsterSpawn(), hamsterWorld: hamsterSnapshot, accountState: account.state, accountRevision: account.revision, accountSaveId: account.saveId, cashEpoch: row.cash_epoch, caps: { state: 1, peds: 1, adm: 1, relay: 1, accounts: 1, saveIds: 1, cashEpoch: 1, bank: bank ? 1 : 0, courier: courier ? 1 : 0, notices: notices ? 1 : 0, noticeIds: notices ? 1 : 0, voice: 1, radio: 1, fullPlayers: 1, offlineVehicles: offlineVehicles ? 1 : 0, hamsterWorld: hamsterSnapshot ? 1 : 0, nickname: 1, gameAdmin: gameAdminAllowed(row) ? 1 : 0 }, player: {
+        id: row.id, name: nicknames.display(row.id,row.name), gender: row.gender, money: row.money,
         x: row.pos_x, z: row.pos_z, rot: row.pos_rot, number: row.car_number, carNumber: row.car_number,
       } });
       // Freeze is a client command but its runtime flag also applies if the
@@ -1474,6 +1729,46 @@ wss.on('connection', (ws) => {
 
     if (!me || active.get(me.id)?.ws !== ws) return;
     const row = me;
+
+    if (m.type==='game_admin_watch') {
+      const requestId=typeof m.requestId==='string' && /^[a-zA-Z0-9-]{16,80}$/.test(m.requestId) ? m.requestId : '';
+      if (!requestId) return;
+      const result=setGameWatch(ws,row,m.targetId);
+      return send(ws,{type:'game_admin_watch_result',requestId,...result});
+    }
+    if (m.type==='game_admin_state' || m.type==='game_admin_action') {
+      const requestId=typeof m.requestId==='string' && /^[a-zA-Z0-9-]{16,80}$/.test(m.requestId) ? m.requestId : '';
+      const kind=m.type==='game_admin_state'?'state':'action';
+      const reply=result=>send(ws,{type:'game_admin_result',requestId,kind,...result});
+      if (!requestId) return reply({ok:false,error:'invalid'});
+      if (!gameAdminAllowed(row)) return reply({ok:false,error:'forbidden'});
+      try { return reply(kind==='state' ? gameAdminState() : executeGameAdmin(row,m)); }
+      catch(e) { console.error('[game-admin] action failed:',e.message); return reply({ok:false,error:'storage'}); }
+    }
+
+    // A cosmetic nickname never changes the login key or ownership records.
+    // Password verification is asynchronous, so re-check the exact live socket
+    // before reserving a name and publishing it to other players.
+    if (m.type === 'nickname_get' || m.type === 'nickname_change') {
+      const requestId=typeof m.requestId==='string' && /^[a-zA-Z0-9-]{1,80}$/.test(m.requestId) ? m.requestId : '';
+      const reply=result=>send(ws,{type:'nickname_result',requestId,action:m.type==='nickname_get'?'get':'change',...result});
+      if (!requestId) return reply({ok:false,error:'invalid'});
+      if (m.type==='nickname_get') return reply({ok:true,nickname:nicknames.display(row.id,row.name)});
+      if (authBusy || !allowLogin(row.name) || authJobs>=8) return reply({ok:false,error:'slow'});
+      if (typeof m.password!=='string' || m.password.length>256 || typeof m.nickname!=='string' || m.nickname.length>64)
+        return reply({ok:false,error:'invalid'});
+      authBusy=true; authJobs++;
+      let result={ok:false,error:'credentials'};
+      try {
+        const verified=await accounts.login(account.login,m.password);
+        if (verified.ok && active.get(row.id)?.ws===ws && ws.readyState===WebSocket.OPEN)
+          result=nicknames.change(row.id,m.nickname);
+      } catch { result={ok:false,error:'unavailable'}; }
+      authBusy=false; authJobs--;
+      if (active.get(row.id)?.ws!==ws || ws.readyState!==WebSocket.OPEN) return;
+      if (result.ok) { kioskOwnersCache=null; pushPlayers(); pushAds(); }
+      return reply(result);
+    }
 
     // A client subscribes to one location-specific board while it is open.
     // The present protocol does not have server-authoritative interiors: this
@@ -1497,7 +1792,7 @@ wss.on('connection', (ws) => {
       expirePunishments();
       if (row.muted || (GLOBAL_MUTE && !row.is_admin)) return send(ws,{type:'notice_result',board:m.board,...requestId,ok:false,error:'muted'});
       try {
-        const result=notices.post(row.id,row.name,m.board,m.text);
+        const result=notices.post(row.id,nicknames.display(row.id,row.name),m.board,m.text);
         send(ws,{type:'notice_result',board:m.board,...requestId,...result});
         if (result.ok) {
           const payload={type:'notice_list',board:m.board,notices:notices.list(m.board)};
@@ -1542,6 +1837,7 @@ wss.on('connection', (ws) => {
       const signal=m.signal, kind=signal.kind;
       if (!['hello','offer','answer','ice','bye'].includes(kind) || JSON.stringify(signal).length>12000) return;
       const target=active.get(m.to); if(!target) return;
+      if (watchDecoy(ws,m.to) || watchDecoy(target.ws,row.id)) return;
       if(kind!=='bye' && Math.hypot(row.pos_x-target.row.pos_x,row.pos_z-target.row.pos_z)>55) return;
       send(target.ws,{type:'voice_signal',from:row.id,signal}); return;
     }
@@ -1557,7 +1853,8 @@ wss.on('connection', (ws) => {
       const now = Date.now();
       if (now - (ws.radioListAt || 0) < 500) return;
       ws.radioListAt = now;
-      send(ws, { type: 'radio_list', radios: radioRegistry.snapshot(now), serverTime: now });
+      const radios=radioRegistry.snapshot(now).filter(r=>!watchDecoy(active.get(r.owner)?.ws || {},row.id));
+      send(ws, { type: 'radio_list', radios, serverTime: now });
       return;
     }
 
@@ -1566,7 +1863,8 @@ wss.on('connection', (ws) => {
       if (now - kioskOwnersRequestAt < 4000) return;
       kioskOwnersRequestAt = now;
       if (!kioskOwnersCache || now - kioskOwnersAt >= 5000) { kioskOwnersCache = readKioskOwners(db); kioskOwnersAt = now; }
-      return send(ws, { type: 'kiosk_owners', ...kioskOwnersCache });
+      const owners=kioskOwnersCache.owners.map(o=>({...o,name:o.name ? nicknames.displayCanonical(o.name) : o.name}));
+      return send(ws, { type: 'kiosk_owners', ...kioskOwnersCache, owners });
     }
 
     // Bank ownership comes exclusively from the authenticated session. A
@@ -1702,11 +2000,15 @@ wss.on('connection', (ws) => {
       // не режем до 200 символов и не пишем в историю чата.
       const raw = String(m.text || '');
       const proto = raw.charAt(0) === '§';
-      const text = cleanVehicleStateMessage(raw.slice(0, proto ? 20000 : 200));
+      let text = cleanVehicleStateMessage(raw.slice(0, proto ? 20000 : 200));
       if (!text) return;
       if (text.startsWith('§LG{')) {
         try {
           const p=JSON.parse(text.slice(3));
+          if (!p || typeof p!=='object' || Array.isArray(p)) return;
+          // A modified client cannot impersonate another player's screen name.
+          p.n=nicknames.display(row.id,row.name);
+          text='§LG'+JSON.stringify(p);
           if ([p.x,p.y,p.z].every(v=>typeof v==='number' && Number.isFinite(v) && Math.abs(v)<=20000)
             && typeof p.i==='string' && p.i.length<=40 && typeof p.v==='string' && p.v.length<=48
             && (p.r===undefined || Number.isSafeInteger(p.r)))
@@ -1717,15 +2019,16 @@ wss.on('connection', (ws) => {
       let dm = null;
       if (text.startsWith('§LGE')) { try { const event = JSON.parse(text.slice(4)); if (event.e === 'dm') dm = String(event.text || ''); } catch { /* невалидное событие игнорируется получателем */ } }
       const spoken = !proto || text.startsWith('§LGM') || text.startsWith('§LGS') || dm !== null;
-      if (!spoken) { broadcast({ type: 'chat', id: row.id, name: row.name, text }); return; }
+      if (!spoken) { broadcastPlayerChat(row,text); return; }
       expirePunishments();
       if (row.muted) { send(ws, { type: 'chat', name: 'СИСТЕМА', text: 'Чат вам запрещён администратором' }); return; }
       if (GLOBAL_MUTE && !row.is_admin) { send(ws, { type: 'chat', name: 'СИСТЕМА', text: 'Чат временно отключён администратором' }); return; }
       const content = dm !== null ? dm : proto ? text.slice(4) : text;
       const problem = text.startsWith('§LGS') ? (checkAdText(content, 'news').error || null) : checkChat(content);
       if (problem) { send(ws, { type: 'chat', name: 'СИСТЕМА', text: problem }); return; }
-      if (!proto) q.log.run(row.name, text, Date.now());
-      broadcast({ type: 'chat', id: row.id, name: row.name, text });
+      const display=nicknames.display(row.id,row.name);
+      if (!proto) q.log.run(display, text, Date.now());
+      broadcastPlayerChat(row,text);
       return;
     }
 
@@ -1750,6 +2053,7 @@ wss.on('connection', (ws) => {
     }
   });
   ws.on('close', () => {
+    clearGameWatch(ws,false);
     // удаляем только свою запись: иначе закрытие старого сокета снимало новую сессию того же игрока
     if (ws.playerId && active.get(ws.playerId)?.ws === ws) {
       radioRegistry.remove(ws.playerId);

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { Game } from '../game/game';
 import { COURIER_COMPANIES, COURIER_CAPACITY } from '../game/courier';
-import { ITEMS, WEAPONS, AMMO_NAMES, TOPS, BOTTOMS, CLOTH_COLORS, DRESSES } from '../game/data';
+import { ITEMS, WEAPONS, AMMO_NAMES } from '../game/data';
 
 const COLS = 9;
 const PLATE_PREFIX = 'plate:';
@@ -78,8 +78,6 @@ export function InventoryGrid({ g }: { g: Game }) {
           <small>Передняя: {selectedPlate.front ? 'есть' : 'нет'} · задняя: {selectedPlate.back ? 'есть' : 'нет'} · {g.online ? 'онлайн пока недоступно' : 'подойдите к своей стоящей машине'}</small></div>
         <button className="ui-btn sm main" disabled={g.online} onClick={() => use(sel)}>Использовать</button>
       </div>}
-      <div className="mc-title">👕 Одежда <small>переодевание где угодно</small></div>
-      <Wardrobe g={g} />
       {fridge && <>
         <div className="mc-title">❄ Холодильник</div>
         <Grid items={invEntries(fridge)} rows={2} sel={selF} onPick={(id) => { setSelF(id === selF ? null : id); setSel(null); }} onDouble={(id) => use(id, true)} />
@@ -92,38 +90,6 @@ export function InventoryGrid({ g }: { g: Game }) {
         )}
       </>}
       {!fridge && <p className="tb-note mt-2">Холодильник доступен у вас дома.</p>}
-    </div>
-  );
-}
-
-
-/** гардероб: надеть купленную вещь и поменять цвет, не заходя в магазин */
-function Wardrobe({ g }: { g: Game }) {
-  const [kind, setKind] = useState<'top' | 'bottom'>('top');
-  const [, f] = useState(0); const r = () => f((x) => x + 1);
-  const s = g.getState();
-  const owned = g.wardrobe();
-  const list = (kind === 'top' ? TOPS : BOTTOMS).filter((t) => owned.includes(t.id) && (s.look.gender === 'f' || !DRESSES.has(t.id)));
-  const on = kind === 'top' ? s.look.top : s.look.bottom;
-  const color = kind === 'top' ? s.look.topColor : s.look.bottomColor;
-  return (
-    <div className="ward">
-      <div className="ward-tabs">
-        <button className={kind === 'top' ? 'on' : ''} onClick={() => setKind('top')}>👕 Верх</button>
-        <button className={kind === 'bottom' ? 'on' : ''} onClick={() => setKind('bottom')}>👖 Низ</button>
-        <button className="ghost" onClick={() => g.openPanel({ type: 'ozgim' })}>🛍️ OZGIM</button>
-      </div>
-      <div className="ward-list">
-        {list.map((it) => (
-          <button key={it.id} className={`ward-item ${on === it.id ? 'on' : ''}`} onClick={() => { g.wear(it.id); r(); }}>{it.name}</button>
-        ))}
-        {!list.length && <span className="opacity-60 text-sm">Купите одежду в OZGIM — она появится здесь</span>}
-      </div>
-      <div className="ward-colors">
-        {CLOTH_COLORS.map((c) => (
-          <button key={c} className={color === c ? 'on' : ''} style={{ background: c }} onClick={() => { g.wearColor(kind, c); r(); }} aria-label={c} />
-        ))}
-      </div>
     </div>
   );
 }

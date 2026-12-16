@@ -1,14 +1,18 @@
 // Модель персонажа: лицо, причёски, одежда, позы
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { type Look, DRESSES, LONG_SLEEVE_TOPS } from './data';
 import { mat, getTex } from './textures';
+import { makeHair } from './characterHair';
 
 const UB = new THREE.BoxGeometry(1, 1, 1);
 const FACE = new THREE.PlaneGeometry(1, 1);
 const faceMats = new Map<string, THREE.Material>();
 function faceMat(L: Look) {
-  const k = ['face', L.gender, L.skin, L.eyes ?? '#3b6ea5', L.brows ?? 'straight', L.browColor ?? '#3a2a1a', L.nose ?? 'straight', L.lips ?? 'full', L.lipColor ?? '',
-    L.face ?? 'oval', L.eyeShape ?? 'almond', L.lashes ?? 'none', L.marks ?? 'none', L.cheeks ?? 'flat'].join('_');
+  // Old saves can still contain the retired face-detail fields. Do not use
+  // them in the key or drawing: the same simple face is used everywhere.
+  const k = ['face', L.gender, L.skin, L.eyes ?? '#3b6ea5', 'straight', '#3a2a1a', 'straight', 'full', '',
+    'oval', 'almond', L.gender === 'f' ? 'soft' : 'none', 'none', L.gender === 'f' ? 'soft' : 'flat'].join('_');
   let m = faceMats.get(k);
   if (!m) { m = new THREE.MeshLambertMaterial({ map: getTex(k) }); faceMats.set(k, m); }
   return m;
@@ -17,7 +21,7 @@ let losCapMat: THREE.Material | undefined;
 function capLogo(): THREE.Material {
   if (losCapMat) return losCapMat;
   const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 64;
-  const ctx = canvas.getContext('2d')!; ctx.fillStyle = '#111827'; ctx.fillRect(0, 0, 256, 64);
+  const ctx = canvas.getContext('2d')!; ctx.fillStyle = '#182230'; ctx.fillRect(0, 0, 256, 64);
   ctx.fillStyle = '#facc15'; ctx.font = 'bold 35px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('LOS GOROD', 128, 32);
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
   return losCapMat = new THREE.MeshLambertMaterial({ map: tex });
@@ -32,6 +36,30 @@ function lgShirtLogo(): THREE.Material {
   return lgLogoMaterial = new THREE.MeshLambertMaterial({ map: texture });
 }
 const SPH = new THREE.SphereGeometry(1, 10, 8);
+// Lightweight shared garment meshes. They fit the game's deliberately angular
+// body rather than placing spherical objects on top of it. The small raised
+// centre gives each cup shape while keeping its edges on the chest surface.
+function swimPanel(points: readonly (readonly [number, number, number])[], indices: number[]): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points.flat(), 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(points.flatMap(([x,y]) => [(x + .2) / .4, (y + .1) / .6]), 2));
+  geometry.setIndex(indices); geometry.computeVertexNormals();
+  return geometry;
+}
+const SWIM_CUPS = ([-1, 1] as const).map(side => {
+  const points: [number,number,number][] = [
+    [.01,.32,.119],[.17,.32,.119],[.165,.36,.117],[.142,.435,.115],
+    [.111,.43,.118],[.046,.385,.118],[.09,.365,.143],
+  ].map(([x,y,z]) => [x * side,y,z]);
+  const triangles = [0,1,6,1,2,6,2,3,6,3,4,6,4,5,6,5,0,6];
+  // A reflection changes the winding; keep both cups front-facing after the
+  // character's meshes are merged for rendering and animated as one torso.
+  if (side < 0) for (let i=0;i<triangles.length;i+=3) [triangles[i+1],triangles[i+2]]=[triangles[i+2],triangles[i+1]];
+  return swimPanel(points,triangles);
+});
+const SWIM_BOTTOM = swimPanel([
+  [-.155,.04,.113],[-.055,-.075,.113],[.055,-.075,.113],[.155,.04,.113],
+], [0,1,2,0,2,3]);
 function sp(parent: THREE.Object3D, color: string, rx: number, ry: number, rz: number, x = 0, y = 0, z = 0) {
   const m = new THREE.Mesh(SPH, color.startsWith('@') ? specialMat(color) : mat('c:' + color)); m.scale.set(rx, ry, rz); m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m;
 }
@@ -58,6 +86,25 @@ export function specialMat(key: string): THREE.Material {
   }
   m.userData.special = true; specialMats.set(key, m); return m;
 }
+const hairMats = new Map<string,THREE.Material>();
+function hairMat(color:string):THREE.Material {
+  if (color === '@gold') {
+    // Fully metallic objects need an environment map, which the game does not
+    // provide. Keep the clothing material unchanged and give golden hair a
+    // diffuse component so it actually looks gold under the game's lights.
+    let m=hairMats.get(color);
+    if (!m) {
+      const gold=(specialMat(color) as THREE.MeshStandardMaterial).clone();
+      gold.metalness=.35; gold.roughness=.35; gold.vertexColors=true;
+      hairMats.set(color,m=gold);
+    }
+    return m;
+  }
+  if(color.startsWith('@')) return specialMat(color);
+  let m=hairMats.get(color);
+  if(!m){m=new THREE.MeshLambertMaterial({color,vertexColors:true});hairMats.set(color,m);}
+  return m;
+}
 function bx(parent: THREE.Object3D, color: string, w: number, h: number, d: number, x = 0, y = 0, z = 0, rx = 0) {
   const m = new THREE.Mesh(UB, color.startsWith('@') ? specialMat(color) : mat('c:' + color));
   m.scale.set(w, h, d); m.position.set(x, y, z); m.rotation.x = rx; m.castShadow = true;
@@ -65,6 +112,21 @@ function bx(parent: THREE.Object3D, color: string, w: number, h: number, d: numb
 }
 type ClothingPart = 'top' | 'bottom';
 function clothing<T extends THREE.Mesh>(mesh: T, part: ClothingPart): T { mesh.userData.clothingPart = part; return mesh; }
+function swimMesh(parent:THREE.Object3D,geometry:THREE.BufferGeometry,color:string,part:ClothingPart) {
+  const mesh=clothing(new THREE.Mesh(geometry,color.startsWith('@') ? specialMat(color) : mat('c:'+color)),part);
+  mesh.castShadow=true;parent.add(mesh);return mesh;
+}
+function swimStrap(parent:THREE.Object3D,color:string,from:THREE.Vector3,to:THREE.Vector3,width:number,part:ClothingPart) {
+  const delta=to.clone().sub(from), mid=from.clone().add(to).multiplyScalar(.5);
+  const mesh=clothing(bx(parent,color,width,delta.length(),.006,mid.x,mid.y,mid.z),part);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),delta.normalize());return mesh;
+}
+function swimTrim(color:string):string {
+  // A subtle contrasting seam remains readable on dark and very light fabrics.
+  if (!/^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(color)) return '#fff1dc';
+  const c=new THREE.Color(color), light=.2126*c.r+.7152*c.g+.0722*c.b;
+  return '#'+c.lerp(new THREE.Color(light>.6 ? '#475569' : '#fff5fa'),light>.6 ? .3 : .48).getHexString();
+}
 const VC_MAT = new THREE.MeshLambertMaterial({ vertexColors: true });
 const wetMaterials = new WeakMap<THREE.Material, THREE.Material>();
 function wetMaterial(dry: THREE.Material): THREE.Material {
@@ -106,6 +168,98 @@ function mergeChildren(g: THREE.Object3D, keep: THREE.Object3D[]) {
     if (part) mesh.userData.clothingPart = part;
     g.add(mesh);
   }
+}
+// Shared shapes for accessories: small bevels and tapered ears/feathers fit
+// the original angular character rather than using large rectangular slabs.
+function accessoryShape(kind: 'ear' | 'feather') {
+  const shape = new THREE.Shape();
+  if (kind === 'ear') {
+    shape.moveTo(-.5, -.5); shape.lineTo(.5, -.5); shape.lineTo(0, .5); shape.closePath();
+  } else {
+    shape.moveTo(-.5, -.5); shape.lineTo(.5, -.5); shape.lineTo(.46, .20);
+    shape.quadraticCurveTo(.38, .48, 0, .5); shape.quadraticCurveTo(-.38, .48, -.46, .20); shape.closePath();
+  }
+  const g = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 3 });
+  g.translate(0, 0, -.5); return g;
+}
+const EAR = accessoryShape('ear'), FEATHER = accessoryShape('feather');
+const SOFT_ACCESSORY = new RoundedBoxGeometry(1, 1, 1, 1, .12);
+const HALO = new THREE.TorusGeometry(.13, .011, 6, 28);
+const HALO_MAT = new THREE.MeshBasicMaterial({ color: '#fff0ae' });
+HALO_MAT.userData.special = true;
+const PHONE_BAND = new THREE.TorusGeometry(1, .07, 6, 20, Math.PI);
+function accessoryMesh(parent: THREE.Object3D, geometry: THREE.BufferGeometry, color: string,
+  w: number, h: number, d: number, x: number, y: number, z: number) {
+  const mesh = new THREE.Mesh(geometry, color.startsWith('@') ? specialMat(color) : mat('c:' + color));
+  mesh.scale.set(w, h, d); mesh.position.set(x, y, z); mesh.castShadow = true; parent.add(mesh); return mesh;
+}
+function addWings(torso: THREE.Group) {
+  const wings = new THREE.Group(); wings.name = 'character-wings'; torso.add(wings);
+  for (const side of [-1, 1]) {
+    // A continuous upper wing with overlapping, rounded feather tips below it.
+    // The old model was five isolated rectangular bars.
+    for (let i = 0; i < 5; i++) {
+      const length = [.25, .29, .32, .30, .25][i];
+      const feather = accessoryMesh(wings, FEATHER, i % 2 ? '#e8eefb' : '#f9fbff', .105, length, .036,
+        side * (.18 + i * .07), .31 + i * .015, -.17 - i * .001);
+      feather.rotation.z = Math.PI + side * .35;
+    }
+    const shoulder = accessoryMesh(wings, SOFT_ACCESSORY, '#f9fbff', .36, .105, .05, side * .29, .42, -.155);
+    shoulder.rotation.z = side * .12;
+  }
+  mergeChildren(wings, []);
+}
+function addMask(head: THREE.Group) {
+  const mask = new THREE.Group(); mask.name = 'character-mask'; head.add(mask);
+  accessoryMesh(mask, SOFT_ACCESSORY, '#26313d', .23, .09, .026, 0, .075, .13);
+  bx(mask, '#64748b', .19, .004, .004, 0, .075, .145);
+  for (const side of [-1, 1]) bx(mask, '#26313d', .016, .025, .17, side * .111, .085, .025);
+  mergeChildren(mask, []);
+}
+function addHeadAccessory(head: THREE.Group, id: string | undefined, hairTop: number) {
+  if (!id || !['cat_ears', 'crown', 'halo', 'cap', 'los_cap', 'phones'].includes(id)) return;
+  const g = new THREE.Group(); g.name = 'character-accessory'; g.userData.accessory = id; head.add(g);
+  const top = Math.max(.255, hairTop);
+  switch (id) {
+    case 'cat_ears':
+      bx(g, '#252c38', .27, .015, .052, 0, top + .005, 0);
+      for (const side of [-1, 1]) {
+        accessoryMesh(g, EAR, '#252c38', .09, .105, .03, side * .09, top + .067, .005);
+        accessoryMesh(g, EAR, '#f5a6c7', .052, .066, .004, side * .09, top + .069, .022);
+        sp(g, '#e9b83f', .012, .012, .012, side * .12, top - .006, .018);
+      }
+      break;
+    case 'crown':
+      bx(g, '#e7ae30', .24, .035, .025, 0, top + .018, .115);
+      bx(g, '#e7ae30', .24, .035, .025, 0, top + .018, -.115);
+      for (const side of [-1, 1]) bx(g, '#e7ae30', .025, .035, .21, side * .108, top + .018, 0);
+      for (const x of [-.085, 0, .085]) accessoryMesh(g, EAR, '#f1bd43', .065, .07, .024, x, top + .069, .115);
+      bx(g, '#d83c4b', .028, .025, .006, 0, top + .018, .131);
+      break;
+    case 'halo': {
+      const halo = new THREE.Mesh(HALO, HALO_MAT); halo.rotation.x = Math.PI / 2; halo.position.y = top + .145; g.add(halo); break;
+    }
+    case 'cap': case 'los_cap': {
+      accessoryMesh(g, SOFT_ACCESSORY, '#182230', .26, .10, .265, 0, top + .025, 0);
+      accessoryMesh(g, SOFT_ACCESSORY, '#182230', .23, .018, .14, 0, top + .003, .175);
+      if (id === 'los_cap') {
+        // Lift the lettering above the projecting brim so it stays legible
+        // from the normal player camera, not just a high-angle view.
+        const logo = new THREE.Mesh(FACE, capLogo()); logo.scale.set(.17, .032, 1); logo.position.set(0, top + .049, .1335); g.add(logo);
+      } else bx(g, '#8b70f8', .065, .025, .004, 0, top + .049, .134);
+      break;
+    }
+    case 'phones': {
+      const band = accessoryMesh(g, PHONE_BAND, '#202b3a', .154, top - .145 + .012, .055, 0, .145, 0);
+      band.rotation.z = 0;
+      for (const side of [-1, 1]) {
+        accessoryMesh(g, SOFT_ACCESSORY, '#202b3a', .045, .092, .105, side * .153, .145, 0);
+        bx(g, '@neon', .032, .060, .006, side * .153, .145, .055);
+      }
+      break;
+    }
+  }
+  mergeChildren(g, []);
 }
 const clampN = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 export type Pose = 'idle' | 'walk' | 'run' | 'drive' | 'ride' | 'passenger' | 'punch' | 'lie' | 'carry' | 'smoke' | 'shoot' | 'swim' | 'sitbench' | 'sitpc' | 'handshake' | 'dead' | 'fall'
@@ -183,8 +337,19 @@ export class Character {
     this.hips.position.set(0, 0.92, 0);
     this.hips.clear(); this.torso.clear(); this.head.clear();
     [this.shL, this.shR, this.elL, this.elR, this.hipL, this.hipR, this.knL, this.knR, this.hand].forEach((g) => g.clear());
-    // таз
-    bx(this.hips, dress ? top : bot, f ? 0.36 : 0.34, 0.16, 0.22, 0, 0.0, 0);
+    // The same tailored cut is used by the player, other players and beach
+    // NPCs. It follows the animated hip group and retains the chosen colour.
+    const bikiniBottom = f && L.bottom === 'swim' && !dress;
+    if (bikiniBottom) {
+      const trim=swimTrim(bot);
+      bx(this.hips, skin, 0.36, 0.16, 0.22);
+      clothing(bx(this.hips, bot, 0.365, 0.022, 0.224, 0, 0.04, 0), 'bottom');
+      swimMesh(this.hips,SWIM_BOTTOM,bot,'bottom');
+      swimMesh(this.hips,SWIM_BOTTOM,bot,'bottom').rotation.y=Math.PI;
+      // Thin diagonal seams replace the old stair-stepped rectangular panels.
+      for (const side of [-1,1]) for (const face of [-1,1])
+        swimStrap(this.hips,trim,new THREE.Vector3(side*.15,.036,face*.117),new THREE.Vector3(side*.055,-.071,face*.117),.005,'bottom');
+    } else bx(this.hips, dress ? top : bot, f ? 0.36 : 0.34, 0.16, 0.22, 0, 0.0, 0);
     if (dress) {
       const len = skirtLen[L.top] ?? 0.32, flare = L.top === 'cocktail' ? 0.5 : L.top === 'evening' ? 0.46 : 0.42;
       bx(this.hips, top, flare - 0.04, len * 0.55, 0.27, 0, -0.04 - len * 0.27, 0);
@@ -192,7 +357,7 @@ export class Character {
       if (L.top === 'cocktail') bx(this.hips, '#111', 0.37, 0.04, 0.23, 0, 0.05, 0); // пояс
     } else if (L.bottom === 'skirt') bx(this.hips, bot, f ? 0.42 : 0.4, 0.32, 0.27, 0, -0.18, 0);
     // The hip pieces are clothing (dress fabric belongs to the top).
-    for (const o of this.hips.children) if ((o as THREE.Mesh).isMesh) clothing(o as THREE.Mesh, dress ? 'top' : 'bottom');
+    if (!bikiniBottom) for (const o of this.hips.children) if ((o as THREE.Mesh).isMesh) clothing(o as THREE.Mesh, dress ? 'top' : 'bottom');
     // торс
     this.hips.add(this.torso); this.torso.position.set(0, 0.06, 0);
     const tc = bareTop ? skin : top;
@@ -200,8 +365,24 @@ export class Character {
     const chest = bx(this.torso, tc, f ? 0.36 : 0.42, 0.24, 0.22, 0, 0.36, 0);
     if (!bareTop) { clothing(waist, 'top'); clothing(chest, 'top'); }
     if (bareTop && f) {
-      bx(this.torso, top, 0.37, 0.10, 0.23, 0, 0.38, 0); // верх купальника
-      for (const side of [-1, 1]) bx(this.torso, top, 0.025, 0.11, 0.235, side * 0.12, 0.47, 0);
+      // Contoured panels and connected front/shoulder/back straps replace the
+      // old rigid slab (and the conspicuous floating spheres). All the pieces
+      // are clothing on the torso, so they move and recolour together.
+      const trim=swimTrim(top);
+      clothing(bx(this.torso, top, .35, .022, .225, 0, .32, 0), 'top');
+      clothing(bx(this.torso, trim, .34, .006, .228, 0, .309, 0), 'top');
+      for (const geometry of SWIM_CUPS) swimMesh(this.torso,geometry,top,'top');
+      for (const side of [-1,1]) {
+        swimStrap(this.torso,top,new THREE.Vector3(side*.142,.427,.12),new THREE.Vector3(side*.142,.482,.112),.014,'top');
+        clothing(bx(this.torso,top,.014,.009,.225,side*.142,.482,0),'top');
+        clothing(bx(this.torso,top,.014,.16,.009,side*.142,.402,-.113),'top');
+        // Fine piping follows the angled neckline instead of cutting across
+        // the shaped fabric. It stays just above the cup as the torso moves.
+        const edge = [new THREE.Vector3(side*.012,.326,.123), new THREE.Vector3(side*.046,.385,.122),
+          new THREE.Vector3(side*.111,.43,.122), new THREE.Vector3(side*.142,.435,.12)];
+        for (let i=1;i<edge.length;i++) swimStrap(this.torso,trim,edge[i-1],edge[i],.004,'top');
+      }
+      clothing(sp(this.torso,trim,.012,.009,.006,0,.332,.123),'top');
     }
     if (dress && (L.top === 'sundress' || L.top === 'evening' || L.top === 'cocktail')) { bx(this.torso, skin, f ? 0.34 : 0.4, 0.07, 0.205, 0, 0.455, 0); for (const sx of [1, -1]) bx(this.torso, top, 0.03, 0.08, 0.21, sx * 0.1, 0.48, 0); } // открытые плечи и бретели
     if (L.top === 'evening') bx(this.torso, '#e5e7eb', 0.04, 0.04, 0.02, 0.06, 0.38, 0.12); // брошь
@@ -210,14 +391,7 @@ export class Character {
       const logo = new THREE.Mesh(FACE, lgShirtLogo());
       logo.scale.set(0.2, 0.11, 1); logo.position.set(0, 0.36, f ? 0.155 : 0.1115); this.torso.add(logo);
     }
-    if (L.wings) for (const side of [-1, 1]) {
-      // Отдельные перья закреплены на спине и двигаются вместе с торсом.
-      for (let i = 0; i < 5; i++) {
-        const feather = bx(this.torso, '#f5f8ff', 0.1, 0.34 + i * 0.035, 0.055,
-          side * (0.19 + i * 0.085), 0.30 + i * 0.022, -0.15);
-        feather.rotation.z = side * (0.38 + i * 0.11);
-      }
-    }
+    if (L.wings) addWings(this.torso);
     if (L.top === 'suit') { bx(this.torso, '#f8fafc', 0.1, 0.3, 0.01, 0, 0.3, 0.111); bx(this.torso, '#7f1d1d', 0.04, 0.24, 0.012, 0, 0.3, 0.115); }
     if (L.top === 'hoodie') bx(this.torso, top, 0.3, 0.12, 0.12, 0, 0.5, -0.12);
     if (L.top === 'striped_sweater') for (let i = 0; i < 3; i++) bx(this.torso, '#f1f5f9', 0.34, 0.027, 0.012, 0, 0.18 + i * 0.1, 0.116);
@@ -231,41 +405,22 @@ export class Character {
     // шея и голова
     bx(this.torso, skin, 0.1, 0.08, 0.1, 0, 0.51, 0);
     this.torso.add(this.head); this.head.position.set(0, 0.55, 0);
-    bx(this.head, skin, 0.22, 0.25, 0.23, 0, 0.13, 0);
-    const face = new THREE.Mesh(FACE, faceMat(L)); face.scale.set(0.215, 0.245, 1); face.position.set(0, 0.13, 0.1155); this.head.add(face);
-    // нос: форма и размер из редактора лица
-    {
-      const ns = L.nose ?? 'straight';
-      const nw = ns === 'wide' ? 0.062 : ns === 'small' ? 0.032 : 0.045;
-      const nh = ns === 'long' ? 0.085 : ns === 'small' ? 0.04 : 0.06;
-      const nz = ns === 'hooked' ? 0.142 : 0.13;
-      bx(this.head, skin, nw, nh, 0.052, 0, 0.11, nz);
-      if (ns === 'hooked') bx(this.head, skin, nw * 0.9, 0.026, 0.03, 0, 0.085, 0.152);
-      if (ns === 'wide') for (const sx of [1, -1]) bx(this.head, skin, 0.016, 0.02, 0.03, sx * 0.033, 0.1, 0.128);
-    }
-    // губы: тонкая полоска нужного цвета и формы
-    {
-      const ls = L.lips ?? 'full';
-      const lc = L.lipColor ?? (f ? '#c2185b' : '#8a4a3a');
-      const lw = ls === 'wide' ? 0.105 : ls === 'thin' ? 0.07 : 0.082;
-      const lh = ls === 'thin' ? 0.012 : ls === 'full' ? 0.024 : 0.018;
-      bx(this.head, lc, lw, lh, 0.012, 0, 0.062, 0.118);
-      if (ls === 'bow') for (const sx of [1, -1]) bx(this.head, lc, 0.022, 0.02, 0.012, sx * 0.03, 0.068, 0.118);
-      if (f) bx(this.head, '#f8c6cf', lw * 0.62, 0.008, 0.014, 0, 0.075, 0.119);
-    }
-    bx(this.head, skin, 0.03, 0.06, 0.05, 0.115, 0.13, 0); bx(this.head, skin, 0.03, 0.06, 0.05, -0.115, 0.13, 0); // уши
-    // борода и усы — объёмные, поверх лица
-    {
-      const bc = L.hairColor; const bd = L.beard ?? 'none';
-      if (bd === 'stubble') { bx(this.head, bc, 0.21, 0.1, 0.02, 0, 0.03, 0.108); bx(this.head, bc, 0.05, 0.03, 0.02, 0.055, 0.075, 0.117); bx(this.head, bc, 0.05, 0.03, 0.02, -0.055, 0.075, 0.117); }
-      if (bd === 'goatee') { bx(this.head, bc, 0.07, 0.075, 0.03, 0, 0.025, 0.115); bx(this.head, bc, 0.06, 0.018, 0.03, 0, 0.072, 0.12); }
-      if (bd === 'full') { bx(this.head, bc, 0.215, 0.13, 0.03, 0, 0.02, 0.106); bx(this.head, bc, 0.19, 0.05, 0.03, 0, 0.085, 0.112); for (const sx of [1, -1]) bx(this.head, bc, 0.03, 0.11, 0.06, sx * 0.108, 0.05, 0.06); }
-      if (bd === 'mustache') bx(this.head, bc, 0.1, 0.024, 0.03, 0, 0.083, 0.122);
-    }
-    // ресницы-объём для «драматичного» макияжа и серьги
-    if (L.lashes === 'dramatic') for (const sx of [1, -1]) { bx(this.head, '#141414', 0.002, 0.03, 0.008, sx * 0.108, 0.135, 0.108); bx(this.head, '#141414', 0.002, 0.026, 0.008, sx * 0.09, 0.133, 0.112); }
-    if (f && (L.marks === 'beauty' || L.marks === 'mole')) { const g0 = new THREE.Mesh(new THREE.SphereGeometry(0.006, 6, 5), mat('c:#151515')); g0.position.set(0.03, 0.155, 0.117); this.head.add(g0); }
-    if (L.mask) { bx(this.head, '#20242a', 0.235, 0.105, 0.04, 0, 0.075, 0.145); for (const side of [-1, 1]) bx(this.head, '#20242a', 0.025, 0.055, 0.16, side * 0.11, 0.075, 0.04); }
+    // Exact default face geometry from 0.6.50. Saved, retired face-detail
+    // choices no longer change it; eye colour and beard remain supported.
+    bx(this.head, skin, .22, .25, .23, 0, .13, 0);
+    const face = new THREE.Mesh(FACE, faceMat(L));
+    face.name = 'character-face'; face.scale.set(.215, .245, 1); face.position.set(0, .13, .1155); this.head.add(face);
+    bx(this.head, skin, .045, .06, .052, 0, .11, .13);
+    bx(this.head, f ? '#c2185b' : '#8a4a3a', .082, .024, .012, 0, .062, .118);
+    if (f) bx(this.head, '#f8c6cf', .082 * .62, .008, .014, 0, .075, .119);
+    bx(this.head, skin, .03, .06, .05, .115, .13, 0);
+    bx(this.head, skin, .03, .06, .05, -.115, .13, 0);
+    const bc = L.hairColor, bd = L.beard ?? 'none';
+    if (bd === 'stubble') { bx(this.head, bc, .21, .1, .02, 0, .03, .108); bx(this.head, bc, .05, .03, .02, .055, .075, .117); bx(this.head, bc, .05, .03, .02, -.055, .075, .117); }
+    if (bd === 'goatee') { bx(this.head, bc, .07, .075, .03, 0, .025, .115); bx(this.head, bc, .06, .018, .03, 0, .072, .12); }
+    if (bd === 'full') { bx(this.head, bc, .215, .13, .03, 0, .02, .106); bx(this.head, bc, .19, .05, .03, 0, .085, .112); for (const sx of [1,-1]) bx(this.head, bc, .03, .11, .06, sx * .108, .05, .06); }
+    if (bd === 'mustache') bx(this.head, bc, .1, .024, .03, 0, .083, .122);
+    if (L.mask) addMask(this.head);
     this.buildHair();
     // руки
     for (const [sh, el, sg] of [[this.shL, this.elL, 1], [this.shR, this.elR, -1]] as const) {
@@ -304,50 +459,9 @@ export class Character {
     if (this.courierBagColor) this.setCourierBag(this.courierBagColor);
   }
   private buildHair() {
-    const h = this.head, c = this.look.hairColor;
-    const cap = () => { bx(h, c, 0.25, 0.075, 0.26, 0, 0.275, 0); bx(h, c, 0.25, 0.13, 0.05, 0, 0.2, -0.115); };
-    switch (this.look.hair) {
-      case 'bald': break;
-      case 'buzz': bx(h, c, 0.23, 0.04, 0.24, 0, 0.265, 0); break;
-      case 'short': bx(h, c, 0.24, 0.07, 0.25, 0, 0.27, 0); bx(h, c, 0.24, 0.14, 0.05, 0, 0.2, -0.11); break;
-      case 'side': bx(h, c, 0.25, 0.08, 0.26, 0.01, 0.275, 0); bx(h, c, 0.06, 0.12, 0.24, 0.1, 0.23, 0.01); bx(h, c, 0.24, 0.16, 0.05, 0, 0.19, -0.11); break;
-      case 'mohawk': bx(h, c, 0.06, 0.16, 0.26, 0, 0.33, 0); break;
-      case 'long': // до лопаток
-        cap(); bx(h, c, 0.24, 0.05, 0.04, 0, 0.255, 0.11);
-        bx(h, c, 0.27, 0.66, 0.07, 0, -0.04, -0.125); bx(h, c, 0.045, 0.46, 0.2, 0.128, 0.06, -0.01); bx(h, c, 0.045, 0.46, 0.2, -0.128, 0.06, -0.01); break;
-      case 'verylong': // до пояса
-        cap(); bx(h, c, 0.24, 0.05, 0.04, 0, 0.255, 0.11);
-        bx(h, c, 0.28, 0.95, 0.07, 0, -0.18, -0.13); bx(h, c, 0.24, 0.12, 0.05, 0, -0.68, -0.14); bx(h, c, 0.045, 0.62, 0.2, 0.13, -0.02, -0.01); bx(h, c, 0.045, 0.62, 0.2, -0.13, -0.02, -0.01); break;
-      case 'rocker': // мужские до плеч
-        cap(); bx(h, c, 0.26, 0.42, 0.07, 0, 0.08, -0.12); bx(h, c, 0.045, 0.32, 0.18, 0.125, 0.12, -0.02); bx(h, c, 0.045, 0.32, 0.18, -0.125, 0.12, -0.02); bx(h, c, 0.2, 0.06, 0.04, 0.02, 0.24, 0.11); break;
-      case 'manbun': cap(); sp(h, c, 0.065, 0.06, 0.065, 0, 0.27, -0.13); bx(h, c, 0.02, 0.02, 0.06, 0, 0.27, -0.1); break;
-      case 'mullet': bx(h, c, 0.24, 0.08, 0.25, 0, 0.275, 0); bx(h, c, 0.25, 0.48, 0.06, 0, 0.02, -0.12); break;
-      case 'dreads': cap(); for (let i = 0; i < 9; i++) { const a = (i / 8) * Math.PI - Math.PI / 2, len = 0.5 + (i % 3) * 0.08; bx(h, c, 0.045, len, 0.045, Math.sin(a) * 0.12, 0.2 - len / 2, -0.1 - Math.cos(a) * 0.03); } break;
-      case 'bob': bx(h, c, 0.26, 0.08, 0.27, 0, 0.275, 0); bx(h, c, 0.27, 0.26, 0.06, 0, 0.13, -0.115); bx(h, c, 0.04, 0.26, 0.22, 0.13, 0.13, 0); bx(h, c, 0.04, 0.26, 0.22, -0.13, 0.13, 0); break;
-      case 'ponytail': cap(); bx(h, c, 0.075, 0.5, 0.075, 0, -0.03, -0.17); sp(h, c, 0.05, 0.05, 0.05, 0, 0.18, -0.15); break;
-      case 'bun': cap(); bx(h, c, 0.12, 0.1, 0.12, 0, 0.32, -0.08); break;
-      case 'wavy': bx(h, c, 0.255, 0.08, 0.265, 0, 0.275, 0); sp(h, c, 0.15, 0.36, 0.07, 0, -0.04, -0.11); sp(h, c, 0.05, 0.3, 0.11, 0.12, 0.0, -0.02); sp(h, c, 0.05, 0.3, 0.11, -0.12, 0.0, -0.02); bx(h, c, 0.2, 0.05, 0.04, 0.02, 0.25, 0.11); break;
-      case 'pigtails': cap(); for (const sx of [1, -1]) { sp(h, c, 0.04, 0.04, 0.04, sx * 0.13, 0.2, -0.05); bx(h, c, 0.06, 0.48, 0.06, sx * 0.16, -0.06, -0.06); } break;
-      case 'pixie': bx(h, c, 0.245, 0.075, 0.255, 0, 0.27, 0); bx(h, c, 0.16, 0.05, 0.05, 0.04, 0.24, 0.11); bx(h, c, 0.245, 0.12, 0.05, 0, 0.2, -0.11); break;
-      case 'braid': cap(); for (let i = 0; i < 10; i++) sp(h, c, 0.048, 0.048, 0.048, 0, 0.12 - i * 0.07, -0.15 - i * 0.006); break;
-    }
-    // аксессуары
-    switch (this.look.acc) {
-      case 'cat_ears': {
-        bx(h, '#1f2937', 0.27, 0.025, 0.07, 0, 0.31, 0);
-        for (const side of [-1, 1]) {
-          bx(h, '#20232c', 0.09, 0.115, 0.045, side * 0.095, 0.37, 0);
-          bx(h, '#f9a8d4', 0.052, 0.07, 0.012, side * 0.095, 0.38, 0.026);
-          sp(h, '@gold', 0.018, 0.018, 0.018, side * 0.12, 0.28, 0.03);
-        }
-        break;
-      }
-      case 'crown': bx(h, '@gold', 0.24, 0.07, 0.25, 0, 0.33, 0); for (let i = 0; i < 5; i++) { const a = (i / 5) * Math.PI * 2; bx(h, '@gold', 0.04, 0.08, 0.04, Math.sin(a) * 0.11, 0.39, Math.cos(a) * 0.11); } bx(h, '#dc2626', 0.035, 0.035, 0.02, 0, 0.33, 0.13); break;
-      case 'halo': { const m = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.015, 6, 20), new THREE.MeshBasicMaterial({ color: 0xfff1a8 })); m.rotation.x = Math.PI / 2; m.position.y = 0.45; h.add(m); break; }
-      case 'los_cap': bx(h, '#111827', 0.255, 0.08, 0.265, 0, 0.3, 0); bx(h, '#111827', 0.22, 0.02, 0.13, 0, 0.27, 0.17); { const logo = new THREE.Mesh(FACE, capLogo()); logo.scale.set(0.19, 0.046, 1); logo.position.set(0, 0.3, 0.133); h.add(logo); } break;
-      case 'cap': bx(h, '#111827', 0.255, 0.08, 0.265, 0, 0.3, 0); bx(h, '#111827', 0.22, 0.02, 0.13, 0, 0.27, 0.17); bx(h, '#7c5cff', 0.06, 0.04, 0.005, 0, 0.3, 0.134); break;
-      case 'phones': bx(h, '#111', 0.27, 0.03, 0.04, 0, 0.3, 0); for (const sx of [1, -1]) { bx(h, '@neon', 0.04, 0.09, 0.09, sx * 0.13, 0.14, 0); } break;
-    }
+    const hair = makeHair(this.look.hair, hairMat(this.look.hairColor));
+    if (hair) this.head.add(hair.group);
+    addHeadAccessory(this.head, this.look.acc, hair?.top ?? .255);
   }
   item = 'none';
   setItem(kind: string) {
@@ -643,6 +757,7 @@ export class Character {
         this.shL.rotation.z = -0.3; this.shR.rotation.z = 0.3; this.head.rotation.x = -0.6; break;
       }
     }
+
   }
   dispose() { this.root.parent?.remove(this.root); this.visual.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.userData.merged) m.geometry.dispose(); }); }
 }

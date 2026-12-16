@@ -88,6 +88,23 @@ export function getTex(key: string): THREE.Texture {
   let t: THREE.Texture;
   const W = 128;
   switch (key) {
+    case 'slot:seven': case 'slot:star': {
+      // Reel symbols need a portrait texture, not the wide sign texture:
+      // the latter shrinks a single glyph to an almost invisible hairline.
+      const [c,g]=canvas(128,192);
+      g.fillStyle='#f8fafc';g.fillRect(0,0,128,192);
+      if(key==='slot:seven') {
+        g.fillStyle='#b91c1c';g.textAlign='center';g.textBaseline='middle';g.font='900 160px sans-serif';g.fillText('7',64,100);
+      } else {
+        g.fillStyle='#d97706';g.beginPath();
+        for(let i=0;i<10;i++) {
+          const a=-Math.PI/2+i*Math.PI/5, r=i%2===0?49:21, x=64+Math.cos(a)*r, y=96+Math.sin(a)*r;
+          if(i===0)g.moveTo(x,y);else g.lineTo(x,y);
+        }
+        g.closePath();g.fill();
+      }
+      t=toTex(c,false);break;
+    }
     case 'road_city': case 'road_city2': case 'road_city3': case 'road_highway': case 'road_highway6': case 'road_village': case 'road_industrial': {
       // высокое разрешение: попиксельная зернистость + разметка в удвоенном масштабе
       const [c, g] = canvas(512, 1024);
@@ -347,6 +364,19 @@ export function getTex(key: string): THREE.Texture {
       }
       t = toTex(c); break;
     }
+    case 'sandfade': {
+      // Sand-coloured grain with a transparent edge. U may repeat along the
+      // coast while V is clamped to make a continuous beach-to-grass fade.
+      const [c,g] = canvas(256,256);
+      noise(g,256,256,'#e3cf9b',15,7000,12);
+      const fade=g.createLinearGradient(0,0,0,256);
+      fade.addColorStop(0,'rgba(255,255,255,1)');
+      fade.addColorStop(.25,'rgba(255,255,255,.92)');
+      fade.addColorStop(1,'rgba(255,255,255,0)');
+      g.globalCompositeOperation='destination-in';g.fillStyle=fade;g.fillRect(0,0,256,256);
+      g.globalCompositeOperation='source-over';
+      t=toTex(c,false);t.wrapS=THREE.RepeatWrapping;break;
+    }
     case 'pebble': {
       // галечная полоса между песком и променадом
       const [c, g] = canvas(512, 512); noise(g, 512, 512, '#b9b2a2', 20, 26000, 62);
@@ -416,33 +446,22 @@ export function getTex(key: string): THREE.Texture {
     }
     case 'asphalt': { const [c, g] = canvas(256, 256); asphalt(g, 256, 256, '#3e3f43', 15); t = toTex(c); break; }
     case 'foam': {
-      // прибой: пенная полоса с барашками, тает на прозрачность (альфа-канал)
-      const [c, g] = canvas(256, 256);
-      g.clearRect(0, 0, 256, 256);
-      const r = new RNG(77);
-      // общий вал пены
-      for (let i = 0; i < 30; i++) {
-        const y = r.range(0, 256), a = 0.05 + r.next() * 0.18;
-        g.fillStyle = `rgba(255,255,255,${a})`;
-        g.beginPath();
-        g.moveTo(0, y);
-        for (let x = 0; x <= 256; x += 8) g.lineTo(x, y + Math.sin(x / 30 + i) * 3.4);
-        g.lineTo(256, y + 7 + r.next() * 5); g.lineTo(0, y + 7 + r.next() * 5);
-        g.closePath(); g.fill();
+      // U crosses the shore; V runs along it. Fade the edge and scatter
+      // irregular bubbles instead of a repeated picket-fence of white bars.
+      const [c,g]=canvas(256,256);g.clearRect(0,0,256,256);
+      const wash=g.createLinearGradient(0,0,256,0);
+      wash.addColorStop(0,'rgba(255,255,255,0)');wash.addColorStop(.28,'rgba(255,255,255,0.035)');
+      wash.addColorStop(.52,'rgba(255,255,255,0.12)');wash.addColorStop(.78,'rgba(255,255,255,0.045)');wash.addColorStop(1,'rgba(255,255,255,0)');
+      g.fillStyle=wash;g.fillRect(0,0,256,256);
+      const r=new RNG(77);
+      for(let i=0;i<220;i++) {
+        const x=r.range(8,248),y=r.range(0,256),rx=r.range(.8,3),ry=r.range(2,7);
+        const a=(.12+r.next()*.34)*Math.sin(Math.PI*x/256);
+        g.fillStyle=`rgba(255,255,255,${a})`;
+        // Draw through both tile boundaries to keep scrolling seamless.
+        for(const shift of [-256,0,256]) {g.beginPath();g.ellipse(x,y+shift,rx,ry,0,0,Math.PI*2);g.fill();}
       }
-      // барашки и пузыри
-      for (let i = 0; i < 220; i++) {
-        const x = r.range(0, 256), y = r.range(0, 256), rad = r.range(0.8, 3.6);
-        g.fillStyle = `rgba(255,255,255,${0.3 + r.next() * 0.6})`;
-        g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill();
-      }
-      for (let i = 0; i < 26; i++) {                    // пенные языки, тянущиеся к берегу
-        const x = r.range(0, 256), y = r.range(0, 200), w = r.range(6, 26);
-        const gr = g.createLinearGradient(0, y, 0, y + w);
-        gr.addColorStop(0, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-        g.fillStyle = gr; g.fillRect(x, y, r.range(3, 9), w);
-      }
-      t = toTex(c); break;
+      t=toTex(c);break;
     }
     case 'water': {
       const [c, g] = canvas(W, W); noise(g, W, W, '#2a6f97', 25, 1500, 16);
@@ -473,6 +492,12 @@ export function getTex(key: string): THREE.Texture {
         g.fillRect(i * 64 + (r % 2) * 32, r * 16, 63, 15);
       }
       t = toTex(c); break;
+    }
+    case 'luxhallfloor': {
+      const [c,g]=canvas(128,128);g.fillStyle='#e4dfd4';g.fillRect(0,0,128,128);
+      g.fillStyle='#d0c9bd';for(let i=0;i<=128;i+=64){g.fillRect(i,0,2,128);g.fillRect(0,i,128,2);}
+      g.fillStyle='rgba(255,255,255,.13)';g.fillRect(4,4,56,56);g.fillRect(68,68,56,56);
+      t=toTex(c);break;
     }
     case 'floortile': {
       const [c, g] = canvas(64, 64); g.fillStyle = '#d6d3cd'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#c4c0b8'; g.fillRect(0, 0, 32, 32); g.fillRect(32, 32, 32, 32);
@@ -573,8 +598,10 @@ export function getTex(key: string): THREE.Texture {
       t = toTex(c); break;
     }
     default: {
+      if (key.startsWith('wall_')) { t = facadeTex(key.slice(5), false, true); break; }
       if (key.startsWith('facade_')) { t = facadeTex(key.slice(7), false); break; }
       if (key.startsWith('facadeE_')) { t = facadeTex(key.slice(8), true); break; }
+      if (key.startsWith('notice_')) { t = noticeTex(key.slice(7)); break; }
       if (key.startsWith('sign_')) { t = signTex(key.slice(5)); break; }
       if (key.startsWith('face_')) { t = faceTex(key.slice(5)); break; }
       const [c, g] = canvas(4, 4); g.fillStyle = '#ff00ff'; g.fillRect(0, 0, 4, 4); t = toTex(c);
@@ -586,7 +613,7 @@ export function getTex(key: string): THREE.Texture {
 
 /** фасады: 1 тайл = 4x4 окна, 16м x 12.8м */
 export const FACADE_TILE = { w: 16, h: 12.8 };
-function facadeTex(kind: string, emissive: boolean): THREE.Texture {
+function facadeTex(kind: string, emissive: boolean, wallOnly = false): THREE.Texture {
   const S = 512, cols = 4, rows = 4, cw = S / cols, rh = S / rows;
   const [c, g] = canvas(S, S);
   const r = new RNG(kind.length * 977 + (emissive ? 3 : 0) + kind.charCodeAt(0));
@@ -610,6 +637,16 @@ function facadeTex(kind: string, emissive: boolean): THREE.Texture {
   } else noise(g, S, S, base[kind] ?? '#bbb', 12, 7000, 22);
   // межэтажные пояса
   if (!emissive && kind !== 'glass' && kind !== 'factory') { g.fillStyle = 'rgba(0,0,0,0.10)'; for (let y = 0; y < rows; y++) g.fillRect(0, y * rh + rh - 6, S, 6); g.fillStyle = 'rgba(255,255,255,0.12)'; for (let y = 0; y < rows; y++) g.fillRect(0, y * rh + rh - 8, S, 2); }
+  // Window openings are geometry on building shells. Retain this legacy
+  // texture for small props, but do not paint duplicate windows on new walls.
+  if (wallOnly) {
+    // Keep the released wall finish (weathering, seams and brick/wood), but
+    // leave the window pixels to the real recessed window geometry.
+    if (kind === 'glass') { g.fillStyle = 'rgba(20,26,34,0.95)'; for (let y = 0; y <= rows; y++) g.fillRect(0, y * rh - 3, S, 6); for (let x = 0; x <= cols; x++) g.fillRect(x * cw - 2, 0, 4, S); }
+    const gr = g.createLinearGradient(0, S - 60, 0, S); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(30,25,20,0.18)'); g.fillStyle = gr; g.fillRect(0, S - 60, S, 60);
+    for (let i = 0; i < 10; i++) { g.fillStyle = 'rgba(0,0,0,0.04)'; g.fillRect(r.range(0, S), 0, r.range(3, 10), S); }
+    const tx = toTex(c); tx.anisotropy = 8; return tx;
+  }
   for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
     let wx = x * cw + cw * 0.2, wy = y * rh + rh * 0.2, ww = cw * 0.6, wh = rh * 0.56;
     if (kind === 'glass') { wx = x * cw + 3; ww = cw - 6; wy = y * rh + 4; wh = rh - 8; }
@@ -644,6 +681,16 @@ function facadeTex(kind: string, emissive: boolean): THREE.Texture {
   if (!emissive) { const gr = g.createLinearGradient(0, S - 60, 0, S); gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(30,25,20,0.18)'); g.fillStyle = gr; g.fillRect(0, S - 60, S, 60); for (let i = 0; i < 10; i++) { g.fillStyle = 'rgba(0,0,0,0.04)'; g.fillRect(r.range(0, S), 0, r.range(3, 10), S); } }
   const tx = toTex(c); tx.anisotropy = 8; return tx;
 }
+// A small printed sheet, not a glossy coloured sign.
+function noticeTex(text: string): THREE.Texture {
+  const [c,g]=canvas(256,320);
+  g.fillStyle='#f6f2e8';g.fillRect(0,0,256,320);
+  g.fillStyle='#55534f';g.textAlign='center';g.font='bold 25px sans-serif';g.fillText(text,128,48,228);
+  g.fillStyle='#77746c';
+  for(let y=78;y<240;y+=18)g.fillRect(25,y,200-(y%3)*12,3);
+  g.fillStyle='#aaa69a';g.fillRect(25,268,118,3);
+  return toTex(c,false);
+}
 function signTex(text: string): THREE.Texture {
   const [c, g] = canvas(512, 96);
   const [label, color] = text.split('|');
@@ -659,7 +706,7 @@ function signTex(text: string): THREE.Texture {
   g.fillText(label, 256, 47);
   const t = toTex(c, false); return t;
 }
-/** лицо: face_<пол>_<тон кожи>_<глаза>_<брови>_<цвет бровей>_<нос>_<губы>_<цвет губ> */
+/** Released 0.6.50 face artwork, with retired choices fixed to defaults by faceMat. */
 function faceTex(spec: string): THREE.Texture {
   const [gender = 'm', skin = '#f1c9a5', eye = '#3b6ea5', brows = 'straight', browColor = '#3a2a1a', nose = 'straight', lips = 'full', lipColor = '',
     face = 'oval', eyeShape = 'almond', lashes = 'none', marks = 'none', cheeks = 'flat'] = spec.split('_');
@@ -791,6 +838,17 @@ export function mat(key: string): THREE.Material {
   else if (key.startsWith('glass:')) m = GFX.pbr
     ? new THREE.MeshStandardMaterial({ color: 0x1c2a38, transparent: true, opacity: Math.min(0.95, parseFloat(key.slice(6)) + 0.1), metalness: 0.3, roughness: 0.05, depthWrite: false, side: THREE.DoubleSide })
     : new THREE.MeshPhongMaterial({ color: 0x223344, transparent: true, opacity: parseFloat(key.slice(6)), shininess: 100, depthWrite: false, side: THREE.DoubleSide });
+  else if (key.startsWith('notice:')) m = L({map:getTex('notice_'+key.slice(7)), side:THREE.DoubleSide});
+  else if (key.startsWith('wall:')) {
+    const [k, tint] = key.slice(5).split(':');
+    const p = { map: getTex('wall_' + k), color: new THREE.Color(tint || '#ffffff') };
+    m = GFX.pbr && (k === 'glass' || k === 'luxres') ? new THREE.MeshStandardMaterial({ ...p, metalness: k === 'glass' ? .55 : .1, roughness: k === 'glass' ? .18 : .75 }) : L(p);
+  } else if (key === 'window:frame') m = L({ color: '#c4c9c9', side: THREE.DoubleSide });
+  else if (key === 'window:dark') m = new THREE.MeshPhongMaterial({ color: '#7798ad', specular: '#9dbccd', shininess: 70, side: THREE.DoubleSide });
+  else if (key === 'window:lit') {
+    m = new THREE.MeshPhongMaterial({ color: '#7798ad', specular: '#9dbccd', shininess: 70, emissive: 0xffc675, emissiveIntensity: 0, side: THREE.DoubleSide });
+    m.userData.night = true;
+  }
   else if (key.startsWith('facade:')) {
     const [k, tint] = key.slice(7).split(':');
     const p = { map: getTex('facade_' + k), emissiveMap: getTex('facadeE_' + k), emissive: new THREE.Color(0xffffff), emissiveIntensity: 0, color: new THREE.Color(tint || '#ffffff') };
@@ -829,6 +887,8 @@ export function mat(key: string): THREE.Material {
       m=new THREE.MeshBasicMaterial({map:texture});
     }
   } else if (key.startsWith('sign:')) m = new THREE.MeshBasicMaterial({ map: getTex('sign_' + key.slice(5)) });
+  else if (key === 'slot:seven' || key === 'slot:star') m = new THREE.MeshBasicMaterial({ map: getTex(key) });
+  else if (key === 'beachfade') m = L({ map:getTex('sandfade'), transparent:true, depthWrite:false });
   else if (key.startsWith('tex:')) {
     const k = key.slice(4);
     m = L({ map: getTex(k) });

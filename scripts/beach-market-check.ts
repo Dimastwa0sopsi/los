@@ -1,11 +1,38 @@
 import {strict as assert} from 'node:assert';
 import {generateLayout,astar} from '../src/game/worldgen';
+import {generateLayout as generateBeforeBeachRefresh} from '../src/game/worldgenV4Lab';
 import {beachParkingTurn,beachParkingTurnTrim,beachParkingTurnMarkings} from '../src/game/roadSurface';
 const L=generateLayout(),lot=L.lots.find(l=>l.name==='Парковка у пляжа')!;
 assert(lot);assert(L.beach.z0<=355 && L.beach.z1>=625,'expanded shoreline');
-const stalls=L.props.filter(p=>p.t==='beachstall');assert.equal(stalls.length,5);
-assert(stalls.every(s=>s.x>=lot.x0 && s.x<=lot.x1 && s.z<lot.z0),'stalls are adjacent to the lot');
-assert(L.props.filter(p=>p.t==='flowerbed').length>=5);assert(L.props.some(p=>p.t==='beachneon'));
+// The beach cleanup must not remove the six existing city delivery terminals
+// or their colliders. Compare against the independently frozen prior layout.
+const before=generateBeforeBeachRefresh();
+const onBeach=(p:{x:number;z:number})=>p.x<L.beach.x1 && p.z>=L.beach.z0 && p.z<=L.beach.z1;
+const oldCity=before.props.filter(p=>p.t==='foodbox'&&!onBeach(p));
+assert.equal(oldCity.length,6);
+assert.deepEqual(L.props.filter(p=>p.t==='foodbox'),oldCity);
+for(const p of oldCity){
+  const collider=(c:{x0:number;x1:number;z0:number;z1:number;y1:number})=>
+    Math.abs(c.x0-(p.x-.55))<1e-8 && Math.abs(c.x1-(p.x+.55))<1e-8 &&
+    Math.abs(c.z0-(p.z-.55))<1e-8 && Math.abs(c.z1-(p.z+.55))<1e-8 && c.y1===1.3;
+  assert.equal(L.colliders.filter(collider).length,1,`city delivery terminal collider at ${p.x},${p.z}`);
+}
+// Conservative rotated footprints: no two sunbeds/loungers intersect each
+// other after their orientation was changed to face the water.
+const beds=L.props.filter(p=>p.t==='sunbed'||p.t==='lounger');
+const footprint=(p:{r?:number})=>{
+  const c=Math.abs(Math.cos(p.r??0)),s=Math.abs(Math.sin(p.r??0));
+  return {x:(.78*c+1.9*s)/2,z:(.78*s+1.9*c)/2};
+};
+for(let i=0;i<beds.length;i++)for(let j=i+1;j<beds.length;j++) {
+  const a=beds[i],b=beds[j],ra=footprint(a),rb=footprint(b);
+  assert(!(Math.abs(a.x-b.x)<ra.x+rb.x && Math.abs(a.z-b.z)<ra.z+rb.z),`overlapping loungers ${i}/${j}`);
+}
+const stalls=L.props.filter(p=>p.t==='beachstall');
+const market=stalls.filter(s=>s.x>=lot.x0 && s.x<=lot.x1 && s.z<lot.z0);
+assert.equal(market.length,5,'the original market remains next to the lot');
+assert(stalls.filter(s=>s.x===-164).length>=3,'additional stalls are along the promenade');
+assert(L.props.filter(p=>p.t==='flowerbed').length>=8);assert(L.props.some(p=>p.t==='beachneon'));
 assert(L.props.some(p=>p.t==='pave' && p.c==='marketstone' && p.x<-150),'path connects the market to the promenade');
 const cars=L.parked.filter(v=>v.x>lot.x0&&v.x<lot.x1&&v.z>lot.z0&&v.z<lot.z1);assert(cars.length>=12,'many parked cars');
 assert(cars.every(v=>v.z!==455 || Math.abs(v.x+132)>=10),'entrance is not blocked by parking');

@@ -35,6 +35,12 @@ const receivePeds = (client:NetClient, system:PedSystem) => new Promise<{from:nu
   const timer=setTimeout(()=>{client.onPeds=null;reject(Error('pedestrian snapshot timeout'));},10000);
   client.onPeds=(from,list)=>{clearTimeout(timer);client.onPeds=null;system.applySnapshot(from,list);resolve({from,list});};
 });
+// JSON turns -0 into 0 on the wire. Keep every other number exact, and fail
+// on NaN/Infinity rather than allowing JSON to silently turn them into null.
+const wireSnapshot = (rows:number[][]) => rows.map(row=>row.map(n=>{
+  assert(Number.isFinite(n),'snapshot numbers must be finite');
+  return Object.is(n,-0) ? 0 : n;
+}));
 
 async function main() {
   const dir=mkdtempSync(join(tmpdir(),'los-beach-network-'));
@@ -79,7 +85,7 @@ async function main() {
     const initial=hostPeds.snapshot(ctx.px,ctx.pz,170).filter(row=>row[7]===2);
     assert(initial.length>5 && initial.some(row=>row[4]===POSE_CODES.indexOf('swim')));
     let received=receivePeds(guest,guestPeds); owner.sendPeds(initial); let message=await received;
-    assert.equal(message.from,ownerId);assert.deepEqual(message.list,initial);
+    assert.equal(message.from,ownerId);assert.deepEqual(message.list,wireSnapshot(initial));
     guestPeds.update(.1,4,guestCtx);
     const swimmers=guestPeds.peds.filter(p=>p.kind==='puppet' && p.netPose===POSE_CODES.indexOf('swim') && p.char.root.visible);
     assert(swimmers.length>0);assert(swimmers.every(p=>p.state==='swim' && p.char.root.position.y===L.waterY && p.char.look.shoes==='@barefoot'));
@@ -89,9 +95,11 @@ async function main() {
     const extra=Array.from({length:PED_SNAPSHOT_LIMIT-initial.length},(_,i)=>
       [10000+i,-210+(i%8),480+Math.floor(i/8),0,POSE_CODES.indexOf('walk'),0,12000+i,0]);
     assert(extra.length>0);
+    extra[0][3]=-0; // exercise JSON's canonical zero even when the random peds have none
     const crowded=[...initial,...extra];
     received=receivePeds(guest,guestPeds);owner.sendPeds(crowded);message=await received;
-    assert.deepEqual(message.list,crowded,'the relay truncated or changed a full pedestrian snapshot');
+    assert(Object.is(message.list[initial.length][3],0),'wire protocol canonicalizes negative zero');
+    assert.deepEqual(message.list,wireSnapshot(crowded),'the relay truncated or changed a full pedestrian snapshot');
     assert.equal(guestPeds.peds.filter(p=>p.kind==='puppet').length,PED_SNAPSHOT_LIMIT);
     received=receivePeds(guest,guestPeds);owner.sendPeds(initial);await received;
     assert.equal(guestPeds.peds.filter(p=>p.kind==='puppet').length,initial.length);
@@ -107,7 +115,7 @@ async function main() {
     const day=hostPeds.snapshot(ctx.px,ctx.pz,170);
     assert(day.length>5);
     received=receivePeds(guest,guestPeds);owner.sendPeds(day);message=await received;
-    assert.deepEqual(message.list,day);
+    assert.deepEqual(message.list,wireSnapshot(day));
     guestPeds.update(.1,720,guestCtx);
     assert(guestPeds.peds.some(p=>p.kind==='puppet' && p.char.root.visible));
     assert.equal(guestPeds.snapshot(ctx.px,ctx.pz,170).length,0,'guest must not relay local duplicates');

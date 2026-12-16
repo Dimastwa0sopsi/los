@@ -5,7 +5,7 @@ import { Modal } from './MenuScreens';
 import { Tablet } from './Tablet';
 import { InventoryGrid } from './InventoryGrid';
 import { PcPanel, OfficeHr, CourierHr, Livestock } from './Work';
-import { BAR_DRINKS, DRESSES, ITEMS, VEHICLES, VEHICLE_BODY_NAMES, KIOSK_TYPES, KIOSK_HOURLY_INCOME, PAINT_COLORS, NEON_COLORS, LIGHT_COLORS, HAIR_STYLES, HAIR_COLORS, TOPS, BOTTOMS, CLOTH_COLORS, SKINS, EYE_COLORS, BROWS, NOSES, LIP_SHAPES, LIP_COLORS, type Tuning, type Look, TUNE_PRICES, TUNE_CATALOG, TUNE_CATS, HYDRO_PRICE, type TuneCat } from '../game/data';
+import { BAR_DRINKS, DRESSES, ITEMS, VEHICLES, VEHICLE_BODY_NAMES, KIOSK_TYPES, KIOSK_HOURLY_INCOME, PAINT_COLORS, NEON_COLORS, LIGHT_COLORS, HAIR_STYLES, HAIR_COLORS, TOPS, BOTTOMS, CLOTH_COLORS, SKINS, EYE_COLORS, BEARDS, type Tuning, type Look, TUNE_PRICES, TUNE_CATALOG, TUNE_CATS, HYDRO_PRICE, type TuneCat } from '../game/data';
 import { CarPreview } from './CarPreview';
 import { LookPreview } from './LookPreview';
 import { repairCost, sellPrice, demand, carValue, type MarketOffer } from '../game/state';
@@ -245,7 +245,6 @@ export function GamePanel({ g, panel, close }: { g: Game; panel: Panel; close: (
     case 'trunk': return <TrunkPanel g={g} uid={panel.uid} close={close} />;
     case 'bar': return <BarMenu g={g} close={close} name={panel.name} casino={panel.casino} />;
     case 'roulette': return <RoulettePanel g={g} close={close} />;
-    case 'ozgim': return <Ozgim g={g} close={close} />;
     case 'casino': return <CasinoPanel g={g} close={close} name={panel.name} />;
     case 'help': return <HelpPanel close={close} startTab={(panel.tab as 'start') ?? 'start'} mobile={!!g.mobile} />;
     case 'promo': return <Promo g={g} close={close} />;
@@ -322,37 +321,6 @@ function BarMenu({ g, close, name, casino }: { g: Game; close: () => void; name?
       </div>
       {onShift && <p className="mt-2">Вы за стойкой. Подходите к бару и нажимайте R, чтобы обслужить следующего гостя.</p>}
     </>}
-  </Modal>);
-}
-
-function Ozgim({ g, close }: { g: Game; close: () => void }) {
-  const [tab, setTab] = useState<'top' | 'bottom'>('top');
-  const s = g.getState();
-  const list = tab === 'top' ? TOPS : BOTTOMS;
-  const wearing = tab === 'top' ? s.look.top : s.look.bottom;
-  const c = () => close();
-  return (<Modal title="🛍️ OZGIM — маркетплейс одежды" onClose={close} wide>
-    <p className="lg-money-line">Ваши деньги: <b>{$(s.money)}</b> <small className="opacity-70 ml-2">доставка мгновенная, вещь сразу на вас</small></p>
-    <div className="lp-tabs">
-      <button className={tab === 'top' ? 'on' : ''} onClick={() => setTab('top')}>👕 Верх</button>
-      <button className={tab === 'bottom' ? 'on' : ''} onClick={() => setTab('bottom')}>👖 Низ</button>
-    </div>
-    <div className="lp-grid">
-      {list.map((it) => (
-        <button key={it.id} className={`lp-item ${wearing === it.id ? 'on' : ''}`} onClick={() => { g.ozgimBuy(it.id, tab); }}>
-          <span>{it.name}</span>
-          <em>{wearing === it.id ? 'надето' : $(g.ozgimPrice(it.id, tab))}</em>
-        </button>))}
-    </div>
-    <div className="lg-card mt-3">
-      <b>Продать надетое</b>
-      <p className="text-sm opacity-80">Маркетплейс выкупает вещь за 45% цены и возвращает базовую. Цвет — в примерочной.</p>
-      <div className="flex gap-2 mt-2">
-        <button className="lg-btn" onClick={() => { g.ozgimSell('top'); c(); }}>Продать верх</button>
-        <button className="lg-btn" onClick={() => { g.ozgimSell('bottom'); c(); }}>Продать низ</button>
-      </div>
-    </div>
-    <p className="text-xs opacity-70 mt-2">Переодевание на ходу: инвентарь (I) → «Одежда» — быстрый выбор майки, штанов, куртки и цвета.</p>
   </Modal>);
 }
 
@@ -633,10 +601,10 @@ function LookPanel({ g, close, mode }: { g: Game; close: () => void; mode: 'clot
     </button>
   );
   const Sw = ({ k, list }: { k: keyof Look; list: string[] }) => (
-    <div className="lp-swatches">{list.map((c) => <button key={c} className={l[k] === c ? 'on' : ''} style={{ background: c }} onClick={() => set({ [k]: c } as Partial<Look>)} aria-label={c} />)}</div>
+    <div className="lp-swatches">{list.map((c) => <button key={c} className={(k === 'eyes' ? l.eyes ?? EYE_COLORS[0] : l[k]) === c ? 'on' : ''} style={{ background: c }} onClick={() => set({ [k]: c } as Partial<Look>)} aria-label={c} />)}</div>
   );
   const Chips = ({ k, opts }: { k: keyof Look; opts: { id: string; name: string }[] }) => (
-    <div className="lp-chips">{opts.map((o) => <button key={o.id} className={l[k] === o.id ? 'on' : ''} onClick={() => set({ [k]: o.id } as Partial<Look>)}>{o.name}</button>)}</div>
+    <div className="lp-chips">{opts.map((o) => <button key={o.id} className={(k === 'beard' ? l.beard ?? 'none' : l[k]) === o.id ? 'on' : ''} onClick={() => set({ [k]: o.id } as Partial<Look>)}>{o.name}</button>)}</div>
   );
   const tops = TOPS.filter((t) => l.gender === 'f' || !DRESSES.has(t.id));
   const outerIds = ['coat', 'puffer', 'raincoat', 'jacket', 'bomber', 'denim', 'cardigan', 'suit', 'tuxedo', 'tracksuit'];
@@ -698,12 +666,8 @@ function LookPanel({ g, close, mode }: { g: Game; close: () => void; mode: 'clot
               <h4>Тон кожи</h4><Sw k="skin" list={SKINS} />
             </>}
             {tab === 'face' && <>
-              <h4>Глаза</h4><Sw k="eyes" list={EYE_COLORS} />
-              <h4>Брови</h4><Chips k="brows" opts={BROWS} />
-              <h4>Цвет бровей</h4><Sw k="browColor" list={HAIR_COLORS} />
-              <h4>Нос</h4><Chips k="nose" opts={NOSES} />
-              <h4>Губы</h4><Chips k="lips" opts={LIP_SHAPES} />
-              <h4>Цвет губ</h4><Sw k="lipColor" list={LIP_COLORS} />
+              <h4>Цвет глаз</h4><Sw k="eyes" list={EYE_COLORS} />
+              {l.gender === 'm' && <><h4>Щетина и борода</h4><Chips k="beard" opts={BEARDS} /></>}
             </>}
           </div>
         </div>
@@ -757,7 +721,7 @@ function SvcPanel({ g, kind, close }: { g: Game; kind: import('../game/game').Sv
     if (kind === 'park') {
       const left = Math.ceil(g.parkingLeft() / 60000);
       return (<>
-        <p className="lg-money-line">Оплачено: <b>{g.parkingLeft() > 0 ? `ещё ${left} мин` : 'нет'}</b> · своих машин у паркомата без оплаты увезут на штрафстоянку</p>
+        <p className="lg-money-line">Оплачено: <b>{g.parkingLeft() > 0 ? `ещё ${left} мин` : 'нет'}</b> · неоплаченную машину на размеченной пляжной парковке увезут на штрафстоянку (в соло-игре)</p>
         <div className="flex flex-col gap-2">
           <button className="lg-btn" onClick={act(() => g.payParking(15))}>15 минут — $30</button>
           <button className="lg-btn" onClick={act(() => g.payParking(60))}>1 час — $90</button>

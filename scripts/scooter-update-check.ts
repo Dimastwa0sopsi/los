@@ -53,3 +53,36 @@ for(const spec of Object.values(VEHICLES).filter(s=>s.forSale==='scooter')) {
 assert(shapes.size>=22, `catalogue has distinct silhouettes (${shapes.size})`);
 compact.dispose(); beast.dispose(); other.dispose();
 console.log(`✓ compact front-drive stunt loses power; power recovers on landing; ${shapes.size} distinct scooter silhouettes`);
+
+// The handlebar and screen must turn with the wheel, in the same direction
+// as the actual trajectory, and survive lighting/tuning rebuilds.
+for(const spec of Object.values(VEHICLES).filter(s=>s.body==='scooter')) {
+  const v=new Vehicle(spec.id,'player');
+  const pivot=v.model.group.getObjectByName('scooter-steering');
+  const display=v.model.group.getObjectByName('scooter-instrument-display');
+  assert(pivot && display && display.parent===pivot,`${spec.id}: steering and display attached`);
+  const front=v.model.frontWheels[0];assert(front);
+  for(const turn of [-1,1,0]) {
+    v.model.animate(0,turn);
+    assert.equal(pivot.rotation.y,-turn*.5,`${spec.id}: handlebar angle`);
+    assert.equal(front.rotation.y,pivot.rotation.y,`${spec.id}: wheel follows handlebar`);
+  }
+  v.model.animate(0,1);v.model.setLights(true);
+  assert.equal(display.parent,pivot);assert.equal(pivot.rotation.y,-.5);
+  assert(pivot.children.some(o=>(o as THREE.Mesh).isMesh && o!==display),`${spec.id}: steering mesh survived rebuild`);
+  v.model.applyTuning({...v.model.tuning,rims:v.model.tuning.rims+1});
+  const rebuilt=v.model.group.getObjectByName('scooter-steering');assert(rebuilt && rebuilt!==pivot);
+  v.model.animate(0,-1);
+  assert.equal(rebuilt.rotation.y,.5);assert.equal(v.model.frontWheels[0].rotation.y,.5);
+  v.dispose();
+}
+for(const steer of [-1,1]) {
+  const v=new Vehicle('scooter','player');v.speed=4;
+  for(let i=0;i<60;i++) playerDrive(v,{...input,steer},1/60,clear,false,()=>false);
+  v.sync();
+  assert(Math.sign(v.heading)===-steer, 'body rotates toward actual turn');
+  assert(Math.sign(v.model.group.rotation.y)===-steer, 'visible scooter follows its heading');
+  assert(Math.sign(v.model.frontWheels[0].rotation.y)===-steer, 'wheel matches trajectory');
+  v.dispose();
+}
+console.log('✓ all scooter handlebars, screens and front wheels follow left/right steering and survive rebuilds');

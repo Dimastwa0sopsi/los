@@ -8,11 +8,13 @@ import {usableOnlineSnapshot} from './onlineSnapshot';
 import { NearbyVoice } from './voice';
 import { canDrive, purchaseDocument, DOCUMENT_PRICES, type DocumentKind } from './documents';
 import { generateSpeedCameras, cameraDetects, cameraFine, type SpeedCamera } from './speedCameras';
+import { inPaidBeachParking } from './paidParking';
 // Игровой движок «Лос-Город»: цикл, игрок, транспорт, интерьеры, работа, полиция, такси, автопилот
 import * as THREE from 'three';
 import { CITY_SIZE, CHUNK, SAVE_KEY, clamp, angleDiff, RNG, type Settings, resolveMobile, LANE_OFF, saveSettings, qualityPreset } from './config';
 import { generateLayout, nearestRoadPoint, astar, validRoadLink, type WorldLayout, type Building } from './worldgen';
 import { NetClient, genderColor, type RemoteState, type NetEvent, type Listing, type ChatMsg, type ServerPlayer, type BankOutcome } from './net';
+import { packLook, unpackLook } from './lookWire';
 import { BANK_MAX, type BankAction } from './bankJournal';
 import { sendTicket } from './support';
 import { Combat } from './combat';
@@ -92,7 +94,7 @@ export type Panel =
   | { type: 'shop'; kind: ShopKind; title: string; items: string[] } | { type: 'kiosk'; id: number } | { type: 'market'; sellUid?: string }
   | { type: 'cityhall' } | { type: 'fines' } | { type: 'notices'; board: string } | { type: 'tuning'; uid: string } | { type: 'trunk'; uid: string } | { type: 'clothes' } | { type: 'barber' } | { type: 'hospital' } | { type: 'police'; title: string }
   | { type: 'property'; b: number; unit: number } | { type: 'garage'; id: number } | { type: 'vadmin'; village: string } | { type: 'factory' } | { type: 'bank' }
-  | { type: 'catGuide' } | { type: 'courierhr' } | { type: 'pc'; mode: 'office' | 'home' } | { type: 'officehr' } | { type: 'livestock' } | { type: 'dealer'; scooter?: boolean } | { type: 'trucker' } | { type: 'emotes'; dance?: boolean } | { type: 'passport' } | { type: 'trade' } | { type: 'tradeInvite' } | { type: 'plant'; key: string; basement: boolean } | { type: 'quest' } | { type: 'editor'; fresh: boolean } | { type: 'listing'; uid: string; slot: number } | { type: 'info'; title: string; text: string } | { type: 'map'; mode: 'waypoint' | 'taxi' | 'autopilot' } | { type: 'phone'; tab?: string } | { type: 'onlineJoin' } | { type: 'inventory' } | { type: 'promo' } | { type: 'settings' } | { type: 'help'; tab?: string } | { type: 'farm' } | { type: 'radio'; listenOnly?: boolean } | { type: 'bar'; name?: string; casino?: boolean } | { type: 'ozgim' } | { type: 'casino'; name?: string } | { type: 'roulette'; name?: string } | { type: 'svc'; kind: SvcKind } | { type: 'ads' };
+  | { type: 'catGuide' } | { type: 'courierhr' } | { type: 'pc'; mode: 'office' | 'home' } | { type: 'officehr' } | { type: 'livestock' } | { type: 'dealer'; scooter?: boolean } | { type: 'trucker' } | { type: 'emotes'; dance?: boolean } | { type: 'passport' } | { type: 'trade' } | { type: 'tradeInvite' } | { type: 'plant'; key: string; basement: boolean } | { type: 'quest' } | { type: 'editor'; fresh: boolean } | { type: 'listing'; uid: string; slot: number } | { type: 'info'; title: string; text: string } | { type: 'map'; mode: 'waypoint' | 'taxi' | 'autopilot' } | { type: 'phone'; tab?: string } | { type: 'onlineJoin' } | { type: 'inventory' } | { type: 'promo' } | { type: 'settings' } | { type: 'help'; tab?: string } | { type: 'farm' } | { type: 'radio'; listenOnly?: boolean } | { type: 'bar'; name?: string; casino?: boolean } | { type: 'casino'; name?: string } | { type: 'roulette'; name?: string } | { type: 'svc'; kind: SvcKind } | { type: 'ads' };
 /** городские услуги: мойка, шиномонтаж, доставка, парковка, автомат, ломбард, садок, стоянка, запчасти */
 export type SvcKind = 'wash' | 'tire' | 'food' | 'park' | 'slot' | 'pawn' | 'fish' | 'impound' | 'parts' | 'charge';
 interface Prompt { text: string; keys: string[]; act: () => void; hold?: boolean; r?: () => void; l?: () => void; directR?: boolean }
@@ -197,6 +199,11 @@ export class Game {
   netPose: { p: string; k: number; pt: number } = { p: 'idle', k: 0, pt: 0 };
   /** админ-заморозка из Colab-панели: персонаж не двигается, камера работает */
   admFreeze = false;
+  /** Private camera follows a remote outdoor player without moving this avatar. */
+  spectateId: number | null = null;
+  private spectateStarting = false;
+  private spectateAttempt = 0;
+  private spectatePendingNet: NetClient | null = null;
   crouch = false; editorYaw = 0; chatFocus: ((openingKey?: string) => void) | null = null; viewOffsetOn = false;
   rideDist = 0; private pedNetT = 0; private bazaarT = 0;
   private pendingBuy: { slot: number; price: number; seller: number; t: number } | null = null;
@@ -213,6 +220,8 @@ export class Game {
   lying = false; carrying = false; autopilot = false; destination: { x: number; z: number } | null = null;
   private carriedScooter: Vehicle | null = null;
   private scooterSceneKey = '';
+  private scooterCharges = new Map<Vehicle, {until:number; location:Location}>();
+  private indoorScooterWarningAt = 0;
   private courierHold = { id: '', t: 0 };
   private courierScene: (ReturnType<typeof makeCourierCutscene> & { t: number; orderId: string; world: GameState }) | null = null;
   private pendingCourierPayout: {world:GameState; net:NetClient; revision:number; order:CourierOrder; index:number; completed:number; selected?:string} | null = null;
@@ -330,6 +339,7 @@ export class Game {
   get bankBusy() { return this.bankSync; }
   voice = new NearbyVoice((id,signal)=>this.net?.sendVoice(id,signal), text=>this.toast(text));
   toggleVoice() {
+    if (this.spectateStarting || this.spectateId!=null) { this.toast('Во время наблюдения голос отключён'); return; }
     if (this.voice.micOn || this.voice.starting) { this.voice.stopMicrophone(); return; }
     if (!this.settings.voiceEnabled) { this.toast('Включите голос рядом в настройках звука'); return; }
     if (!this.online || !this.net?.ready) { this.toast('Голос доступен только в онлайне'); return; }
@@ -676,6 +686,7 @@ export class Game {
       || v.hasDriver || Math.abs(v.speed) > .3 || this.state.listings?.some(l => l.uid === v.owned!.uid)
       || !v.model.group.visible || (this.interior ? v.model.group.parent !== this.scene : v.model.group.parent !== this.vehGroup)
       || Math.abs(v.y - this.py) > 1.5 || Math.hypot(v.x - this.px, v.z - this.pz) > 3) return false;
+    if (this.scooterCharges?.delete(v)) this.toast('Зарядка самоката прервана');
     this.carriedScooter = v; this.carrying = true; this.emote = null;
     if (this.coverOn) this.exitCover();
     this.player.setItem('none');
@@ -723,11 +734,31 @@ export class Game {
     return b.kind === 'apartment' && loc.unit !== undefined && this.state.properties.includes(`${b.id}:${loc.unit}`);
   }
   private chargeScooterAtHome(v: Vehicle) {
-    if (!v.owned || !v.isScooter || !this.ownScooterHome() || (v !== this.carriedScooter && (!v.owned.scooterIndoor || !this.sameScooterLocation(v.owned.scooterIndoor.location, this.state.location) || Math.hypot(v.x-this.px, v.z-this.pz) > 3))) return false;
+    if (!v.owned || !v.isScooter || !this.ownScooterHome() || !v.owned.scooterIndoor ||
+        !this.sameScooterLocation(v.owned.scooterIndoor.location, this.state.location) ||
+        v === this.carriedScooter || this.inVeh === v || Math.hypot(v.x-this.px,v.z-this.pz)>3) {
+      this.toast('Сначала поставьте свой самокат дома'); return false;
+    }
     if (v.fuel >= 99.99) { this.toast('Самокат уже заряжен'); return false; }
-    if (!this.chargeBattery(v, 0)) return false;
-    this.toast(this.online ? '⚡ Самокат заряжен дома · сохранение отправлено' : '⚡ Самокат заряжен дома');
+    const current=this.scooterCharges.get(v);
+    if (current) { this.toast(`⚡ Зарядка: осталось ${Math.max(1,Math.ceil((current.until-Date.now())/1000))} сек.`); return true; }
+    this.scooterCharges.set(v,{until:Date.now()+180000,location:{...v.owned.scooterIndoor.location}});
+    this.toast('⚡ Зарядка началась: 3 минуты. Если взять самокат, она прервётся');
     return true;
+  }
+  private updateScooterCharges() {
+    for (const [v,charge] of this.scooterCharges) {
+      const loc=charge.location, b=this.L.buildings[loc.b];
+      const home=!!b && (b.kind==='apartment' && loc.unit!==undefined
+        ? this.state.properties.includes(`${b.id}:${loc.unit}`)
+        : (b.kind==='house'||b.kind==='vhouse') && loc.sub===undefined && this.state.properties.includes(`${b.id}:0`));
+      if (!home || !v.owned || !this.vehicles.includes(v) || this.carriedScooter===v || this.inVeh===v ||
+          !this.sameScooterLocation(v.owned.scooterIndoor?.location,loc)) { this.scooterCharges.delete(v); continue; }
+      if (Date.now()>=charge.until) {
+        this.scooterCharges.delete(v);
+        if (this.chargeBattery(v,0)) this.toast('⚡ Самокат дома полностью заряжен');
+      }
+    }
   }
   /** Charge and payment share one snapshot. A rejected local write or online
    * queue rolls both back; a queued online save still awaits server approval. */
@@ -763,6 +794,9 @@ export class Game {
   }
   private spawnOwnedVehicles(preserveSnapshot = false) {
     for (const o of this.state.vehicles) {
+      // An impounded car remains owned, but must not respawn at its old
+      // parking spot after a reload until the player retrieves it.
+      if (o.uid === this.impoundUid()) continue;
       const v = new Vehicle(o.type, 'owned', o.color, o);
       const p = o.pos ?? this.freeSpotNear(this.L.dealerLot.x, this.L.dealerLot.z);
       if (!o.pos && !preserveSnapshot) o.pos = { ...p, a: 0 };
@@ -894,7 +928,7 @@ export class Game {
       if (n.role === 'doctor') { look.top = 'shirt'; look.topColor = '#f8fafc'; }
       if (n.role === 'cashier') { look.top = 'tshirt'; look.topColor = '#16a34a'; }
       if (n.role === 'dancer') { look.gender = 'f'; look.top = 'tshirt'; look.topColor = ['#db2777', '#a855f7', '#22d3ee', '#facc15'][n.x.toFixed(1).length % 4]; look.bottom = 'skirt'; look.bottomColor = '#1f2937'; look.hairColor = ['#f5d76e', '#8b5cf6', '#111827', '#b91c1c'][Math.abs(Math.round(n.z)) % 4]; }
-      if (n.role === 'hostess') { look.gender = 'f'; look.top = 'tshirt'; look.topColor = '#dc2626'; look.bottom = 'skirt'; look.bottomColor = '#7f1d1d'; look.hairColor = '#f5d76e'; look.lips = 'full'; look.lipColor = '#dc2626'; }
+      if (n.role === 'hostess') { look.gender = 'f'; look.top = 'tshirt'; look.topColor = '#dc2626'; look.bottom = 'skirt'; look.bottomColor = '#7f1d1d'; look.hairColor = '#f5d76e'; }
       if (n.role === 'bartender') { look.top = 'shirt'; look.topColor = '#111827'; look.bottom = 'trousers'; look.bottomColor = '#1f2937'; }
       if (n.role === 'security') { look.gender = 'm'; look.build = 0.95; look.top = 'tshirt'; look.topColor = '#111827'; look.bottom = 'trousers'; look.bottomColor = '#111827'; look.beard = 'stubble'; look.acc = 'cap'; }
       if (n.role === 'dealer') { look.top = 'shirt'; look.topColor = '#f8fafc'; look.bottom = 'trousers'; look.bottomColor = '#111827'; }
@@ -926,8 +960,8 @@ export class Game {
       }
     }
     let owned: boolean[] | undefined;
-    if (b.kind === 'apartment') owned = [0, 1, 2, 3].map((u) => this.state.properties.includes(`${b.id}:${u}`));
-    const it = buildInterior(kind, { seed: b.id, owned, name: b.name, layout: this.L });
+    if (b.kind === 'apartment') owned = [0, 1, 2, 3, 4, 5].map((u) => this.state.properties.includes(`${b.id}:${u}`));
+    const it = buildInterior(kind, { seed: b.id, owned, name: b.name, layout: this.L, luxuryHall: !!b.comfort || b.cls === 'lux' });
     this.setInterior(it, kind);
     this.state.location = { b: b.id };
     this.syncHomeSpeakerVisual();
@@ -964,8 +998,8 @@ export class Game {
     this.lying = false; this.furnitureSeat = null;
     if (this.job?.type === 'shift') { this.toast('Смена прервана'); if (this.job.cust) this.peds.removePed(this.job.cust); this.job = null; }
     if (loc.unit !== undefined && b.kind === 'apartment') { // из квартиры — в подъезд этого дома, к её двери
-      const owned = [0, 1, 2, 3].map((u) => this.state.properties.includes(`${b.id}:${u}`));
-      const it = buildInterior('hall', { seed: b.id, owned });
+      const owned = [0, 1, 2, 3, 4, 5].map((u) => this.state.properties.includes(`${b.id}:${u}`));
+      const it = buildInterior('hall', { seed: b.id, owned, luxuryHall: !!b.comfort || b.cls === 'lux' });
       this.setInterior(it, 'hall', it.doorSpots['apt' + loc.unit]);
       this.state.location = { b: b.id }; if (this.carriedScooter) this.save(); this.sound.door(); return;
     }
@@ -989,6 +1023,7 @@ export class Game {
   }
   // ================= ГЛОБАЛЬНЫЕ КЛАВИШИ =================
   private globalKey(code: string, event?: KeyboardEvent) {
+    if (this.spectateId!=null) { if (code===K.pause) this.stopSpectate(); return; }
     if (this.intro || this.courierScene || this.bankSync || this.onlineExitPending || (this.onlineRequired && (!this.online || !this.net?.sessionReady))) return;
     if (this.offlineWalk) {
       // Модальная форма автовхода отключает ввод вне игрового panel.
@@ -1068,6 +1103,7 @@ export class Game {
   }
   openComputerRadio() { if (this.selectComputerRadioSource()) this.openPanel({type:'radio'}); }
   openPanel(p: Panel) {
+    if (this.spectateId!=null) { this.toast('Сначала завершите наблюдение'); return; }
     if (this.courierScene || this.economyLabPaused || this.bankSync || this.onlineExitPending) return;
     if (this.offlineWalk && !['settings', 'map', 'help'].includes(p.type)) { this.toast('Во время прогулки доступны поездка, карта и настройки'); return; }
     if (this.offlineWalk) this.stopOfflineWalkCar();
@@ -1111,6 +1147,7 @@ export class Game {
     // This also covers a world that entered online from solo: while the
     // authenticated session is unavailable its simulation must not advance.
     if (!this.intro && ((this.online && !this.net?.sessionReady) || (this.onlineRequired && !this.online))) { this.emitHud(dt); return; }
+    this.updateScooterCharges();
     this.clearAcknowledgedCourierPayout();
     if (this.courierScene) {
       this.updateCourierCutscene(dt);
@@ -1130,10 +1167,10 @@ export class Game {
     if (this.intro) { this.updateIntro(dt); this.updateWorldSystems(dt); this.emitHud(dt); return; }
     // Capture local vehicles before both player and NPC movement in this frame.
     const pedVehicleStarts = this.interior ? undefined : this.capturePedVehicleMotion();
-    if (!this.panel && !detained) this.handleInput(dt);
+    if (!this.panel && !detained && this.spectateId==null) this.handleInput(dt);
     else this.resetCourierHold();
     if (this.courierScene) return;
-    if (detained && this.state.soloCustody?.phase === 'jailed') {
+    if (this.spectateId!=null || (detained && this.state.soloCustody?.phase === 'jailed')) {
       this.player.root.position.set(this.px, this.py, this.pz); this.player.root.rotation.set(0, this.pa, 0); this.player.pose('idle', performance.now()/1000);
     } else this.updatePlayer(dt);
     this.player.setWet(wetClothingFlags(this.state));
@@ -1377,6 +1414,7 @@ export class Game {
   }
   damagePlayer(d: number, msg?: string) {
     if (this.offlineWalk) return;
+    if ((this.spectateStarting || this.spectateId!=null) && d>0) this.stopSpectate();
     this.state.health = Math.max(0, this.state.health - d);
     if (msg && Math.random() < 0.3) this.toast(msg);
   }
@@ -1748,10 +1786,9 @@ export class Game {
   // ================= ТРАНСПОРТ: посадка =================
   private tryEnterVehicle() {
     if (this.camMode) this.stopCamera();
-    if (this.interior) return;
     if (this.carrying) { this.toast('Сначала погрузите деталь'); return; }
     let best: Vehicle | null = null, bd = 4.2;
-    for (const v of this.vehicles) { if (v.role === 'npcpuppet' || (v.role === 'remote' && !this.remoteOwnerOf(v))) continue; if (!v.model.group.visible) continue; const d = Math.hypot(v.x - this.px, v.z - this.pz) - v.spec.len * 0.3; const maxSp = v.role === 'traffic' || v.role === 'police' ? 9 : 4; if (d < bd && Math.abs(v.speed) < maxSp) { bd = d; best = v; } }
+    for (const v of this.vehicles) { if (this.interior && (!v.isScooter || !v.owned || v.model.group.parent !== this.scene || !this.sameScooterLocation(v.owned.scooterIndoor?.location,this.state.location))) continue; if (v.role === 'npcpuppet' || (v.role === 'remote' && !this.remoteOwnerOf(v))) continue; if (!v.model.group.visible) continue; const d = Math.hypot(v.x - this.px, v.z - this.pz) - v.spec.len * 0.3; const maxSp = v.role === 'traffic' || v.role === 'police' ? 9 : 4; if (d < bd && Math.abs(v.speed) < maxSp) { bd = d; best = v; } }
     if (!best) return;
     const v = best;
     if (this.taxi && v === this.taxi.v) {
@@ -1787,6 +1824,7 @@ export class Game {
       if (Math.random() < 0.35) { this.toast('🚨 Сработала сигнализация!'); this.sound.sirenSound(false); this.peds.panic(v.x, v.z, 20); if (this.policeNear(150)) this.addWanted(1, 'Угон автомобиля'); }
       else this.toast('🚗 Вы вскрыли машину');
     }
+    if (this.scooterCharges?.delete(v)) this.toast('Зарядка самоката прервана');
     this.seat(v, false);
   }
   private seat(v: Vehicle, passenger: boolean) {
@@ -1880,10 +1918,11 @@ export class Game {
     for (const [sx, sz] of cands) {
       const ox = v.x + lx * sx * (v.spec.wid / 2 + 0.8) - f.x * sz * -(v.spec.len / 2 + 1) * (sz ? 1 : 0);
       const oz = v.z + lz * sx * (v.spec.wid / 2 + 0.8) - f.z * sz * -(v.spec.len / 2 + 1) * (sz ? 1 : 0);
-      if (!this.col.solidAt(ox, 1, oz)) { this.px = ox; this.pz = oz; placed = true; break; }
+      if (!this.activeCol.solidAt(ox, v.y + 1, oz)) { this.px = ox; this.pz = oz; placed = true; break; }
     }
     if (!placed) { this.px = v.x; this.pz = v.z; }
-    this.py = this.col.groundAt(this.px, this.pz, v.y + 2, 3); this.pa = v.heading;
+    this.py = this.activeCol.groundAt(this.px, this.pz, v.y + 2, 3); this.pa = v.heading;
+    if (this.interior && v.isScooter && v.owned && this.state.location) v.owned.scooterIndoor={location:{...this.state.location},x:v.x,z:v.z,a:v.heading,y:v.y};
     if (!this.passenger) { v.hasDriver = false; v.speed = 0; v.wheelie = 0; v.lean = 0; if (v.isHeli) v.vy = 0; }
     if (this.rental && this.rental.v === v) { const m = this.rental.minutes; this.toast(`🛴 Аренда завершена: ${m} мин · $${this.rental.paid}`); this.rental = null; }
     if (this.taxi && this.taxi.v === v && this.passenger) {
@@ -1955,7 +1994,7 @@ export class Game {
     const assistHb = this.driftAssist && Math.abs(v.speed) > 8 && Math.abs(steer) > 0.15;
     const buzzWobble = this.buzzT > 0 ? Math.sin(performance.now() / 260) * 0.05 * Math.min(1, this.buzzT / 20) : 0;
     const steerIn = clamp((this.driftAssist ? steer * 1.25 : steer) + buzzWobble, -1, 1);
-    if (!this.autopilot) res = playerDrive(v, { throttle, brake, steer: steerIn, handbrake: hbKey || assistHb, wheelie, up }, dt, this.col, this.settings.transmission === 'manual', (x, z) => this.isWater(x, z));
+    if (!this.autopilot) res = playerDrive(v, { throttle, brake, steer: steerIn, handbrake: hbKey || assistHb, wheelie, up }, dt, this.interior ? this.activeCol : this.col, this.settings.transmission === 'manual', (x, z) => this.isWater(x, z));
     if (v.isHeli) v.hasDriver = true;
     v.sync();
     // столкновения
@@ -1974,7 +2013,7 @@ export class Game {
       // трюки больше не приносят денег — только отметка в HUD
       this.toast(`${res.stunt.kind === 'Дрифт' ? '💨' : '🏍'} ${res.stunt.kind}: ${res.stunt.t.toFixed(1)} с · ${Math.round(res.stunt.dist)} м`);
     }
-    this.vehicleCollisions(v, dt, previous);
+    if (!this.interior) this.vehicleCollisions(v, dt, previous);
     v.sync();
     this.px = v.x; this.pz = v.z; this.py = v.y; this.pa = v.heading;
     if (this.job?.type === 'combine' && v.role === 'job') this.harvest(v);
@@ -1996,6 +2035,12 @@ export class Game {
     if (v.model.tuning.neon) { this.neonLight.color.set(v.model.tuning.neon); this.neonLight.position.set(v.x, v.y + 0.2, v.z); this.neonLight.intensity = this.isNight() ? 3 : 1; } else this.neonLight.intensity = 0;
     // звук
     if (v.isHeli) this.sound.heliSound(true, v.rotorSpeed); else { this.sound.engine(true, v.rpm, v.throttle, !!v.spec.ev); this.updateExhaust(dt, v, throttle); }
+    if (this.interior && v.isScooter && v.owned && this.state.location) {
+      v.owned.scooterIndoor={location:{...this.state.location},x:v.x,z:v.z,a:v.heading,y:v.y};
+      if (Math.abs(v.speed)>.7 && Date.now()>this.indoorScooterWarningAt && this.peds.peds.some(p=>p.kind==='static' && Math.hypot(p.x-v.x,p.z-v.z)<6)) {
+        this.indoorScooterWarningAt=Date.now()+15000; this.toast('🗣 «Пожалуйста, не катайтесь здесь на самокате!»');
+      }
+    }
     if (v.owned) { v.owned.mileage = Math.round(v.mileage); v.owned.fuel = v.fuel; v.owned.condition = v.condition; }
     if (v.fuel <= 0 && Math.random() < 0.005) this.toast('Бак пуст — заправьтесь на АЗС');
   }
@@ -2806,12 +2851,24 @@ export class Game {
   /** платная парковка */
   payParking(min: 15 | 60 | 180) {
     const price = min === 15 ? 30 : min === 60 ? 90 : 200;
+    if (this.disposed || this.initializing || this.offlineWalk || this.economyLabPaused || this.bankSync || this.onlineExitPending
+      || (this.onlineRequired && !this.online) || (this.online && (!this.net?.sessionReady || !this.net.accountSaved))) {
+      this.toast('Оплата недоступна до завершения сохранения или подключения'); return;
+    }
+    const money=this.state.money, oldSvc=this.state.svc;
     if (!this.pay(price)) return;
-    const s = (this.state.svc ??= {});
-    s.parkUntil = Date.now() + min * 60_000;
-    s.parkFee = price;
+    // Do not charge for time already paid: a new ticket extends the existing
+    // one. Save both fields and the balance together, or roll them all back.
+    this.state.svc={...oldSvc,parkUntil:Math.max(Date.now(),oldSvc?.parkUntil ?? 0)+min*60_000,parkFee:price};
+    let saved=false;
+    try { saved=this.persistState(true); } catch { /* storage or snapshot failure */ }
+    if (!saved) {
+      this.state.money=money;
+      if (oldSvc===undefined) delete this.state.svc; else this.state.svc=oldSvc;
+      this.toast('Оплата отменена: не удалось сохранить игру. Деньги не списаны'); return;
+    }
     this.parkT = 0;
-    this.toast(`🅿️ Парковка оплачена на ${min} мин`);
+    this.toast(`🅿️ Парковка оплачена на ${min} мин${this.online ? ' · сохранение отправлено' : ''}`);
   }
   parkingLeft() { return Math.max(0, (this.state.svc?.parkUntil ?? 0) - Date.now()); }
   /** игровой автомат */
@@ -3032,19 +3089,29 @@ export class Game {
         } else this.toast('🐟 Сорвалась… забросьте ещё');
       }
     }
-    // платная парковка: за неоплаченную стоянку у паркомата машину увозят
+    // Only the actual marked beach parking lot is paid; the old radius around
+    // a meter also punished cars on nearby roads and sand.
     if (!this.interior && !this.online && !this.panel) {
-      const car = this.vehicles.find((v) => v.owned && v !== this.inVeh && Math.abs(v.speed) < 0.8 && Math.hypot(v.x - this.px, v.z - this.pz) < 70);
-      const meter = car ? this.L.props.some((p) => p.t === 'parkmeter' && Math.hypot(p.x - car.x, p.z - car.z) < 16) : false;
-      if (car && meter && this.parkingLeft() <= 0) {
+      const car = this.vehicles.find((v) => v.owned && v !== this.inVeh && Math.abs(v.speed) < 0.8 && Math.hypot(v.x - this.px, v.z - this.pz) < 70 && inPaidBeachParking(this.L,v.x,v.z));
+      // The save format has one impound ticket. Never replace it with a
+      // different car: that would orphan the previous one and lose its fee.
+      if (car && this.parkingLeft() <= 0 && !this.state.svc?.impound) {
         this.parkT += dt;
         if (this.parkT > 150) {
-          this.parkT = 0;
-          const uidv = car.owned!.uid;
-          (this.state.svc ??= {}).impound = { uid: uidv, t: Date.now() };
-          this.removeVehicle(car);
-          this.toast('🚨 Машину увезли на штрафстоянку: парковка не оплачена');
-          this.save();
+          const uidv = car.owned!.uid, oldSvc=this.state.svc;
+          this.state.svc={...oldSvc,impound:{uid:uidv,t:Date.now()}};
+          // Persist before removing the live vehicle, so a storage failure
+          // cannot leave an unsaved impound. Retry later rather than each frame.
+          let saved=false;
+          try { saved=this.save(); } catch { /* local storage failure */ }
+          if (!saved) {
+            if (oldSvc===undefined) delete this.state.svc; else this.state.svc=oldSvc;
+            this.parkT=145;
+          } else {
+            this.parkT = 0;
+            this.removeVehicle(car);
+            this.toast('🚨 Машину увезли на штрафстоянку: парковка не оплачена');
+          }
         }
       } else this.parkT = Math.max(0, this.parkT - dt * 2);
     }
@@ -3089,7 +3156,11 @@ export class Game {
   }
   private updateChunks() {
     const cx = this.camera.position.x, cz = this.camera.position.z, dd = this.drawDist() + CHUNK * 0.71;
-    for (const c of this.W.chunks) c.group.visible = Math.hypot(c.cx - cx, c.cz - cz) < dd;
+    for (const c of this.W.chunks) {
+      const distance = Math.hypot(c.cx - cx, c.cz - cz);
+      c.group.visible = distance < dd;
+
+    }
     const vd = this.drawDist() * 0.75;
     for (const v of this.vehicles) {
       if (v === this.carriedScooter) { v.model.group.visible = true; continue; }
@@ -3444,13 +3515,13 @@ export class Game {
       if (this.carriedScooter) {
         const v = this.carriedScooter;
         return this.ownScooterHome()
-          ? {text:'E — зарядить самокат дома · F — поставить', keys:['E','F'], act:()=>this.chargeScooterAtHome(v)}
+          ? {text:'E / F — поставить самокат', keys:['E','F'], act:()=>this.putDownScooter()}
           : {text:'E / F — поставить самокат', keys:['E','F'], act:()=>this.putDownScooter()};
       }
       const scooter = this.vehicles.find(v => v.isScooter && v.owned && v.model.group.parent === this.scene && v.model.group.visible && Math.abs(v.y-this.py) < 1.5 && Math.hypot(v.x-px,v.z-pz) < 2.3);
       if (scooter) return this.ownScooterHome()
-        ? {text:'E — взять самокат · R — зарядить дома', keys:['E','R'], act:()=>this.pickUpScooter(scooter), r:()=>this.chargeScooterAtHome(scooter), directR:true}
-        : {text:'E — взять самокат', keys:['E'], act:()=>this.pickUpScooter(scooter)};
+        ? {text:'E — взять · F — ехать · R — зарядить дома (3 мин)', keys:['E','F','R'], act:()=>this.pickUpScooter(scooter), r:()=>this.chargeScooterAtHome(scooter), directR:true}
+        : {text:'E — взять самокат · F — ехать', keys:['E','F'], act:()=>this.pickUpScooter(scooter)};
       if (seat) return { text: `. / Ю — сесть: ${seat.label}`, keys: ['E'], act: () => this.toggleFurnitureSeat() };
       return null;
     }
@@ -3677,10 +3748,8 @@ export class Game {
       const hint = label.includes('ограбление') ? label : `${label} · прицелься в кассира — ограбление`;
       return { text: hint, keys: ['E', 'R'], act: () => this.openPanel({ type: 'shop', kind, title: b?.name ?? 'Магазин', items }), r: () => this.startShift() };
     }
-    if (action === 'ozgim') return { text: 'E — OZGIM: маркетплейс одежды', keys: ['E'], act: () => this.openPanel({ type: 'ozgim' }) };
-    if (action === 'ozgimwear') return { text: 'E — примерочная OZGIM: переодеться', keys: ['E'], act: () => this.openPanel({ type: 'ozgim' }) };
     if (action === 'lift') return { text: `E — ${label}`, keys: ['E'], act: () => {
-      const spot = this.interior?.doorSpots[this.py < 1.5 ? 'lift1' : 'lift0'];
+      const spot = this.interior?.doorSpots[this.py < 1.5 ? 'lift1' : this.py < 4.5 ? 'lift2' : 'lift0'];
       if (!spot) return;
       this.px = spot.x; this.pz = spot.z; this.py = spot.y; this.pa = spot.a; this.pvy = 0;
       this.sound.door();
@@ -3716,6 +3785,7 @@ export class Game {
     if (action === 'mine_down') return { text: 'E — Спуститься в забой · L — наверх', keys: ['E', 'L'], act: () => this.mineLift(true), l: () => this.mineLift(false) };
     if (action === 'mine') return { text: 'E — ' + label, keys: ['E'], act: () => this.mineSwing() };
     if (action === 'gamble') return { text: 'E — ' + label, keys: ['E'], act: () => this.openPanel({ type: 'casino', name: b.name }) };
+    if (action === 'casino_slot') return {text:'E — игровой автомат',keys:['E'],act:()=>this.openPanel({type:'svc',kind:'slot'})};
     if (action === 'roulette') return {text:'E — рулетка',keys:['E'],act:()=>this.openPanel({type:'roulette',name:b.name})};
     if (action === 'casino_bar') return {text:'E — бар казино',keys:['E'],act:()=>this.openPanel({type:'bar',name:b.name,casino:true})};
     if (action === 'mine_cart') return { text: 'E — ' + label + (this.state.mineCoal ? ` (в забое: ${this.state.mineCoal} т)` : ''), keys: ['E'], act: () => this.mineLoadCart() };
@@ -3965,59 +4035,6 @@ export class Game {
     if (!id) return;
     const w = this.wardrobe();
     if (!w.includes(id)) w.push(id);
-  }
-  /** надеть вещь из гардероба прямо из инвентаря */
-  wear(id: string) {
-    if (!this.wardrobe().includes(id)) { this.toast('Этой вещи у вас нет — купите в OZGIM или магазине одежды'); return; }
-    const look: Look = { ...this.state.look };
-    if (TOPS.some((x) => x.id === id)) {
-      look.top = id;
-    } else if (BOTTOMS.some((x) => x.id === id)) {
-      look.bottom = id;
-    }
-    else return;
-    changeWornLook(this.state, look); this.player.setLook(this.state.look); this.netN = 0;
-    this.toast('👕 Переоделись'); this.save();
-  }
-  /** цвет надетой вещи из инвентаря */
-  wearColor(kind: 'top' | 'bottom', color: string) {
-    const look: Look = { ...this.state.look };
-    if (kind === 'top') look.topColor = color; else look.bottomColor = color;
-    this.state.look = look; this.player.setLook(look);
-  }
-  // ================= OZGIM: МАРКЕТПЛЕЙС ОДЕЖДЫ =================
-  /** цена вещи на маркетплейсе: +5% к магазинной */
-  ozgimPrice(id: string, kind: 'top' | 'bottom'): number {
-    const it = kind === 'top' ? TOPS.find((x) => x.id === id) : BOTTOMS.find((x) => x.id === id);
-    return it ? Math.round(it.price * 1.05) : 0;
-  }
-  /** купить вещь в OZGIM — сразу надеть (доставка на следующий день не нужна) */
-  ozgimBuy(id: string, kind: 'top' | 'bottom', color?: string) {
-    const it = kind === 'top' ? TOPS.find((x) => x.id === id) : BOTTOMS.find((x) => x.id === id);
-    if (!it) return;
-    const cost = this.ozgimPrice(id, kind);
-    if (!this.pay(cost)) return;
-    const look: Look = { ...this.state.look };
-    if (kind === 'top') { look.top = id; if (color) look.topColor = color; }
-    else { look.bottom = id; if (color) look.bottomColor = color; }
-    changeWornLook(this.state, look); this.player.setLook(this.state.look); this.netN = 0; this.addWardrobe(id);
-    this.toast(`OZGIM: «${it.name}» надето — $${cost}`);
-    this.sound.click(); this.save();
-  }
-  /** продать надетую вещь обратно на маркетплейс: 45% цены */
-  ozgimSell(kind: 'top' | 'bottom') {
-    const look: Look = { ...this.state.look };
-    const id = kind === 'top' ? look.top : look.bottom;
-    const list = kind === 'top' ? TOPS : BOTTOMS;
-    const it = list.find((x) => x.id === id);
-    const base = kind === 'top' ? 'tshirt' : 'jeans';
-    if (!it || id === base) { this.toast('На вас нечего продавать — надета базовая вещь'); return; }
-    const gain = Math.round(it.price * 0.45);
-    if (kind === 'top') look.top = base; else look.bottom = base;
-    changeWornLook(this.state, look); this.player.setLook(this.state.look); this.netN = 0;
-    this.state.money += gain;
-    this.toast(`OZGIM: «${it.name}» ушло за $${gain}`);
-    this.sound.click(); this.save();
   }
   /** начать/продолжить смену за стойкой (бар, кафе, магазин) */
   startShift() {
@@ -5574,6 +5591,10 @@ export class Game {
   giveMoney(nick: string, amt: number) {
     if (this.bankSync) { this.toast('Дождитесь подтверждения банка'); return; }
     if (!this.net) { this.sysMsg('Переводы работают в онлайне — подключитесь к серверу'); return; }
+    // The observation mask suppresses some messages to its target. Refuse
+    // locally before touching the wallet, both during authorization and while
+    // watching, and never reveal the reason to another player.
+    if (this.spectateStarting || this.spectateId != null) { this.sysMsg('Сначала завершите наблюдение, затем повторите передачу'); return; }
     const p = this.net.findByNick(nick);
     if (!p) { this.sysMsg(`Игрок «${nick}» не в сети`); return; }
     if (amt <= 0) return;
@@ -5587,6 +5608,7 @@ export class Game {
   giveItem(nick: string, item: string, count: number) {
     if (this.bankSync) { this.toast('Дождитесь подтверждения банка'); return; }
     if (!this.net) { this.sysMsg('Передача предметов работает в онлайне'); return; }
+    if (this.spectateStarting || this.spectateId != null) { this.sysMsg('Сначала завершите наблюдение, затем повторите передачу'); return; }
     const p = this.net.findByNick(nick);
     if (!p) { this.sysMsg(`Игрок «${nick}» не в сети`); return; }
     const have = this.state.inventory[item] ?? 0;
@@ -6426,12 +6448,15 @@ export class Game {
       if (recoveredAtLogin) { recoveredAtLogin=false; this.toast('🏦 Незавершённая банковая операция восстановлена'); }
     };
     this.net.onEvent = (from, ev) => { if (!this.deferBankCallback(() => this.handleNetEvent(from,ev))) this.handleNetEvent(from,ev); };
-    this.net.onVoice = (from, signal) => { if (this.net?.id !== null && this.net?.id !== undefined) void this.voice.receive(this.net.id,from,signal); };
-    this.net.onVoiceDisconnect = () => this.voice.stop();
+    this.net.onVoice = (from, signal) => { if (!this.spectateStarting && this.spectateId==null && this.net?.id !== null && this.net?.id !== undefined) void this.voice.receive(this.net.id,from,signal); };
+    this.net.onVoiceDisconnect = () => { this.voice.stop(); this.stopSpectate(false); };
     this.net.onRadios = radios => this.remoteRadios.apply(radios,this.net?.id ?? null);
     this.net.onHamsterSpawn = value => this.applyOnlineHamsterSpawn(value);
     this.net.onHamsterWorld = value => this.applyOnlineHamsterWorld(value);
     this.net.onHamsterPetError = error => this.toast(error==='busy'?'🐹 Хомяк уже убегает':error==='too_far'?'🐹 Подойдите ближе к хомяку':'🐹 Не удалось погладить хомяка');
+    // Only the server may choose the online display name; it is independent
+    // of the original login and its bank/recovery journal.
+    this.net.onNickname = name => { if (this.online && this.net?.sessionReady) this.state.nick=name; };
     this.net.onChange = null;
     this.net.onNews = (nm, txt) => this.toast(`📰 СМИ · ${nm}: ${txt}`);
     // объявления на щитах общие: сервер держит их и рассылает всем
@@ -6518,6 +6543,15 @@ export class Game {
       // in order with gifts when the bank freeze ends.
       if (act === 'money' && m.reason === 'admin' && this.bankSync) this.bankCashInterrupted=true;
       if (this.deferBankCallback(() => this.net?.onAdmin?.(act,m))) return;
+      if (act === 'admin_car') {
+        // This packet can only be sent by the server to the provisioned admin.
+        if (!this.net?.gameAdmin || !this.online || typeof m.uid!=='string') return;
+        if (this.deliverOwned(m.uid,0)) {
+          if (this.state.svc?.impound?.uid===m.uid) this.state.svc.impound=null;
+          this.save(); this.toast('🚗 Ваша машина доставлена к вам');
+        }
+        return;
+      }
       if (act === 'tp') {
         const x = Number(m.x), z = Number(m.z);
         if (!isFinite(x) || !isFinite(z)) return;
@@ -6634,7 +6668,7 @@ export class Game {
       return;
     }
     const solo = local.status === 'ok' ? local.state : newState(this.state.look.gender, this.L.playerSpawn);
-    this.admFreeze = false;
+    this.admFreeze = false; this.stopSpectate(false);
     if (this.rideRemote) this.exitRemoteRide(true);
     this.voice.stop(); this.remoteRadios.clear(); this.net?.close(); this.net = null; this.onlineInitialMoney = null; this.pendingBuy = null; this.socialInvite = null; this.socialSent = null;
     for (const r of this.remotes.values()) this.disposeRemote(r);
@@ -6704,7 +6738,7 @@ export class Game {
       if (ev.gun) this.combat.blood(ped.x, ped.y + 1.3, ped.z, 4);
       void res; return;
     }
-    if (ev.e === 'dm') { if (ev.t === net.id) this.receiveDm(String(ev.n || net.displayName(from)).slice(0, 16), String(ev.text).slice(0, 300)); return; }
+    if (ev.e === 'dm') { if (ev.t === net.id) this.receiveDm(net.displayName(from).slice(0, 16), String(ev.text).slice(0, 300)); return; }
     if (ev.e === 'trade') { if (ev.t === net.id) this.onTradeEvent(from, ev); return; }
     if (ev.e === 'pay') {
       if (ev.t !== net.id) return;
@@ -6739,7 +6773,7 @@ export class Game {
   }
   private updateNet(dt: number) {
     const net = this.net; if (!net) return;
-    if (this.settings.voiceEnabled && this.online && net.ready && net.voiceSupported && net.id !== null && !this.voice.active) this.voice.startListening();
+    if (!this.spectateStarting && this.spectateId==null && this.settings.voiceEnabled && this.online && net.ready && net.voiceSupported && net.id !== null && !this.voice.active) this.voice.startListening();
     this.netT += dt; this.netMoveT += dt;
     net.setMoney(this.state.money);
     // Баланс сохраняется вместе с полным снимком аккаунта.
@@ -6803,7 +6837,7 @@ export class Game {
       if (v?.owned?.locked && !this.passenger) st.lk = 1;
       if (v && v.spec.service === 'taxi' && !this.passenger) st.tx = 1;
       if (this.netN % 8 === 1) {
-        st.l = [L.gender, L.skin, L.hair, L.hairColor, L.top, L.topColor, L.bottom, L.bottomColor, L.shoes, L.eyes ?? '', String(L.height ?? ''), String(L.build ?? ''), L.beard ?? '', L.lips ?? '', L.acc ?? '', L.mask ? '1' : '', L.wings ? '1' : ''] as unknown as RemoteState['l'];
+        st.l = packLook(L);
         st.n = this.state.nick ?? '';
         st.pr = this.state.properties.flatMap((id) => {
           const entry: [string, number] = [id, this.isLocked(id) ? 1 : 0];
@@ -6830,7 +6864,8 @@ export class Game {
     net.requestOfflineVehicles();
     this.updateRemotes(dt);
     this.updateOfflineParked();
-    this.voice.tick(dt, net.id, [...this.remotes.values()].map(r => { const distance=Math.hypot(r.x-this.px,r.z-this.pz); return {id:r.id,near:r.ikey===this.interiorKey() && distance<40,distance}; }));
+    if (!this.spectateStarting && this.spectateId==null)
+      this.voice.tick(dt, net.id, [...this.remotes.values()].map(r => { const distance=Math.hypot(r.x-this.px,r.z-this.pz); return {id:r.id,near:r.ikey===this.interiorKey() && distance<40,distance}; }));
   }
   private updateOfflineParked() {
     const net=this.net;if(!net)return;
@@ -6908,6 +6943,9 @@ export class Game {
   private updateRemotes(dt: number) {
     const net = this.net!; const now = performance.now();
     const myKey = this.interiorKey();
+    const watched=this.net?.gameAdmin && this.spectateId!=null ? net.players.get(this.spectateId) : null;
+    const viewX=watched?.st?.x ?? watched?.x ?? this.px, viewZ=watched?.st?.z ?? watched?.y ?? this.pz;
+    const viewKey=watched ? (watched.st?.i ?? '') : myKey;
     const alive = new Set<number>();
     for (const p of net.others()) {
       alive.add(p.id);
@@ -6935,8 +6973,9 @@ export class Game {
         R.listKey = lsk; for (const lv of R.listings) this.removeVehicle(lv); R.listings = [];
         for (const l of st?.ls ?? []) { const sl = this.L.bazaarSlots[l.slot]; if (!sl || !VEHICLES[l.type]) { R.listings.push(new Vehicle('lada', 'remote')); continue; } const lv = new Vehicle(l.type, 'remote', l.color); lv.place(sl.x, sl.z, sl.a, 0.15); this.addVehicle(lv); R.listings.push(lv); }
       }
-      if (st?.l) { const k = st.l.join('|'); if (k !== R.lookKey) { R.lookKey = k; const a = st.l as unknown as string[]; const [gender, skin, hair, hairColor, top, topColor, bottom, bottomColor, shoes] = a; const num = (x?: string) => (x && isFinite(+x) && +x > 0.5 && +x < 1.5 ? +x : undefined);
-        R.char.setLook({ gender: gender === 'f' ? 'f' : 'm', skin, hair, hairColor, top, topColor, bottom, bottomColor, shoes, eyes: a[9] || undefined, height: num(a[10]), build: num(a[11]), beard: a[12] || undefined, lips: a[13] || undefined, acc: a[14] || undefined, mask: a[15] === '1', wings: a[16] === '1' }); R.weapon = -1; } }
+      if (Array.isArray(st?.l)) { const k = st.l.join('|'); if (k !== R.lookKey) {
+        R.lookKey = k; R.char.setLook(unpackLook(st.l)); R.weapon = -1;
+      } }
       R.char.setWet(typeof st?.wet === 'number' ? st.wet : 0);
       R.char.setCourierBag(isCourierCompany(st?.cb) ? COURIER_COMPANIES[st.cb].color : null);
       // интерполяция
@@ -6949,7 +6988,7 @@ export class Game {
       if (isFinite(ta)) R.a += angleDiff(R.a, ta) * k;
       R.spd = st ? st.s : 0;
       R.flinch = Math.max(0, R.flinch - dt);
-      R.visible = R.ikey === myKey && Math.abs(R.x - this.px) + Math.abs(R.z - this.pz) < this.drawDist();
+      R.visible = R.ikey === viewKey && Math.abs(R.x - viewX) + Math.abs(R.z - viewZ) < this.drawDist();
       // Машина чужого игрока. Раньше здесь был запасной вариант `p.vehicle` — это поле из базы
       // (car_id), оно висит всегда, поэтому рядом с пешеходом появлялась «машина-призрак».
       // Теперь машину показываем только по живому состоянию: st.v = игрок сейчас за рулём.
@@ -6975,7 +7014,8 @@ export class Game {
         nv.lean = st?.lean ?? 0; nv.wheelie = st?.wh ?? 0; nv.speed = R.driving ? R.spd : 0;
         const steer = typeof st?.steer === 'number' && Number.isFinite(st.steer) ? clamp(st.steer, -1, 1) : 0;
         const slip = typeof st?.slip === 'number' && Number.isFinite(st.slip) ? clamp(st.slip, -2, 2) : 0;
-        if (R.driving) nv.model.animate(Math.hypot(nv.x - ox, nv.z - oz) * Math.sign(R.spd || 1), steer * 0.5);
+        if (R.driving) nv.model.animate(Math.hypot(nv.x - ox, nv.z - oz) * Math.sign(R.spd || 1), (nv.isScooter ? steer : steer * 0.5));
+        else if (nv.isScooter) nv.model.animate(0, 0);
         const smokeAt = (this.remoteSmokeT.get(R.id) ?? 0) - dt;
         if (R.driving && R.visible && Math.abs(slip) > 0.25 && Math.abs(nv.speed) > 6 && smokeAt <= 0) {
           this.spawnSmoke(nv); this.remoteSmokeT.set(R.id, 0.08);
@@ -7253,7 +7293,59 @@ export class Game {
     pos.y = Math.max(pos.y, camFloor);
     return pos;
   }
+  async startSpectate(id:number):Promise<boolean> {
+    const net=this.net, remote=this.remotes.get(id), peer=net?.players.get(id);
+    if (!this.online || !net?.sessionReady || !net.gameAdmin || id===net.id || !remote || !peer || this.spectateStarting || this.spectateId!=null ||
+        this.interior || this.inVeh || this.rideRemote || this.rideOn || this.state.health<=0 || remote.ikey || !peer.st || performance.now()-peer.stT>5000) {
+      this.toast('Наблюдение доступно пешком за игроком онлайн на улице'); return false;
+    }
+    // A pre-existing WebRTC connection is peer-to-peer and cannot be muted by
+    // the relay. Keep automatic listening disabled during authorization too.
+    this.spectateStarting=true; this.spectatePendingNet=net;
+    const attempt=++this.spectateAttempt;
+    this.voice.stop();
+    let ok=false;
+    try { ok=await net.beginGameAdminWatch(id); } catch { /* fail closed */ }
+    // stopSpectate has already released this attempt. Do not cancel a newer
+    // request which might have started on the same network client meanwhile.
+    if (attempt!==this.spectateAttempt) return false;
+    this.spectateStarting=false; this.spectatePendingNet=null;
+    const current=this.remotes.get(id), latest=net.players.get(id);
+    if (!ok || this.disposed || this.net!==net || !this.online || !net.sessionReady || this.interior || this.inVeh || this.rideRemote || this.rideOn ||
+        this.state.health<=0 || !current || current.ikey || !latest?.st || performance.now()-latest.stT>5000) {
+      net.endGameAdminWatch();
+      if (!this.disposed) this.toast('Не удалось начать наблюдение: проверьте соединение и положение игроков');
+      return false;
+    }
+    this.spectateId=id; this.input.releaseAll(); this.closePanel();
+    this.toast(`👁 Наблюдение за ${net.displayName(id)} · ваш персонаж остаётся на месте`);
+    return true;
+  }
+  stopSpectate(notify=true) {
+    const active=this.spectateId!=null, pending=this.spectatePendingNet;
+    if (!active && !this.spectateStarting) return;
+    this.spectateAttempt++; this.spectateStarting=false; this.spectatePendingNet=null; this.spectateId=null;
+    if (pending) pending.endGameAdminWatch();
+    if (active && this.net!==pending) this.net?.endGameAdminWatch();
+    this.input?.releaseAll();
+    if (active) {
+      this.player.root.visible=true;
+      this.camera.position.set(this.px-Math.sin(this.camYaw)*5,this.py+3,this.pz-Math.cos(this.camYaw)*5);
+    }
+    if (notify) this.toast('Наблюдение завершено');
+  }
   private updateCamera(dt: number) {
+    if (this.spectateId!=null) {
+      const r=this.remotes.get(this.spectateId), peer=this.net?.players.get(this.spectateId);
+      if (!this.net?.gameAdmin || !this.net.renewGameAdminWatch(this.spectateId) || !r || !peer || r.ikey || !peer.st || performance.now()-peer.stT>5000 || this.state.health<=0) {
+        this.stopSpectate();
+      } else {
+        this.player.root.visible=false;
+        const target=new THREE.Vector3(r.x,r.y+1.25,r.z), d=6;
+        this.camera.position.set(r.x-Math.sin(r.a)*d,r.y+3.3,r.z-Math.cos(r.a)*d);
+        this.camera.lookAt(target); this.followSky(dt); return;
+      }
+    }
     if (this.viewOffsetOn && this.panel?.type !== 'editor') { this.camera.clearViewOffset(); this.viewOffsetOn = false; }
     if (this.firstPerson && this.fishT < 0 && !this.inVeh && !this.rideRemote && !this.rideOn && !this.camMode && this.panel?.type !== 'editor') {
       const px = this.px, py = this.py, pz = this.pz, yaw = this.camYaw;

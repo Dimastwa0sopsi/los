@@ -17,7 +17,23 @@ async function main() {
 const W = await buildWorldMeshes(L, () => {});
 t('аукцион построен отдельно и скрыт до включения онлайн', W.auctionGroup.parent === W.root && !W.auctionGroup.visible && W.auctionGroup.children.length > 0);
 t('прибой имеет прозрачный материал, а не фиолетовый fallback', !!W.shore && W.shore.userData.matKey === 'foam' && (W.shore.material as THREE.MeshLambertMaterial).transparent && (W.shore.material as THREE.MeshLambertMaterial).color.getHex() !== 0xff00ff);
+// Two strips (six vertices each) are emitted per section of shoreline. Their
+// UVs must continue across sections, including where the bank curves.
+const foamUv = W.shore?.geometry.getAttribute('uv');
+let foamContinuous = !!foamUv && foamUv.count > 12 && foamUv.count % 12 === 0, previousFoamEnd: number | undefined;
+if (foamUv) for (let i = 0; i < foamUv.count; i += 12) {
+  const range = (start:number) => { const vs=Array.from({length:6},(_,j)=>foamUv.getY(start+j)); return [Math.min(...vs),Math.max(...vs)]; };
+  const [a,b] = range(i), [c,d] = range(i+6);
+  if (Math.abs(a-c)>1e-5 || Math.abs(b-d)>1e-5 || (previousFoamEnd !== undefined && Math.abs(a-previousFoamEnd)>1e-5)) foamContinuous=false;
+  previousFoamEnd=b;
+}
+t('текстура прибоя непрерывна на изгибах берега', foamContinuous);
 t('чанки мира собраны', W.chunks.length > 100, `${W.chunks.length}`);
+const facades:THREE.Object3D[]=[];
+W.root.traverse(o=>{if(typeof o.userData.matKey==='string' && o.userData.matKey.startsWith('facade:')) facades.push(o);});
+t('фасады используют плоские текстуры с окнами', facades.length>0 && facades.every(o=>!!(o as THREE.Mesh).material));
+let volumeWindows=0;W.root.traverse(o=>{if(o.name==='building-windows-lit'||o.name==='building-windows-dark')volumeWindows++;});
+t('объёмные оконные инстансы больше не строятся',volumeWindows===0);
 t('щитов в геометрии столько же, сколько в лейауте', W.billboards.length === L.billboards.length, `${W.billboards.length}`);
 t('у щитов есть лицевые панели', W.billboards.every((b) => b.mesh && b.mesh.isMesh));
 const heights = W.billboards.map((b) => b.mesh.position.y);

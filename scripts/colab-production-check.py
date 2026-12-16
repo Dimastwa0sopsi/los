@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import sqlite3
@@ -101,6 +102,52 @@ def check_tunnel_logic(temp):
     print('✓ ngrok stand-in: постоянный домен → запасной, безопасная очистка и скрытие токена')
 
 
+def check_game_admin_configuration(temp):
+    drive = temp / 'admin-config-test'
+    lg = drive / 'los-gorod'; lg.mkdir(parents=True)
+    cfg_path = lg / 'cfg.json'
+    base = {'NGROK_AUTHTOKEN': 'test-ngrok-secret', 'STATIC_DOMAIN': prod.DEFAULT_DOMAIN,
+            'ADMIN_TOKEN': 'test-admin-secret-long-enough', 'unknown-setting': {'keep': 42}}
+    for invalid in ('-1', '1.5', '1e4', '1234567890123456'):
+        original = json.dumps(dict(base, LOS_GAME_ADMIN_PLAYER_ID=invalid))
+        cfg_path.write_text(original)
+        try:
+            prod._configuration(drive)
+            raise AssertionError('invalid game admin ID accepted')
+        except RuntimeError as error:
+            assert 'LOS_GAME_ADMIN_PLAYER_ID' in str(error)
+        assert cfg_path.read_text() == original, 'invalid setting must not rewrite existing secrets'
+    cfg_path.write_text(json.dumps(dict(base, LOS_GAME_ADMIN_PLAYER_ID=' 123 ')))
+    _, _, cfg, *_ = prod._configuration(drive)
+    assert cfg['LOS_GAME_ADMIN_PLAYER_ID'] == '123' and cfg['unknown-setting'] == {'keep': 42}
+    assert json.loads(cfg_path.read_text()) == cfg
+    args = (node, temp, temp / 'db', 3000, 'test-only', '', 'instance')
+    with patch.dict(os.environ, {'LOS_GAME_ADMIN_PLAYER_ID': '999'}):
+        assert 'LOS_GAME_ADMIN_PLAYER_ID' not in prod._node_env(*args), 'ambient environment must not grant privileges'
+        assert prod._node_env(*args, cfg['LOS_GAME_ADMIN_PLAYER_ID'])['LOS_GAME_ADMIN_PLAYER_ID'] == '123'
+    # Execute the read-only lookup exactly as documented on a disposable DB.
+    db_path = temp / 'identity-test.db'
+    with sqlite3.connect(db_path) as con:
+        con.executescript('CREATE TABLE players(id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE accounts(login_key TEXT,display_name TEXT);')
+        con.execute('INSERT INTO players VALUES (?,?)', (17, 'Kitty_Kittys'))
+        con.execute('INSERT INTO accounts VALUES (?,?)', ('kitty_kittys', 'Kitty_Kittys'))
+    snippets = re.findall(r'```python\n(.*?)\n```', (ROOT / 'server/colab_cells.md').read_text(encoding='utf-8'), re.S)
+    assert len(snippets) >= 3
+    lookup = snippets[2].replace('/content/drive/MyDrive/los-gorod/data/game.db', str(db_path))
+    before = db_path.read_bytes(); output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        exec(compile(lookup, '<documented ID lookup>', 'exec'), {})
+    assert '17' in output.getvalue() and 'Kitty_Kittys' in output.getvalue()
+    assert db_path.read_bytes() == before, 'ID lookup must not modify the database'
+    missing = temp / 'missing-identity.db'
+    try:
+        exec(compile(lookup.replace(str(db_path), str(missing)), '<missing ID lookup>', 'exec'), {})
+        raise AssertionError('missing DB accepted')
+    except RuntimeError:
+        assert not missing.exists(), 'lookup must not create an empty database'
+    print('✓ игровая админка: конфигурация ID без секретов, окружение и документированный поиск только для чтения')
+
+
 def setup_widgets():
     shown, enabled = [], []
     if REAL_WIDGETS:
@@ -182,6 +229,7 @@ class ForeignNgrok(BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory(prefix='los-production-check-') as folder:
     temp = Path(folder)
     check_tunnel_logic(temp)
+    check_game_admin_configuration(temp)
     shown, enabled = setup_widgets()
     drive = temp / 'drive'
     drive.mkdir()
@@ -198,7 +246,8 @@ with tempfile.TemporaryDirectory(prefix='los-production-check-') as folder:
     lg = drive / 'los-gorod'
     lg.mkdir()
     config = {'NGROK_AUTHTOKEN': 'test-ngrok-secret', 'STATIC_DOMAIN': prod.DEFAULT_DOMAIN,
-              'ADMIN_TOKEN': 'test-admin-secret-long-enough', 'unknown-setting': {'keep': 42}}
+              'ADMIN_TOKEN': 'test-admin-secret-long-enough', 'LOS_GAME_ADMIN_PLAYER_ID': '123',
+              'unknown-setting': {'keep': 42}}
     (lg / 'cfg.json').write_text(json.dumps(config))
     db_path = lg / 'data/game.db'
     old_conn = seed_old_database(db_path)
@@ -221,6 +270,7 @@ with tempfile.TemporaryDirectory(prefix='los-production-check-') as folder:
     previous_test_flag = os.environ.get('LOS_COLAB_TEST')
     try:
         runtime = prod.start_production(source, drive, run1, node)
+        assert runtime.game_admin_id == '123'
         assert runtime.public_verified and runtime.server.poll() is None and tunnels[0].alive()
         assert runtime.local_url.startswith('http://127.0.0.1:')
         backups = list((lg / 'data/backups').glob('*.db'))

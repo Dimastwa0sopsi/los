@@ -1,6 +1,7 @@
 import type { VoiceSignal } from './voice';
 import { BankJournal, BANK_MAX, validBankRequest, type BankAction, type BankRequest } from './bankJournal';
 import { parsePlayerDeliveryLists, type PlayerDeliveryLists } from './courier';
+import { GameAdminJournal, validGameAdminCommand, type GameAdminCommand, type GameAdminInput } from './gameAdminJournal';
 // Онлайн-режим: клиент WebSocket под протокол сервера.
 //
 // Основной протокол (как в задании):
@@ -105,7 +106,7 @@ export interface RemoteState {
   i?: string;                                     // ключ интерьера ('' — улица)
   p?: string; k?: number; w?: number; pt?: number; // поза, фаза 0..1, оружие в руке, наклон прицела
   hp?: number;
-  l?: [string, string, string, string, string, string, string, string, string]; // gender, skin, hair, hairColor, top, topColor, bottom, bottomColor, shoes
+  l?: import('./lookWire').LookWire; // published appearance packet
   lean?: number; wh?: number; lt?: number; steer?: number; slip?: number;
   pn?: string; pf?: number; pb?: number;
   /** Local owner's inscription on the driven vehicle; cosmetic, not an ownership proof. */
@@ -181,9 +182,13 @@ export interface BankEntry { action: 'deposit' | 'withdraw' | 'transfer' | 'rece
 export interface BankView { balance: number; history: BankEntry[] }
 export interface BankRecovery { requestId: string; outcome: 'committed' | 'cancelled'; revision: number; committedRevision: number | null; wallet: number; playerMoney: number; cashEpoch: number; balance: number; history: BankEntry[] }
 export interface BankOutcome { ok: boolean; outcome?: 'committed' | 'cancelled'; error?: string }
+export interface NicknameResult { ok:boolean; nickname?:string; error?:string }
+export interface GameAdminPlayer {id:number;name:string;money:number;online:boolean;banned:boolean;muted:boolean}
+export interface GameAdminItem {id:string;name:string;icon:string}
+export interface GameAdminResult {ok:boolean;error?:string;message?:string;players?:GameAdminPlayer[];items?:GameAdminItem[];truncated?:boolean;replay?:boolean}
 interface BankJob { request: BankRequest; source: 'live' | 'journal'; error?: string; resolve?: (result: BankOutcome) => void }
 interface Msg {
-  type?: string; id?: number; name?: string; nick?: string; text?: string; gender?: string;
+  type?: string; id?: number; name?: string; nick?: string; nickname?: string; text?: string; gender?: string;
   money?: number; player?: ServerPlayer;
   players?: PlayersListEntry[] | Record<string, LegacyPlayer | PlayersListEntry>;
   x?: number; z?: number; rot?: number;
@@ -193,10 +198,11 @@ interface Msg {
   /** авторизация онлайна: токен устройства и пароль-подсказка */
   token?: string; pass?: string;
   /** что умеет сервер (наш сервер пересылает §-протокол и умеет админ-команды) */
-  caps?: { state?: number; peds?: number; adm?: number; relay?: number; accounts?: number; saveIds?: number; cashEpoch?: number; bank?: number; courier?: number; notices?: number; noticeIds?: number; voice?: number; radio?: number; fullPlayers?: number; offlineVehicles?: number; hamsterWorld?: number };
+  caps?: { state?: number; peds?: number; adm?: number; relay?: number; accounts?: number; saveIds?: number; cashEpoch?: number; bank?: number; courier?: number; notices?: number; noticeIds?: number; voice?: number; radio?: number; fullPlayers?: number; offlineVehicles?: number; hamsterWorld?: number; nickname?: number; gameAdmin?: number };
   board?: string; notices?: unknown; nextAt?: number;
   requestId?: string; outcome?: string; committedRevision?: number | null; wallet?: number; playerMoney?: number; cashEpoch?: number; balance?: number; history?: unknown;
   action?: string; orderId?: string; available?: unknown; assigned?: unknown; purchases?: unknown;
+  kind?: string; message?: string; items?: unknown; truncated?: boolean; replay?: boolean; recorded?: boolean;
   radios?: unknown; hamster?: unknown; hamsterWorld?: unknown; world?: unknown;
   /** реклама на щитах: полный список от сервера и ответ на покупку */
   ads?: Record<string, RemoteAd>; ok?: boolean; error?: string; drop?: boolean;
@@ -205,9 +211,17 @@ interface Msg {
   /** машиночитаемая причина отказа входа: banned / maintenance / device / replaced / name */
   code?: string;
   /** админ-команды: id модели авто для спавна и прочие параметры */
-  carId?: string;
+  carId?: string; uid?: string; targetId?: number;
 }
 
+// Credentials and privileged requests require TLS outside local testing.
+function securePrivateTransport(url:string):boolean {
+  try {
+    const u=new URL(url);
+    return !u.username && !u.password && !u.search && !u.hash &&
+      (u.protocol==='wss:' || (u.protocol==='ws:' && ['localhost','127.0.0.1','[::1]'].includes(u.hostname)));
+  } catch { return false; }
+}
 const bankAmount = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= BANK_MAX;
 const validCashEpoch = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) < Number.MAX_SAFE_INTEGER;
 function parseBankView(balance: unknown, history: unknown): BankView | null {
@@ -364,6 +378,28 @@ export class NetClient {
   /** последние известные объявления (для панели СМИ) */
   ads: Record<string, RemoteAd> = {};
   noticesSupported = false;
+  nicknameSupported = false;
+  gameAdmin = false;
+  onNickname: ((nickname:string)=>void) | null = null;
+  private gameAdminPending = new Map<string,{kind:'state'|'action';timer:number;request?:GameAdminCommand;resolve:(r:GameAdminResult)=>void}>();
+  private nicknamePending = new Map<string,{action:'get'|'change';timer:number;resolve:(r:NicknameResult)=>void}>();
+  private watchPending:{id:string;target:number;timer:number;resolve:(ok:boolean)=>void}|null=null;
+  private watchTarget:number|null=null;
+  private watchAckAt=0; private watchSentAt=0; private watchRenewals=new Set<string>();
+  private cancelManagedRequests() {
+    this.endGameAdminWatch(false);
+    for (const job of this.gameAdminPending.values()) {
+      window.clearTimeout(job.timer);
+      job.resolve({ok:false,error:job.kind==='state' ? 'unavailable' : 'unknown'});
+    }
+    this.gameAdminPending.clear(); this.gameAdmin=false;
+    for (const job of this.nicknamePending.values()) {
+      window.clearTimeout(job.timer);
+      job.resolve({ok:false,error:job.action==='get' ? 'unavailable' : 'unknown'});
+    }
+    this.nicknamePending.clear();
+    this.nicknameSupported=false;
+  }
   private noticeIdsSupported = false;
   private noticeSequence = 0;
   private noticePending = '';
@@ -527,7 +563,7 @@ export class NetClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       window.clearTimeout(this.connectTimer);
-      this.onVoiceDisconnect?.(); this.voiceSupported=false; this.radioSupported=false; this.hamsterWorldSupported=false; this.resetOfflineVehicles(); this.onRadios?.([]);
+      this.onVoiceDisconnect?.(); this.voiceSupported=false; this.radioSupported=false; this.hamsterWorldSupported=false; this.cancelManagedRequests(); this.resetOfflineVehicles(); this.onRadios?.([]);
       this.ws = null; this.id = null; this.authenticated = false; this.lastSaveMoney = NaN; this.kioskOwners = null; this.kioskOwnersRequested = 0;
       if (this.dead || !this.want) { this.status = 'offline'; this.onChange?.(); return; }
       this.fail();
@@ -547,6 +583,7 @@ export class NetClient {
   }
   /** мягкий отказ: показываем причину, но не запрещаем повторную попытку входа */
   private softFail(text: string) {
+    this.cancelManagedRequests();
     this.want = false; this.dead = false; this.status = 'offline';
     window.clearTimeout(this.retryTimer); window.clearTimeout(this.connectTimer);
     this.resetOfflineVehicles();
@@ -559,9 +596,10 @@ export class NetClient {
     this.onChange?.();
   }
   /** попытка снова войти после ошибки (кнопка «Повторить» в окне) */
-  retryLogin() { this.resetOfflineVehicles(); const ws = this.ws; this.ws = null; try { ws?.close(); } catch { /* */ } this.authenticated = false; this.dead = false; this.want = true; this.rejoin = 0; this.retry = 0; this.kicked = null; this.open(); }
+  retryLogin() { this.cancelManagedRequests(); this.resetOfflineVehicles(); const ws = this.ws; this.ws = null; try { ws?.close(); } catch { /* */ } this.authenticated = false; this.dead = false; this.want = true; this.rejoin = 0; this.retry = 0; this.kicked = null; this.open(); }
   /** окончательно отключаемся: текстом бана или «сервер недоступен» */
   private die(text: string | null) {
+    this.cancelManagedRequests();
     this.dead = true; this.want = false;
     this.resetOfflineVehicles();
     window.clearTimeout(this.retryTimer); window.clearTimeout(this.connectTimer);
@@ -611,6 +649,61 @@ export class NetClient {
       case 'voice_signal':
         if (this.authenticated && this.voiceSupported && Number.isSafeInteger(m.from) && m.signal && typeof m.signal==='object') this.onVoice?.(m.from!, m.signal);
         return;
+      case 'game_admin_watch_expired': this.endGameAdminWatch(false); return;
+      case 'game_admin_watch_result': {
+        if (!this.authenticated || !this.gameAdmin || typeof m.requestId!=='string') return;
+        const pending=this.watchPending;
+        if (pending && pending.id===m.requestId) {
+          window.clearTimeout(pending.timer); this.watchPending=null;
+          const ok=m.ok===true && m.targetId===pending.target && this.sessionReady;
+          if (ok) {this.watchTarget=pending.target; this.watchAckAt=now; this.watchSentAt=now;}
+          pending.resolve(ok); return;
+        }
+        if (this.watchRenewals.delete(m.requestId)) {
+          if (m.ok===true && m.targetId===this.watchTarget) this.watchAckAt=now;
+          else this.endGameAdminWatch(false);
+        }
+        return;
+      }
+      case 'game_admin_result': {
+        if (!this.authenticated || !this.gameAdmin || typeof m.requestId!=='string') return;
+        const job=this.gameAdminPending.get(m.requestId);
+        if (!job || job.kind!==m.kind || typeof m.ok!=='boolean') return;
+        window.clearTimeout(job.timer); this.gameAdminPending.delete(m.requestId);
+        if (job.request) {
+          // Only a receipt written in the same transaction is authoritative.
+          // Transport/permission/storage errors can be ambiguous after a
+          // disconnect or a post-commit failure: keep the exact request ID.
+          if (m.recorded!==true) {job.resolve({ok:false,error:typeof m.error==='string'?m.error.slice(0,240):'unknown'});return;}
+          if (!this.adminJournal()?.clear(job.request)) {job.resolve({ok:false,error:'journal'});return;}
+        }
+        if (!m.ok) {job.resolve({ok:false,error:typeof m.error==='string'?m.error.slice(0,240):'unavailable'});return;}
+        if (job.kind==='state') {
+          const ps=m.players as unknown, items=m.items;
+          if (!Array.isArray(ps) || ps.length>500 || !Array.isArray(items) || items.length>500 ||
+              !ps.every((v:GameAdminPlayer)=>v && Number.isSafeInteger(v.id) && v.id>0 && typeof v.name==='string' && v.name.length<=32 &&
+                bankAmount(v.money) && typeof v.online==='boolean' && typeof v.banned==='boolean' && typeof v.muted==='boolean') ||
+              !items.every((v:GameAdminItem)=>v && typeof v.id==='string' && v.id.length<=64 && typeof v.name==='string' && v.name.length<=100 && typeof v.icon==='string' && v.icon.length<=16)) {
+            job.resolve({ok:false,error:'unavailable'}); return;
+          }
+          job.resolve({ok:true,players:ps as GameAdminPlayer[],items:items as GameAdminItem[],truncated:!!m.truncated});
+        } else job.resolve({ok:true,message:typeof m.message==='string'?m.message.slice(0,500):'',replay:!!m.replay});
+        return;
+      }
+      case 'nickname_result': {
+        if (!this.authenticated || !this.nicknameSupported || typeof m.requestId!=='string') return;
+        const job=this.nicknamePending.get(m.requestId);
+        if (!job || m.action!==job.action || typeof m.ok!=='boolean') return;
+        window.clearTimeout(job.timer); this.nicknamePending.delete(m.requestId);
+        if (m.ok && typeof m.nickname==='string' && /^[\p{L}\p{N} _.-]{2,16}$/u.test(m.nickname)) {
+          if (this.me) this.me.name=m.nickname;
+          const self=this.id===null ? null : this.players.get(this.id);
+          if (self) {self.name=m.nickname;self.nick=m.nickname;}
+          this.onNickname?.(m.nickname);
+          job.resolve({ok:true,nickname:m.nickname});
+        } else job.resolve({ok:false,error:!m.ok && typeof m.error==='string' ? m.error : 'unavailable'});
+        return;
+      }
       case 'notice_list': {
         if (!this.authenticated || !this.noticesSupported || m.board !== this.noticeBoard || !Array.isArray(m.notices) || m.notices.length > 12) return;
         if (!m.notices.every((p: InteriorNotice) => p && Number.isSafeInteger(p.id) && typeof p.text === 'string' && p.text.length <= 140 && typeof p.who === 'string' && p.who.length <= 32 && Number.isSafeInteger(p.until))) return;
@@ -756,6 +849,8 @@ export class NetClient {
     this.courierSupported = m.caps?.courier === 1;
     this.courierView = null; this.courierViewAt = 0; this.courierRequestedAt = -Infinity;
     this.noticesSupported = m.caps?.notices === 1;
+    this.nicknameSupported = m.caps?.nickname === 1;
+    this.gameAdmin = m.caps?.gameAdmin === 1;
     this.noticeIdsSupported = m.caps?.noticeIds === 1;
     this.bankView = null;
     this.voiceSupported = m.caps?.voice === 1;
@@ -784,7 +879,7 @@ export class NetClient {
         id: selfId, name: this.me.name ?? this.nick, nick: this.nick, color: genderColor(this.gender),
         x: 0, y: 0, rot: 0, gender: this.gender, st: null, stT: 0, seenT: now,
       };
-      base.nick = this.nick; base.name = this.me.name ?? this.nick;
+      base.nick = this.me.name ?? this.nick; base.name = this.me.name ?? this.nick;
       base.gender = (this.me.gender as 'm' | 'f') ?? this.gender;
       base.color = GENDER_COLOR[base.gender];
       if (x !== undefined) base.x = x;
@@ -799,7 +894,8 @@ export class NetClient {
     this.authenticated = true; this.lastSaveMoney = NaN;
     const first = !this.loggedOnce;
     this.loggedOnce = true;
-    if (first) this.sys(`Вы вошли как ${this.nick}`);
+    if (first) this.sys(`Вы вошли как ${this.me.name ?? this.nick}`);
+    if (this.nicknameSupported && this.me.name) this.onNickname?.(this.me.name);
     this.onLogin?.(this.me, first, m.accountState);
     // A consumer may reject an incompatible snapshot and close the client.
     // Do not continue applying data or flushing a queued save afterwards.
@@ -880,8 +976,15 @@ export class NetClient {
       try {
         const d = JSON.parse(text.slice(GIFT.length)) as { k: 'money' | 'item'; v: number | string; n: number; nick: string };
         if (!d || (d.k !== 'money' && d.k !== 'item')) return;
-        // перевод адресный: сообщение видят все, применяет только получатель
-        if (String(d.nick ?? '').toLowerCase() !== (this.nick ?? '').toLowerCase()) return;
+        // The original login stays stable after a rename, but other players
+        // address gifts to the server-confirmed current display name. Accept
+        // both (the server permanently reserves historic login names) so a
+        // rename cannot make a sender lose money/items to a discarded packet.
+        if (typeof d.nick!=='string') return;
+        const key=(name:string)=>name.normalize('NFKC').trim().toLowerCase();
+        const target=key(d.nick), names=[this.nick];
+        if (this.nicknameSupported && typeof this.me?.name==='string') names.push(this.me.name);
+        if (!target || !names.some(name=>key(name)===target)) return;
         this.onGift?.(id, d);
       } catch { /* битое */ }
       return;
@@ -943,6 +1046,102 @@ export class NetClient {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     try { ws.send(JSON.stringify(o)); } catch { /* сокет закрылся */ }
+  }
+
+  /** Start a server-authorized, leased camera mask. No observer event is sent to the target. */
+  beginGameAdminWatch(target:number):Promise<boolean> {
+    if (!this.sessionReady || !this.gameAdmin || !securePrivateTransport(this.url) || !Number.isSafeInteger(target) || target<1 || target===this.id || this.watchPending || this.watchTarget!==null) return Promise.resolve(false);
+    let id:string; try {id=crypto.randomUUID();} catch {return Promise.resolve(false);}
+    return new Promise(resolve=>{
+      const timer=window.setTimeout(()=>{
+        if (this.watchPending?.id!==id) return;
+        this.watchPending=null; this.endGameAdminWatch(); resolve(false);
+      },4500);
+      this.watchPending={id,target,timer,resolve};
+      this.send({type:'game_admin_watch',requestId:id,targetId:target});
+    });
+  }
+  /** Stop locally before the server's 10-second lease can expire. */
+  renewGameAdminWatch(target:number):boolean {
+    const now=performance.now();
+    if (!this.sessionReady || !this.gameAdmin || this.watchTarget!==target || now-this.watchAckAt>6500) return false;
+    if (now-this.watchSentAt>2000) {
+      let id:string; try {id=crypto.randomUUID();} catch {return false;}
+      this.watchSentAt=now; this.watchRenewals.add(id);
+      if (this.watchRenewals.size>8) return false;
+      this.send({type:'game_admin_watch',requestId:id,targetId:target});
+    }
+    return true;
+  }
+  endGameAdminWatch(notifyServer=true) {
+    const pending=this.watchPending; this.watchPending=null;
+    if (pending) {window.clearTimeout(pending.timer); pending.resolve(false);}
+    this.watchTarget=null; this.watchRenewals.clear(); this.watchAckAt=0; this.watchSentAt=0;
+    if (notifyServer && this.ready && this.authenticated) {
+      try {this.send({type:'game_admin_watch',requestId:crypto.randomUUID(),targetId:null});} catch { /* lease also expires */ }
+    }
+  }
+
+  private adminJournal():GameAdminJournal|null {
+    try {return typeof localStorage==='undefined' ? null : new GameAdminJournal(localStorage,this.url,this.nick);} catch {return null;}
+  }
+  gameAdminUnresolved() {return this.adminJournal()?.list() ?? {ok:false as const,error:'storage_error'};}
+  private sendAdminRequest(kind:'state'|'action',requestId:string,request?:GameAdminCommand):Promise<GameAdminResult> {
+    if (!this.sessionReady || !this.gameAdmin) return Promise.resolve({ok:false,error:'forbidden'});
+    if (!securePrivateTransport(this.url)) return Promise.resolve({ok:false,error:'insecure'});
+    if (this.gameAdminPending.size) return Promise.resolve({ok:false,error:'busy'});
+    return new Promise(resolve=>{
+      const timer=window.setTimeout(()=>{
+        this.gameAdminPending.delete(requestId);
+        resolve({ok:false,error:kind==='state'?'unavailable':'unknown'});
+      },12000);
+      this.gameAdminPending.set(requestId,{kind,timer,request,resolve});
+      this.send({...request,type:kind==='state'?'game_admin_state':'game_admin_action',requestId});
+    });
+  }
+  /** Every request is authorized by the server; the capability only hides UI. */
+  gameAdminState():Promise<GameAdminResult> {
+    let id:string; try {id=crypto.randomUUID();} catch {return Promise.resolve({ok:false,error:'unavailable'});}
+    return this.sendAdminRequest('state',id);
+  }
+  gameAdminAction(data:GameAdminInput):Promise<GameAdminResult> {
+    if (!this.sessionReady || !this.gameAdmin) return Promise.resolve({ok:false,error:'forbidden'});
+    if (!securePrivateTransport(this.url)) return Promise.resolve({ok:false,error:'insecure'});
+    if (this.gameAdminPending.size) return Promise.resolve({ok:false,error:'busy'});
+    let request:GameAdminCommand;
+    try { request=JSON.parse(JSON.stringify({...data,requestId:crypto.randomUUID()})); } catch {return Promise.resolve({ok:false,error:'unavailable'});}
+    if (!validGameAdminCommand(request)) return Promise.resolve({ok:false,error:'invalid'});
+    const journal=this.adminJournal(), old=journal?.list();
+    if (!journal || !old?.ok) return Promise.resolve({ok:false,error:'journal'});
+    if (old.requests.length) return Promise.resolve({ok:false,error:'recovery_required'});
+    // Write before sending, so reloads and interrupted sockets can replay the
+    // exact same ID. Never keep a password or the HTTP admin token here.
+    if (!journal.write(request)) return Promise.resolve({ok:false,error:'journal'});
+    return this.sendAdminRequest('action',request.requestId,request);
+  }
+  recoverGameAdmin(requestId:string):Promise<GameAdminResult> {
+    const journal=this.adminJournal(), saved=journal?.list();
+    if (!saved?.ok) return Promise.resolve({ok:false,error:'journal'});
+    const request=saved.requests.find(v=>v.requestId===requestId);
+    if (!request) return Promise.resolve({ok:false,error:'unavailable'});
+    return this.sendAdminRequest('action',request.requestId,request);
+  }
+
+  /** The original login remains stable; the server owns the displayed name. */
+  nicknameAction(action:'get'|'change', data:{nickname?:string;password?:string}={}):Promise<NicknameResult> {
+    if (!this.sessionReady || !this.nicknameSupported) return Promise.resolve({ok:false,error:'unavailable'});
+    if (action==='change' && !securePrivateTransport(this.url)) return Promise.resolve({ok:false,error:'insecure'});
+    if (this.nicknamePending.size) return Promise.resolve({ok:false,error:'busy'});
+    let requestId:string;
+    try {requestId=crypto.randomUUID();} catch {return Promise.resolve({ok:false,error:'unavailable'});}
+    return new Promise(resolve=>{
+      const timer=window.setTimeout(()=>{
+        this.nicknamePending.delete(requestId);
+        resolve({ok:false,error:action==='get'?'unavailable':'unknown'});
+      },12000);
+      this.nicknamePending.set(requestId,{action,timer,resolve});
+      this.send({type:action==='get'?'nickname_get':'nickname_change',requestId,...data});
+    });
   }
 
   private bankRecoveryTimer = 0;
@@ -1135,6 +1334,7 @@ export class NetClient {
   }
   others() { return [...this.players.values()].filter((p) => p.id !== this.id); }
   close() {
+    this.cancelManagedRequests();
     this.want = false; this.dead = true;
     if (this.storageListening) { window.removeEventListener('storage', this.storageChanged); this.storageListening=false; }
     this.resetOfflineVehicles();

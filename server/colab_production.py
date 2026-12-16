@@ -150,8 +150,8 @@ def prepare_source(run_dir, *, repo=REPO, ref='main'):
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
     _say('⬇️', 'Загружаю опубликованную версию игры с GitHub…')
     _run(['git', 'clone', '--quiet', '--depth', '1', '--single-branch', '--branch', ref, repo, str(source)], run_dir, env)
-    for name in ('package.json', 'package-lock.json', 'server/server.js', 'server/colab_admin.py',
-                 'server/admin_lib.py', 'server/colab_admin_start.py', 'server/colab_production.py'):
+    for name in ('package.json', 'package-lock.json', 'server/server.js', 'server/profile-nicknames.cjs',
+                 'server/colab_admin.py', 'server/admin_lib.py', 'server/colab_admin_start.py', 'server/colab_production.py'):
         if not (source / name).is_file():
             raise RuntimeError('В загруженной версии не хватает файла: ' + name)
     revision = _run(['git', 'rev-parse', 'HEAD'], source, env, timeout=30).strip()
@@ -223,7 +223,17 @@ def _configuration(drive_root):
     domain = str(cfg.get('STATIC_DOMAIN') or DEFAULT_DOMAIN).strip().lower()
     if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?', domain) or '..' in domain:
         raise RuntimeError('Некорректный STATIC_DOMAIN в настройках на Диске; файл не изменён')
+    game_admin_id = str(cfg.get('LOS_GAME_ADMIN_PLAYER_ID') or '').strip()
+    if game_admin_id and not re.fullmatch(r'[1-9]\d{0,14}', game_admin_id):
+        raise RuntimeError('Неверный LOS_GAME_ADMIN_PLAYER_ID в настройках; файл не изменён.')
     updated = dict(cfg, ADMIN_TOKEN=admin, STATIC_DOMAIN=domain)
+    if 'LOS_GAME_ADMIN_PLAYER_ID' in cfg:
+        # Use exactly the validated form when constructing the Node process;
+        # otherwise e.g. surrounding spaces pass validation but disable it.
+        if game_admin_id:
+            updated['LOS_GAME_ADMIN_PLAYER_ID'] = game_admin_id
+        else:
+            updated.pop('LOS_GAME_ADMIN_PLAYER_ID', None)
     if token:
         updated['NGROK_AUTHTOKEN'] = token
     if updated != cfg:
@@ -448,19 +458,23 @@ def start_tunnel(token, domain, port, run_dir):
     return None, last or 'ngrok не открыл туннель'
 
 
-def _node_env(node, run_dir, db, port, token, public, instance):
+def _node_env(node, run_dir, db, port, token, public, instance, game_admin_id=''):
     # A clean environment prevents accidental test mode, GitHub publication,
     # external NODE_OPTIONS and credentials from another Colab cell.
-    return {'PATH': str(Path(node).parent) + os.pathsep + '/usr/local/bin:/usr/bin:/bin',
-            'HOME': str(run_dir), 'LANG': 'C.UTF-8', 'PORT': str(port), 'HOST': '127.0.0.1',
-            'ADMIN_TOKEN': token, 'DB_FILE': str(db), 'PUBLIC_URL': public or '',
-            'LOS_PUBLIC_URL_ONLY': '1', 'LOS_RUNTIME_ID': instance, 'GAME_SITE': SITE}
+    env = {'PATH': str(Path(node).parent) + os.pathsep + '/usr/local/bin:/usr/bin:/bin',
+           'HOME': str(run_dir), 'LANG': 'C.UTF-8', 'PORT': str(port), 'HOST': '127.0.0.1',
+           'ADMIN_TOKEN': token, 'DB_FILE': str(db), 'PUBLIC_URL': public or '',
+           'LOS_PUBLIC_URL_ONLY': '1', 'LOS_RUNTIME_ID': instance, 'GAME_SITE': SITE}
+    if game_admin_id:
+        env['LOS_GAME_ADMIN_PLAYER_ID'] = str(game_admin_id)
+    return env
 
 
 class ProductionRuntime:
-    def __init__(self, source, run_dir, lg, node, port, token, tunnel, instance, owns_run_dir=False):
+    def __init__(self, source, run_dir, lg, node, port, token, tunnel, instance, owns_run_dir=False, game_admin_id=''):
         self.source, self.run_dir, self.lg = Path(source), Path(run_dir), Path(lg)
         self.node, self.port, self.token, self.tunnel, self.instance = node, port, token, tunnel, instance
+        self.game_admin_id = game_admin_id
         self.public_url = tunnel.url if tunnel else ''
         self.local_url = f'http://127.0.0.1:{port}'
         self.log = self.lg / 'server.log'
@@ -476,7 +490,7 @@ class ProductionRuntime:
 
     def start_server(self):
         env = _node_env(self.node, self.run_dir, self.lg / 'data/game.db', self.port,
-                        self.token, self.public_url, self.instance)
+                        self.token, self.public_url, self.instance, self.game_admin_id)
         with self.log.open('ab', buffering=0) as log:
             log.write(f'\n===== {datetime.now().isoformat(timespec="seconds")} start =====\n'.encode())
             self.server = subprocess.Popen([self.node, str(self.source / 'server/server.js')], cwd=str(self.source),
@@ -608,7 +622,8 @@ def start_production(source, drive_root, run_dir, node, owns_run_dir=False):
                 _say('👉', 'Сервер и админка будут доступны только внутри Colab.')
         else:
             _say('⚠️', 'Без ngrok сервер и админка будут доступны только внутри Colab.')
-        runtime = ProductionRuntime(source, run_dir, lg, node, port, admin_token, tunnel, secrets.token_hex(16), owns_run_dir)
+        runtime = ProductionRuntime(source, run_dir, lg, node, port, admin_token, tunnel, secrets.token_hex(16), owns_run_dir,
+                                    game_admin_id=cfg.get('LOS_GAME_ADMIN_PLAYER_ID', ''))
         runtime.panel_config.write_text(json.dumps({'ADMIN_TOKEN': admin_token, 'LOCAL_URL': runtime.local_url}), encoding='utf-8')
         runtime.panel_config.chmod(0o600)
         runtime.start_server()
