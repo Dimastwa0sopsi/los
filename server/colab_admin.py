@@ -596,7 +596,8 @@ def give_item(mode='give'):
     n = qty.value
     if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 200:
         return say_msg(False, 'Количество должно быть целым: от 1 до 200')
-    return run_action('item_' + mode, 'выдать предмет' if mode == 'give' else 'забрать предмет', item=item_sel.value, qty=n)
+    action = 'item_give' if mode == 'give' else 'item_take'
+    return run_action(action, 'выдать предмет' if mode == 'give' else 'забрать предмет', item=item_sel.value, qty=n)
 
 
 def show_inventory():
