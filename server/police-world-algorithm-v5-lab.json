@@ -2,8 +2,8 @@
   "algorithm": "police-routing-v5",
   "files": {
     "server/police-world-lab.ts": "54045c469839d97452cb84643cf16a427e592378bdd754abcab1b7fea564371f",
-    "src/game/worldgen.ts": "1fed84a094a5b43fae5923599035ff55e034f2fcea3d715a5e23a99421d2d168",
-    "src/game/data.ts": "8f1eae5e51d254d5525e400af91cdd1327268294933de7201442c20c3484c94a",
+    "src/game/worldgen.ts": "2c6e4bf3453d2d2df7b82adac78e8712de80286efc98fe89348593fd39cc9119",
+    "src/game/data.ts": "72888b2d69b789c565667556a491f367094a699b142353831f3819876fe9a058",
     "src/game/config.ts": "903722e811a8056b560d17b4d9d3a9117eccadb708780c5ba18e19cf38b8020d",
     "src/game/sosnovka.ts": "d10571b6a1633f101803de27353f5c18e04b8ff9a02f54e93dee36720a3336a5",
     "src/game/spawnCatGuide.ts": "48c5621963a5550a30ad00c1fea5f54a848a852aff912ebe296295ec32d23096",

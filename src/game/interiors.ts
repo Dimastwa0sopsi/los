@@ -1347,6 +1347,11 @@ export function buildInterior(kind: InteriorKind, opts: { seed?: number; owned?:
         const col=i%3, row=Math.floor(i/3);
         ib.f(opts.luxuryHall?stone:'c:#94a3b8', -W/2+.13, 1.05+row*.32, 3.9+col*.33, .08,.28,.29,false);
       }
+      // Keep the shared notice feature without restoring the old clutter:
+      // a thin, reachable panel sits flush against the entrance wall.
+      ib.f('c:#78716c', -W/2+.065, 1.25, 2.2, .05, .85, 1.0, false);
+      for(const z of [1.95,2.23,2.49]) ib.f('c:#f5f5f4',-W/2+.1,1.37,z,.015,.50,.22,false);
+      ib.act(-W/2+1.0,2.2,1.1,'Доска объявлений','notice_board');
       // ---- 1 этаж: две квартиры на западной стене ----
       const door1 = [[-W / 2 + 0.12, -0.5, Math.PI / 2, 0], [-W / 2 + 0.12, -3.0, Math.PI / 2, 0],
       // ---- 2 этаж: две квартиры на северной стене (площадка y = 3.0) ----
